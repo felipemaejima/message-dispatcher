@@ -11,22 +11,28 @@ Fontes: documentação do PostgreSQL 19 (a versão "current" em dez/2026), pgx v
 1. **O worker é o único escritor do histórico de Eventos, envios e tentativas.**
    - Eventos podem chegar direto na fila, publicados por sistemas externos, e não só pela API. Por isso quem grava é quem consome.
    - O worker acumula os resultados em memória e grava em uma transação por lote. Depois do `COMMIT` faz um único ack: `basic.ack` com `multiple=true` no RabbitMQ, ou `XACK` com vários IDs no Redis.
-   - Crash antes do commit: as mensagens são reentregues e nada se perde. Crash depois do commit e antes do ack: há reentrega, e os registros duplicados são descartados por `ON CONFLICT DO NOTHING`.
+   - Crash antes do commit: as mensagens são reentregues e o histórico fica completo. Os envios já feitos ao Provedor nesse lote, porém, não ficaram registrados e **serão reenviados**. A janela de envio duplicado por crash é um lote (N mensagens ou T ms).
+   - Crash depois do commit e antes do ack: há reentrega, e a checagem do item 4 impede o reenvio.
    - Assim, "processado" implica "registrado", sem 2PC.
 2. **Cada commit vai a disco: o ganho de vazão vem do lote, não de `synchronous_commit=off`.**
    - A 10k envios/s, um commit por mensagem daria 10k flushes de WAL por segundo.
-   - Com lotes de ~500 linhas a cada ≤100 ms, isso cai para dezenas de commits/s por réplica. O tamanho do lote é **a medir no benchmark**.
+   - Com lotes de ~200–500 mensagens a cada ≤100 ms, isso cai para dezenas de commits/s por réplica. O tamanho do lote é **a medir no benchmark**.
    - Não combine `synchronous_commit=off` com ack após commit. Um crash perde até 3×`wal_writer_delay` (600 ms no default) de lotes que já foram confirmados no broker, ou seja, histórico perdido sem reentrega.
    - Se o lote não bastar, a alavanca durável é `commit_delay` (group commit síncrono).
 3. **A deduplicação define a forma da escrita.**
    - Os brokers entregam pelo menos uma vez (at-least-once), então a reentrega acontece.
    - Um índice único em tabela particionada precisa conter a chave de partição. Por isso **a chave de partição tem que ser determinística por mensagem**: o `ocorrido_em` do Evento, carimbado na publicação e levado no payload, nunca o `now()` do insert.
+   - **Chaves:** `eventos (evento_id, ocorrido_em)` e `envios (envio_id, ocorrido_em)`. O `evento_id` e o `ocorrido_em` são carimbados pelo publicador. O `envio_id` é derivado de forma determinística de (`evento_id`, Canal, receptor), por exemplo com UUID v5, e **nunca** gerado no insert, senão o `ON CONFLICT` nunca dispara. `tentativas` não tem chave de deduplicação: o que impede tentativa repetida é a checagem do item 4.
+   - Isso torna `evento_id` + `ocorrido_em` um **contrato obrigatório do payload v2** para publicadores externos.
+   - **Validação de janela antes do envio:** uma mensagem com `ocorrido_em` sem partição (mais antiga que a retenção, além do premake, ou lixo) derrubaria o lote inteiro em loop de reentrega. O worker valida `agora − retenção ≤ ocorrido_em ≤ agora + premake` antes de chamar o Provedor. Fora da janela, a mensagem é rejeitada sem requeue e vai para dead-letter.
    - Particionar `envios` e `tentativas` pelo mesmo `ocorrido_em` do Evento tem um efeito colateral bom: a árvore Evento → envios → tentativas cai na mesma faixa de partições, e o `DROP` da retenção apaga árvores inteiras, sem órfãos.
    - `COPY` não tem `ON CONFLICT`, e uma única duplicata derruba o comando todo.
    - Comece com `INSERT ... ON CONFLICT DO NOTHING` multi-linha, as várias tabelas em um `SendBatch` do pgx. Use `CopyFrom` só para tabelas sem chave única ou se o benchmark mostrar necessidade.
 4. **A chamada ao Provedor nunca é transacional.**
    - A garantia é pelo menos uma vez com idempotência.
-   - Reentregas vêm marcadas: `redeliver=true` no RabbitMQ, ou contagem de entregas no PEL do Redis. Só nesse caso o worker consulta se o envio já teve tentativa bem-sucedida antes de reenviar. O caminho feliz fica sem leitura.
+   - **Uma consulta por lote, antes de enviar:** "quais destes `envio_id` já têm tentativa bem-sucedida?" (`tentativas (envio_id)` indexado). Esses envios são pulados.
+   - A checagem não depende de flag de reentrega, porque duplicatas vindas de cima (republicação do relay da outbox, publicador que reenvia após perder o confirm) chegam como mensagens novas, sem `redeliver=true` no RabbitMQ e com contador de entregas zerado no PEL do Redis. Elas são pegas porque o `envio_id` é o mesmo.
+   - **O que ainda duplica:** o envio feito no lote que crashou antes do commit (item 1), a corrida entre duas réplicas com a mesma duplicata, e duplicatas do publicador com outro `evento_id`. Para fechar isso, só uma chave de idempotência no Provedor, onde ele aceitar.
    - Uma tentativa repetida de verdade (o Provedor foi chamado de novo) **é** um fato novo e entra como nova linha em `tentativas`.
 5. **Sem `UPDATE` no histórico.**
    - O estado de um envio é a sua última tentativa, não uma coluna `status` atualizada.
@@ -40,7 +46,7 @@ Fontes: documentação do PostgreSQL 19 (a versão "current" em dez/2026), pgx v
 8. **Outbox:** só quando uma requisição da API altera o Postgres e também precisa publicar.
    - Exemplo: uma mudança de cadastro que dispara um Evento, ou a API persistindo o Evento para devolvê-lo já consultável.
    - Na mesma transação vai a linha de `outbox`. Um relay faz `SELECT … FOR UPDATE SKIP LOCKED LIMIT n`, publica com publisher confirms e apaga a linha.
-   - A `outbox` é o único ponto de churn (insert + delete por mensagem). Fica pequena, sem particionamento, e o relay pode publicar em duplicata, coberto pelo item 3.
+   - A `outbox` é o único ponto de churn (insert + delete por mensagem). Fica pequena, sem particionamento, e o relay pode publicar em duplicata, o que é coberto pelo `evento_id` estável (itens 3 e 4).
    - Se a API só publica, sem gravar no Postgres, basta publisher confirm, sem outbox.
 
 **O que é transacional e o que é eventual**
@@ -55,7 +61,7 @@ Fontes: documentação do PostgreSQL 19 (a versão "current" em dez/2026), pgx v
 **Particionamento nativo ou `pg_partman`:** nativo, com um job no serviço.
 - **O que o job faz:** no boot e uma vez por dia, cria as partições dos próximos 7 dias com `CREATE TABLE IF NOT EXISTS … PARTITION OF`, faz `DETACH`/`DROP` das partições mais antigas que a retenção e roda `ANALYZE` nas tabelas pai.
 - **Por que não `pg_partman`:** exige uma imagem Docker customizada, e o background worker dele exige `shared_preload_libraries` e restart. Para 4 tabelas, são poucas dezenas de linhas de Go contra uma dependência de infra a mais.
-- **Sem partição `DEFAULT`:** ela impede `DETACH … CONCURRENTLY` e obriga um scan a cada `ATTACH`. Se faltar partição, o insert falha alto, as mensagens são reentregues e nada se perde.
+- **Sem partição `DEFAULT`:** ela impede `DETACH … CONCURRENTLY` e obriga um scan a cada `ATTACH`. Com a validação de janela do item 3, uma partição faltando significa premake atrasado: o insert falha alto, sem perda, mas com reenvio do lote. Por isso merece alerta.
 - Adote o `pg_partman` quando houver muitos conjuntos de partições.
 
 **Índices:** o mínimo, porque cada índice é custo em toda inserção.
@@ -70,11 +76,12 @@ Fontes: documentação do PostgreSQL 19 (a versão "current" em dez/2026), pgx v
 | Envios/dia | 86,4 M | 864 M |
 | Linhas/s (envio + ≥1 tentativa, + Evento) | ~2–3k | ~20–30k |
 | Heap/dia, supondo ~200 B/linha, sem índices | ~35–50 GB | ~350–500 GB |
-| Partições (4 tabelas × 1/dia × 90 dias) | ~360 | ~360 (ou horárias: ~8.600, acima de "alguns milhares") |
+| Partições (4 tabelas × 1/dia × 90 dias, retenção **suposta**) | ~360 | ~360 (ou horárias: ~8.600, acima de "alguns milhares") |
 
 **Trade-offs:**
 - A retenção é decisão de primeira classe para o #16. A 10k/s, o disco manda.
-- O ack fica atrasado em até T ms (o flush). O prefetch do RabbitMQ precisa ser ≥ ao tamanho do lote, e a faixa recomendada de 100–300 é um bom ponto de partida.
+- Cada crash reenvia ao Provedor até um lote de mensagens que já tinham sido enviadas. Lote menor encolhe essa janela, mas custa mais commits.
+- O ack fica atrasado em até T ms (o flush). O prefetch do RabbitMQ (em mensagens) precisa ser ≥ ao tamanho do lote, e a faixa recomendada de 100–300 é um bom ponto de partida.
 - Sem FKs, a integridade depende do código do worker, e um teste precisa cobrir isso.
 - Partições diárias a 10k/s ficam grandes. Partições horárias multiplicam o número de partições e o tempo de planejamento.
 
@@ -114,8 +121,8 @@ Fontes: documentação do PostgreSQL 19 (a versão "current" em dez/2026), pgx v
 - Outbox: grava a mensagem "as part of the transaction that updates the business entities", e um relay publica, por polling ou log tailing. O relay pode publicar mais de uma vez, então o consumidor precisa ser idempotente [microservices.io](https://microservices.io/patterns/data/transactional-outbox.html).
 - `SKIP LOCKED` "can be used to avoid lock contention with multiple consumers accessing a queue-like table" [sql-select](https://www.postgresql.org/docs/19/sql-select.html).
 - RabbitMQ: acks "can be batched" com `multiple=true`. Entregas sem ack são reenfileiradas quando o canal fecha e chegam com `redeliver=true`. O prefetch recomendado é "100 through 300". O publisher confirm só chega depois de o broker persistir em disco, ou de um quórum de réplicas aceitar a mensagem [confirms](https://www.rabbitmq.com/docs/confirms).
-- Redis: `XACK key group id [id ...]` remove do PEL. Até lá a mensagem continua pendente e pode ser reentregue ou reivindicada [XACK](https://redis.io/docs/latest/commands/xack/).
+- Redis: `XACK key group id [id ...]` remove do PEL. Até lá a mensagem continua pendente e pode ser reentregue ou reivindicada [XACK](https://redis.io/docs/latest/commands/xack/). O contador de entregas do PEL sobe com `XCLAIM` e com a reentrega via `XREADGROUP` [XPENDING](https://redis.io/docs/latest/commands/xpending/).
 
 ### Inferências (sem fonte direta)
-- `uuidv7()` (PG 18, "temporally sortable" [release 18](https://www.postgresql.org/docs/release/18.0/)) como ID dos registros deve dar inserção mais local no índice B-tree do que UUID v4. Isso não está documentado, e é **a medir**.
+- `uuidv7()` (PG 18, "temporally sortable" [release 18](https://www.postgresql.org/docs/release/18.0/)) serve só para IDs sem papel de deduplicação (`tentativa_id`, `outbox`). Nesse uso, deve dar inserção mais local no índice B-tree do que UUID v4. Isso não está documentado, e é **a medir**.
 - `INSERT … SELECT FROM unnest($1::uuid[], …)` como forma de mandar o lote em uma única instrução segue da sintaxe geral `INSERT … query`, mas não aparece como exemplo na documentação.
