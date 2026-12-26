@@ -2,3 +2,4 @@
 storage
 bin
 .cache
+.claude/worktrees/

@@ -1,0 +1,32 @@
+## Implementation
+
+Standing rules for every code change:
+
+- **Ponytail** mode is always on (`ponytail` skill).
+- **Hexagonal**: `internal/domain` and `internal/application` never import `internal/providers`. A new broker or notifier is a new folder under `internal/providers/consumers/` or `internal/providers/notifiers/`, implementing its port in `internal/ports/`, plus its wiring in `cmd/main.go`; the core does not change. The `Consumer` and `Notifier` ports are the deliberate seams of the project. Any other interface arrives with its second implementation, which keeps this in line with Ponytail.
+- **Self-sufficient**: configuration comes from environment variables (`.env.example` lists them), and no provider SDK leaks past its own folder.
+- **Toolchain**: Go runs in a container, so the host may have no `go`. Use the `Makefile`: `make test` (unit, no network), `make vet`, `make tidy`, `make build`. `make test-integration` needs `make up` and sends a real email: never run it unless the user asks.
+- **Scope**: build exactly what the ticket or spec asks. Report anything extra you spot to the user as a suggestion. A defect in code your change writes is part of the change: fix it.
+- **Docs current**: the change that alters behaviour also updates every doc it affects (`README.md`, `docs/`, `GLOSSARY.md`, ADRs, `.env.example`, `payload.json`). Older specs in `docs/specs/` count too: a spec describes today's behaviour.
+
+Steps, in order:
+
+1. **Spec**: write or update the change's spec in `docs/specs/` before any code.
+2. **TDD**: run the `tdd` skill. Each test is a caller's intent: it names who acts (the system publishing to the queue, the recipient of a notification, using `GLOSSARY.md`'s terms once it exists), what they are trying to do, and asserts what they would observe.
+3. **Security review**: run the `security-review` skill on the change and fix every finding. A spec built as several tickets gets it once, on the integration branch, after the last code review fix.
+
+Done when the code matches its spec, `make test` and `make vet` are green, no security finding is open, and every affected doc is updated.
+
+## Agent skills
+
+### Issue tracker
+
+GitHub Issues and pull requests on `felipemaejima/message-dispatcher`, via the `gh` CLI. See `docs/agents/issue-tracker.md` before writing one.
+
+### Triage labels
+
+The five canonical roles, default label names. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` + `docs/adr/` at the repo root. See `docs/agents/domain.md`.
