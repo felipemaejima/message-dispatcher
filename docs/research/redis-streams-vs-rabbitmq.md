@@ -8,7 +8,7 @@ Trechos marcados **(inferência)** são conclusões minhas e não vêm de nenhum
 
 O Redis Streams dá entrega **at-least-once**: consumer groups com PEL e `XACK`, contador de entregas por mensagem e reclaim de órfãs via `XAUTOCLAIM` ou `XREADGROUP ... CLAIM`. Ele funciona como um **kit**, porém. Nada é reentregue sozinho quando um consumidor morre, e DLQ, limite de tentativas, backoff, TTL e prioridade ficam por nossa conta. A durabilidade só se compara à de um broker com `appendfsync always`, e a replicação é assíncrona. O RabbitMQ com quorum queues entrega tudo isso por **configuração** (policy): o fsync do Raft acontece antes do publisher confirm, o requeue de não-ackados é automático, o `delivery-limit` padrão é 20, e DLX, TTL, prioridade estrita e retry com backoff são nativos (os dois últimos desde a 4.3).
 
-Throughput não decide a escolha: os dois passam de 1k msg/s por uma ordem de grandeza.
+Throughput não decide a escolha com 1k msg/s por réplica: os dois passam disso por uma ordem de grandeza. Com 10k+/s, os dois passam a depender da latência de fsync do disco e de espalhar a carga por várias filas ou streams. Não há número publicado para Redis com `appendfsync always`, e o RabbitMQ com padrões e disco lento fica em ~10k msg/s.
 
 **(inferência)** Proposta: RabbitMQ quorum queues como broker de referência, e Redis Streams como adapter alternativo atrás do `Consumer`, com as limitações abaixo documentadas e o reclaim/DLQ encapsulados dentro do adapter.
 
@@ -18,17 +18,17 @@ Throughput não decide a escolha: os dois passam de 1k msg/s por uma ordem de gr
 | Consumidor morre com mensagem em mãos | A mensagem fica no PEL e ninguém a recebe até alguém fazer claim depois de `min-idle-time` (`XAUTOCLAIM` ou `XREADGROUP CLAIM`, 8.4+) ou `XNACK` (8.8+). | Requeue automático quando o canal ou a conexão fecha. |
 | Contador de tentativas | Contador de entregas no PEL (`XPENDING`, reply de `XREADGROUP CLAIM`). | `x-delivery-count`. |
 | Poison message / DLQ | Não existe DLQ nativa. A doc manda mover "para outro stream" quando o contador passar de um limite escolhido por nós. | `delivery-limit` (padrão 20) e depois DLX. DLX at-least-once é opcional. |
-| Retry com atraso | Não existe. | `x-delayed-retry-*` com backoff linear (4.3+). |
-| TTL de mensagem | Não existe por mensagem (só o `MAXLEN`/`MINID` do stream inteiro). | `x-message-ttl` e `expiration`, expira para a DLX. |
-| Prioridade | Não existe (um stream é um log FIFO). | Estrita com 32 níveis, sempre ligada (4.3+). |
+| Retry com atraso | Não existe (nenhum comando na referência). | `x-delayed-retry-*` com backoff linear (4.3+). |
+| TTL de mensagem | Não existe por mensagem na referência de comandos (só o `MAXLEN`/`MINID` do stream inteiro). | `x-message-ttl` e `expiration`, expira para a DLX. |
+| Prioridade | Não existe na referência de comandos (um stream é um log append-only). | Estrita com 32 níveis, sempre ligada (4.3+). |
 | Durabilidade em crash | `appendfsync everysec` (padrão quando AOF está ligado) perde até ~1 s. `always` faz fsync antes da resposta e é "very very slow". O `redis.conf` padrão vem com `appendonly no`. | Fsync no WAL do Raft antes de confirmar ao publisher. |
-| Replicação / failover | Assíncrona. `WAIT` reduz o risco, mas o failover é "best effort" e pode promover uma réplica sem dados. | Raft: o confirm só sai depois de replicar para a maioria. |
+| Replicação / failover | Assíncrona. `WAIT` reduz o risco, mas o failover é "best effort" e pode promover uma réplica sem dados. | Raft: o confirm só sai depois de replicar para a maioria. **(inferência)** Isso só faz diferença com 3+ nós; com um nó só (o compose atual), a comparação fica fsync contra fsync. |
 | Limite de tamanho | `MAXLEN`/`MINID` (`~` aproximado). O padrão `KEEPREF` apaga entradas **ainda não ackadas**. `ACKED` (8.2+) evita isso. Memória: precisa de `maxmemory-policy noeviction` (o padrão). | `max-length` com `overflow` `drop-head` (padrão, vai para a DLX) ou `reject-publish`. |
 | Escala horizontal | N consumidores num grupo fazem load balancing em 1 stream. Um stream não se particiona sozinho entre instâncias; para isso são N keys mais Cluster ou sharding nosso. | N consumidores competindo na fila, com prefetch por consumidor. Uma fila tem um líder. |
 | Throughput publicado | `XADD` com pipelining: "half a million to one million items per second" numa máquina média. Latência fim-a-fim: 99,9% ≤ 2 ms. | 70.067 msg/s fim-a-fim (AMQP 0.9.1, confirms, 1 nó, disco lento, flow control elevado). 9.931 msg/s com os padrões. |
 | Cliente Go | `github.com/redis/go-redis/v9`, apontado pela redis.io. Já expõe `XAutoClaim`, `XReadGroupArgs.Claim`, `XNack`, `XAckDel` e `IDMP`. | `github.com/rabbitmq/amqp091-go`, mantido pelo core team do RabbitMQ. |
 
-Os dois números de throughput não são comparáveis: um mede só `XADD` com pipeline, o outro é fim-a-fim com confirms e fsync. Eles servem apenas para mostrar que 1k/s está longe do teto de qualquer um dos dois.
+Os dois números de throughput não são comparáveis: um mede só `XADD` com pipeline, o outro é fim-a-fim com confirms e fsync. Eles servem apenas para mostrar que 1k/s está longe do teto de qualquer um dos dois. Não dizem nada sobre 10k+/s com durabilidade forte.
 
 ## O que seria código nosso no Redis
 
@@ -39,8 +39,8 @@ Os dois números de throughput não são comparáveis: um mede só `XADD` com pi
 5. **TTL por mensagem**: **(inferência)** gravar um `expires_at` no payload e descartar no consumo.
 6. **Prioridade**: **(inferência)** um stream por nível, lido em ordem no `XREADGROUP`.
 7. **Política de trim**: usar `XADD ... ACKED MAXLEN ~ N` ou `MINID` para não apagar pendentes, já que o `KEEPREF` padrão deixa ID com payload `nil` no PEL.
-8. **Nome de consumidor por réplica**: usar um nome estável (hostname do container) para que um restart recupere o próprio PEL. Remover consumidores antigos com `XGROUP DELCONSUMER` só **depois** de dar claim nos pendentes deles, porque o comando os torna "unclaimable".
-9. **Configuração do servidor**: `appendonly yes`, `appendfsync` escolhido de forma consciente e `maxmemory-policy noeviction` com `maxmemory` dimensionado.
+8. **(inferência) Nome de consumidor por réplica**: usar um nome estável, definido explicitamente por env, para que um restart recupere o próprio PEL. Remover consumidores antigos com `XGROUP DELCONSUMER` só **depois** de dar claim nos pendentes deles, porque o comando os torna "unclaimable".
+9. **(inferência) Configuração do servidor**: `appendonly yes`, `appendfsync` escolhido de forma consciente e `maxmemory-policy noeviction` com `maxmemory` dimensionado.
 
 No RabbitMQ, os itens 1 a 7 são policy e argumentos de fila. O `// todo jogar para fila dlq` em `internal/providers/consumers/rabbitmq/consumer.go` se resolve sem código no consumer: hoje o `Nack(false, false)` sem DLX configurada descarta a mensagem.
 
@@ -92,4 +92,4 @@ No RabbitMQ, os itens 1 a 7 são policy e argumentos de fila. O `// todo jogar p
 
 ### Clientes Go
 - go-redis: "`go-redis` is the Go client for Redis", instalado com `go get github.com/redis/go-redis/v9`. ([redis.io Go guide](https://redis.io/docs/latest/develop/clients/go/)) A v9.24.1 tem `XAutoClaim`, `XReadGroupArgs.Claim`, `XNack`, `XAckDel`, `XTrim*Mode` e `XAddArgs.IdempotentID`. ([stream_commands.go](https://github.com/redis/go-redis/blob/v9.24.1/stream_commands.go)) `XMessage.DeliveredCount` vem "Only populated when using XREADGROUP with CLAIM". ([command.go](https://github.com/redis/go-redis/blob/v9.24.1/command.go))
-- amqp091-go: "maintained by the RabbitMQ core team" ([repo](https://github.com/rabbitmq/amqp091-go)). Versões recentes têm recovery opt-in de conexão e topologia via `Config.Recovery` ([recovery.go](https://github.com/rabbitmq/amqp091-go/blob/main/recovery.go)), algo que o consumer atual não usa.
+- amqp091-go: "maintained by the RabbitMQ core team" ([repo](https://github.com/rabbitmq/amqp091-go)). Na v1.17.0, "If Recovery is nil, automatic reconnection and topology recovery are disabled": o recovery de conexão e topologia é opt-in via `Config.Recovery` ([connection.go](https://github.com/rabbitmq/amqp091-go/blob/v1.17.0/connection.go)), e o consumer atual não usa.
