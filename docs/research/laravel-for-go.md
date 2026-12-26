@@ -6,7 +6,8 @@ Pesquisa do ticket #3 (mapa #1). Fontes consultadas em 2026-12-26. Os links para
 
 **Não adotar o Laravel for Go agora, nem para a API, nem para o worker. A base dos dois fica em stdlib `net/http` + `pgx`/`pgxpool` + `sqlc` + migrations em SQL. Laravel PHP só para a API também fica de fora. O Laravel for Go volta a ser avaliado quando chegar à 1.0.**
 
-- **Worker: inviável.** O worker de filas do Laravel só executa jobs no envelope do próprio framework, em que o tipo do job é localizado pelo nome. O driver Redis usa listas e sorted sets, não Streams. Não há driver RabbitMQ. O v2 consome payloads publicados por sistemas externos, e é para isso que existe o port `Consumer`. Um `queue.Driver` próprio resolve o transporte, mas não resolve o formato da mensagem.
+- **Worker: o subsistema de filas não serve, e o framework não acrescenta nada no caminho quente.** O worker de filas do Laravel só executa jobs no envelope do próprio framework, em que o tipo do job é localizado pelo nome. O driver Redis usa listas e sorted sets, não Streams. Não há driver RabbitMQ. O v2 consome payloads publicados por sistemas externos, e é para isso que existe o port `Consumer`. Um `queue.Driver` próprio resolve o transporte, mas não resolve o formato da mensagem.
+  - Daria para hospedar o `Consumer` atual num comando de console de longa duração (`LongRunning`, [console](https://github.com/laravel/go-framework/blob/daa6defaf987aff4403c8373c728ba434e8f7d48/docs/console.md#long-running-commands)), mas aí o Laravel vira só um `main` com dependências a mais.
 - **API: tecnicamente viável, mas cara de manter.** O framework é `net/http` por baixo, o roteador delega ao `http.ServeMux`, as migrations e o worker estão no mesmo binário, e o `*db.DB` aceita código gerado pelo `sqlc`. O problema é a instabilidade:
   - O primeiro beta saiu em 2026-12-02. Até 2026-12-22 já eram sete tags (v0.1.0 a v0.5.0).
   - Cada minor de v0.2 a v0.5 trouxe breaking changes documentadas.
@@ -84,7 +85,8 @@ O `go.mod` do framework puxa diretamente:
 - os drivers de MySQL e SQLite (`modernc.org/sqlite`), além do pgx;
 - `go-redis`;
 - OpenTelemetry com o exporter OTLP;
-- e, de forma transitiva, gRPC e protobuf.
+- protobuf;
+- e, de forma transitiva, gRPC.
 
 O repo hoje tem três dependências diretas ([go.mod do framework](https://github.com/laravel/go-framework/blob/daa6defaf987aff4403c8373c728ba434e8f7d48/go.mod)).
 
@@ -95,7 +97,7 @@ O repo hoje tem três dependências diretas ([go.mod do framework](https://githu
 - Os pacotes ficam na raiz e são agrupados por tipo de código (`routes`, `models`, `handlers`, `jobs`, `services`), não por camada.
 
 **Dependências**
-- As dependências da aplicação são lidas do context com `services.From(ctx)` ([services](https://github.com/laravel/go-framework/blob/daa6defaf987aff4403c8373c728ba434e8f7d48/docs/services.md)).
+- As dependências da aplicação são lidas do context com `services.From(ctx)`. Campos de interface no `Services` são permitidos, mas o acesso continua sendo pelo context ([services](https://github.com/laravel/go-framework/blob/daa6defaf987aff4403c8373c728ba434e8f7d48/docs/services.md)).
 - Banco, fila e mail também são alcançados pelo context (`db.Table`, `mail.To`). É um service locator, não injeção pelos construtores, como o `cmd/main.go` faz hoje.
 
 **Filas** ([queues](https://github.com/laravel/go-framework/blob/daa6defaf987aff4403c8373c728ba434e8f7d48/docs/queues.md))
@@ -109,7 +111,7 @@ O repo hoje tem três dependências diretas ([go.mod do framework](https://githu
 **Banco**
 - É construído sobre `database/sql`.
 - O `*db.DB` expõe `ExecContext`, `QueryContext` etc. e pode ser passado ao código gerado pelo `sqlc`, entrando inclusive nas transações do framework ([database](https://github.com/laravel/go-framework/blob/daa6defaf987aff4403c8373c728ba434e8f7d48/docs/database.md#using-databasesql-directly)).
-- As migrations são funções Go com um schema builder, compiladas no binário ([migrations](https://github.com/laravel/go-framework/blob/daa6defaf987aff4403c8373c728ba434e8f7d48/docs/migrations.md)).
+- As migrations são funções Go com um schema builder (ou SQL), compiladas no binário. Só rodam para frente: não há `down` nem rollback ([migrations](https://github.com/laravel/go-framework/blob/daa6defaf987aff4403c8373c728ba434e8f7d48/docs/migrations.md)).
 
 **Auth**
 - Há personal access tokens com escopos e expiração, guardados com hash numa tabela `personal_access_tokens` ligada a um model `User` ([api-authentication](https://github.com/laravel/go-framework/blob/daa6defaf987aff4403c8373c728ba434e8f7d48/docs/api-authentication.md)).
