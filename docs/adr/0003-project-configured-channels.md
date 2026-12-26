@@ -1,0 +1,10 @@
+# Channel é uma rota configurada pelo Project, e o core não conhece o meio
+
+Um **Channel** não é o meio (e-mail, SMS). É uma rota de entrega com nome livre, configurada por cada **Project** e ligada a exatamente um **Provider** e às credenciais dele. Um Project pode ter um único Channel `email` ou ter `resend` e `sendgrid` lado a lado, para distribuir por custo. Quem publica escolhe o Channel pelo nome. O core trata o conteúdo e o **Address** como opacos: quem sabe o que uma entrega exige (`subject`, `html`, um e-mail válido) é a integração do Provider, e cada Channel lê um Address por um rótulo do Project (`email`, `phone`). Rejeitamos a alternativa óbvia, uma lista fixa de meios no código com o Provider escolhido por configuração e invisível para quem publica, porque ela impede dois Providers do mesmo meio num Project e obriga o core a conhecer cada meio.
+
+## Consequences
+
+- **O nome do Channel é dado do Project, não do código.** Um nome bem formado mas não configurado não invalida a **Publication**: só faz falhar a **Delivery** daquele Channel, como integração não configurada.
+- **A validação do conteúdo sai do core.** No Template, ela acontece no cadastro, contra o Provider do Channel. Na Direct message, acontece no worker, e uma recusa faz falhar só a Delivery daquele Channel.
+- **O Address é indexado por rótulo, não por Channel.** Assim, trocar `sendgrid` por `resend` não deixa o cadastro de Recipients sem Address.
+- **Escolher o Channel é papel de quem publica.** O serviço não roteia sozinho por peso, fallback ou custo no v2.
