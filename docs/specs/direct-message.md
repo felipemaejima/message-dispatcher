@@ -68,10 +68,11 @@ Uma fila, um objeto JSON, com os campos no nível de cima ([Contrato da fila v2]
 ### Interino até `recipients-groups`
 
 O contrato inteiro do Recipient é aceito desde já, mas não há cadastro de Recipients até `recipients-groups`:
-- o Address vem só do `addresses` inline. Um Recipient sem Address inline para o rótulo do Channel tem a Delivery `skipped` com `missing_address`, inclusive o que traz só `external_id`;
+- o Address vem só do `addresses` inline. Um Recipient sem Address inline para o rótulo do Channel tem a Delivery `skipped` com `missing_address`;
+- um Recipient só com `external_id`, sem `addresses`, tem as Deliveries `skipped` com `recipient_not_found`, porque o cadastro ainda está vazio. É o mesmo motivo que ele terá depois de `recipients-groups` quando o `external_id` não estiver cadastrado;
 - `save` e `attributes` são validados e ignorados.
 
-`recipients-groups` liga a busca no cadastro (com `recipient_not_found`), a precedência do Address inline sobre o cadastrado e o upsert do `save`.
+`recipients-groups` liga a busca no cadastro, a precedência do Address inline sobre o cadastrado e o upsert do `save`.
 
 ### Identidade da Delivery
 
@@ -107,7 +108,9 @@ Só Project key `publish` ou `admin`, com as regras gerais de [`foundation`](fou
 - O `delivery-limit` não é declarado aqui. Vale o padrão de 20 das quorum queues do RabbitMQ 4.x, e o valor explícito, com a folga sobre as Attempts, é de `delivery-guarantees`. Um poison que estoura o limite vai para a `.dead` pelo próprio broker.
 - **Argumentos mudam a fila**: o RabbitMQ recusa redeclarar uma fila com argumentos diferentes. Um volume de dev com a fila declarada por `foundation` precisa de `docker compose down -v`, como `foundation` já previa. Não há release antes da `v2.0.0`.
 - **Pasta**: `internal/providers/consumers/rabbitmq/` vira `internal/providers/brokers/rabbitmq/`, com `Consumer` e `Publisher`, como decidido em [Topologia](https://github.com/felipemaejima/message-dispatcher/issues/11).
-- **Conexão**: uma por processo. Se ela cair, o processo loga `error` e sai com 1, e o `restart: unless-stopped` do Compose o sobe de novo. `// ponytail: sem reconexão em processo; reconectar no adapter se o restart pesar.`
+- **Conexão**: uma por processo, aberta no boot. Sem broker no boot, o processo não sobe, e o `restart: unless-stopped` tenta de novo.
+  - **`serve`**: se a conexão cair, o publish seguinte reabre a conexão antes de publicar. Enquanto o broker não volta, `POST /v1/direct-messages` responde 500, e o resto da API segue de pé. O `/health` de `telemetry` mostra o broker como falho.
+  - **`work`**: se a conexão cair, o consumo para e os handlers seguem o caminho do SIGTERM (terminam as chamadas em andamento e gravam a segunda transação), sem ack possível: o broker devolve as mensagens à fila. Depois o processo loga `error` e sai com 1, e o Compose o sobe de novo. `// ponytail: work sai e o restart reconecta; reconectar no adapter se o restart pesar.`
 
 ### Port `Publisher`
 
@@ -138,9 +141,9 @@ type Consumer interface {
 | `requeue` | `basic.nack` com requeue, que no RabbitMQ 4.3+ não conta no `delivery-count` |
 | `dead_letter(reason)` | publica o corpo em `<MESSAGES_QUEUE>.dead` com o header `x-dispatcher-reason`, espera o confirm e dá `basic.ack` na original |
 
-- **Por que republicar**: o dead-lettering do broker (`basic.reject` sem requeue) não aceita header próprio, só o `x-death`. O motivo precisa viajar com a mensagem, então o adapter publica na `.dead` e só depois confirma a original. Se o publish falhar, a original volta por `requeue`.
+- **Por que republicar**: o [dead-lettering do broker](https://www.rabbitmq.com/docs/dlx) (`basic.reject` sem requeue) só acrescenta os seus próprios headers (`x-death`, `x-first-death-reason`). Para o motivo viajar com a mensagem, o mecanismo escolhido é o adapter publicar na `.dead` e só depois confirmar a original. Se o publish falhar, a original volta por `requeue`.
 - **Concorrência**: o adapter roda até `prefetch` handlers ao mesmo tempo, uma goroutine por mensagem, com `basic.qos` igual. O `prefetch` é uma constante, **100** para começar, calibrada no cenário S1 de [`benchmark`](https://github.com/felipemaejima/message-dispatcher/issues/17#issuecomment-8123390791). O ack é por mensagem, sem `multiple`.
-- **`retry(causa)`**: o quarto desfecho do [ADR 0004](../adr/0004-application-owned-retry.md) (Attempt nova, adiamento por rate limit, pane de Postgres) é de `delivery-guarantees`.
+- **`requeue` é o interino da pane de Postgres**: o [ADR 0004](../adr/0004-application-owned-retry.md) tem `ack`, `retry(causa)` e `dead_letter`, e a pane de Postgres é uma das causas do `retry`. `delivery-guarantees` acrescenta o `retry(causa)` (Attempt nova, adiamento por rate limit, pane de Postgres com `basic.cancel`) e tira a pane de Postgres do `requeue`. O `requeue` continua para a sobra do SIGTERM, que é o desfecho `requeued` das métricas de `telemetry`.
 - **SIGTERM**: o `ctx` cancelado faz o adapter cancelar o consumo (`basic.cancel`) e esperar os handlers em andamento. O `Consume` retorna quando o último desfecho foi aplicado.
 
 ### Motivos de dead-letter
@@ -159,13 +162,15 @@ Enum fechado em `internal/domain`, o mesmo valor no header `x-dispatcher-reason`
 
 ## Worker: o handler da Direct message
 
-O `work` ganha nesta spec o `pgxpool`, o cache de Channels de [`channels`](channels.md#cache-de-channels-do-worker) e a exigência de `DATABASE_URL`, `CREDENTIALS_KEY` e `HISTORY_RETENTION_DAYS`.
+O `work` ganha nesta spec o `pgxpool` e o cache de Channels de [`channels`](channels.md#cache-de-channels-do-worker), e passa a exigir `DATABASE_URL` e `CREDENTIALS_KEY`. Ele lê também `HISTORY_RETENTION_DAYS`, com padrão. O `serve` passa a exigir `RABBITMQ_BROKER_URL`, e os dois leem `MESSAGES_QUEUE` (padrão `messages`). Sem uma variável obrigatória, o processo não sobe e lista as que faltam, como em `foundation`.
 
 ### Ordem
 
 1. **Validação** com a função de `internal/domain`. Falhou: `dead_letter`.
 2. **Project**: a existência é conferida por Publication. Um Project encontrado fica num conjunto em memória sem expiração, porque no v2 Project não é apagado. Não encontrado: `dead_letter(unknown_project)`, sem cache negativo.
 3. **Janela** de `occurred_at`. Fora: `dead_letter(out_of_window)`.
+
+Toda rejeição dos passos 1 a 3 passa antes pelo registro em `rejected_publications`: o handler lê o `project` do corpo, se ele é uma string, e confere se o Project existe. Se existe, grava a rejeição pelo `Reject`. Em `malformed` e `too_large`, o corpo não é lido, e não há registro. Um `Reject` que falha devolve `requeue`. Uma reentrega depois de um `Reject` gravado pode gravar uma segunda linha, porque a tabela não deduplica. `// ponytail: rejeição repetida na reentrega; chave de deduplicação se incomodar.`
 4. **Estado atual**: uma query lê, por (`id`, `occurred_at`), as Deliveries da Publication que já existem. As finais (`sent`, `failed`, `skipped`) são puladas. Se todas são finais, o handler devolve `ack` sem escrever nada.
 5. **Channels**: o cache resolve os nomes das chaves de `content` numa query só para os que faltam.
 6. **Primeiro toque**, por Recipient × Channel, para cada Delivery ainda não final:
@@ -174,6 +179,7 @@ O `work` ganha nesta spec o `pgxpool`, o cache de Channels de [`channels`](chann
 |---|---|---|
 | Channel inexistente, com credencial ilegível, ou com Provider fora do registro | `failed`, `channel_not_configured` | nenhuma |
 | conteúdo recusado pela checagem do Provider | `failed`, `invalid_content` | nenhuma |
+| Recipient só com `external_id` (interino até `recipients-groups`) | `skipped`, `recipient_not_found` | nenhuma |
 | sem Address inline no rótulo do Channel | `skipped`, `missing_address` | nenhuma |
 | `sending` achada na reentrega com 8 Attempts ou mais | `failed`, `attempts_exhausted` | nenhuma |
 | as demais | `sending` | uma nova, `sending` |
@@ -228,7 +234,7 @@ Send(ctx context.Context, channel domain.ChannelConfig, delivery domain.Outbound
 3. A Publication em que toda Delivery ficou final recebe `ack`. O resto volta por `requeue`.
 4. O `work` sai dentro dos 30 s de `stop_grace_period`.
 
-As Deliveries que já tinham Attempt `sending` gravada e não chegaram a ser chamadas ficam em `sending` e são reenviadas na reentrega, gastando uma das 8 Attempts. `// ponytail: Attempt gravada para a Publication inteira antes do envio; gravar por trecho se o desligamento no meio de Publications grandes pesar.`
+As Deliveries que já tinham Attempt `sending` gravada e não chegaram a ser chamadas ficam em `sending` e são reenviadas na reentrega, gastando uma das 8 Attempts. **Desvio**: o [Deploy](https://github.com/felipemaejima/message-dispatcher/issues/18#issuecomment-8123900185) diz que o que volta por nack não gasta Attempt. Aqui a Attempt foi gravada para a Publication inteira antes do envio, como pede o [ADR 0004](../adr/0004-application-owned-retry.md), e desfazê-la exigiria apagar linhas do histórico. O custo só aparece numa Publication com muitas Deliveries num Channel, interrompida no meio. `// ponytail: Attempt gravada para a Publication inteira antes do envio; gravar por trecho se o desligamento no meio de Publications grandes pesar.`
 
 ### Janela de `occurred_at`
 
@@ -255,7 +261,7 @@ Quatro tabelas particionadas por `RANGE` diário, sem partição `DEFAULT` e sem
 - **`error`** guarda a mensagem do Provider truncada em 1 KiB. O corpo cru da resposta não é guardado.
 - **`rejected_publications`** é particionada por `received_at`, não por `occurred_at`, porque um `occurred_at` ausente ou fora da janela é justamente um dos motivos de rejeição.
 - **Colunas de outras specs**: `flows` acrescenta o id do Flow e a versão do Template em `deliveries` e cria a tabela de Flow runs. `delivery-reports` acrescenta `delivered_at`/`bounced_at`/`complained_at`/`rejected_at`. Todas entram por migration aditiva.
-- **Hora do servidor em UTC**: os limites de partição são dias UTC, criados com `FOR VALUES FROM ('2026-12-27 00:00+00') TO ('2026-12-28 00:00+00')`, com nome `<tabela>_pYYYYMMDD`.
+- **Dias em UTC**: os limites de partição são dias UTC, criados com `FOR VALUES FROM ('2026-12-27 00:00+00') TO ('2026-12-28 00:00+00')`, com nome `<tabela>_pYYYYMMDD`.
 
 ### O que cada Publication grava
 
@@ -277,6 +283,8 @@ type History interface {
 ```
 
 - `Deliveries` é a leitura do passo 4. `Record` grava numa transação a Publication (se vier), as Deliveries e as Attempts do lote, e serve às duas transações do handler. `Reject` grava a linha de `rejected_publications`.
+- **Estado final nunca muda**: o `Record` só altera uma Delivery que ainda não está em `sent`, `failed` ou `skipped`, e só altera uma Attempt ainda em `sending`. Assim, duas réplicas com a mesma Publication não trocam um `sent` por `failed`. A linha que a guarda descarta não conta nas métricas.
+- **UUIDs**: um tipo de `internal/domain` sobre `[16]byte`, com v4 (`crypto/rand`) e v5 (`crypto/sha1`) em poucas linhas de stdlib, sem dependência nova. O adapter o converte para o `uuid` do Postgres, e nenhum tipo do `pgx` atravessa o port.
 - O `Record` grava as linhas de cada tabela numa instrução só, `INSERT … SELECT FROM unnest(…)` com `ON CONFLICT`, porque o `COPY` não aceita `ON CONFLICT`. O que o sqlc não expressa fica em `pgx` à mão no mesmo adapter, como `foundation` prevê.
 - A leitura da API usa um port à parte, só de leitura, com uma função por rota de [Consulta](#consulta-pela-api).
 - O adapter também é o lugar das métricas de histórico de `telemetry`, contadas depois do commit.
@@ -295,7 +303,7 @@ Roda dentro de todo `work`, no boot e a cada hora, sob advisory lock ([Topologia
 
 ### `HISTORY_RETENTION_DAYS`
 
-- Inteiro ≥ 1, padrão **30**. Inválido: o `work` não sobe. É da instância, não do Project, porque o `DROP` diário corta todos os Projects de uma vez.
+- Inteiro ≥ 1, padrão **30** quando ausente. Um valor inválido faz o `work` não subir. É da instância, não do Project, porque o `DROP` diário corta todos os Projects de uma vez.
 - Vale para as quatro tabelas desta spec e para as que `flows` acrescentar. O `audit_log` fica fora.
 - O README traz a conta do disco: ~35–50 GB/dia a 1.000 Deliveries/s, ~1–1,5 TB no padrão de 30 dias.
 
@@ -329,10 +337,10 @@ Corte seco, no primeiro ticket:
 
 O teste de integração do Resend continua enviando um e-mail real e passa a montar a `ChannelConfig` a partir de `RESEND_API_KEY`, `RESEND_TEST_FROM` e `RESEND_TEST_TO`, lidas do ambiente só por ele. Sem `RESEND_API_KEY`, ele pula, e o CI nunca o roda. O destinatário deixa de estar fixo no código.
 
-## Compose, `Makefile` e CI
+## Compose e CI
 
 - **`compose.yml`**: o `worker` recebe `DATABASE_URL` e `CREDENTIALS_KEY: ${CREDENTIALS_KEY:?}`, e `api` e `worker` recebem `MESSAGES_QUEUE`. `HISTORY_RETENTION_DAYS` chega pelo `env_file`.
-- **Job `integration`**: ganha o teste ponta a ponta. Ele cria uma Instance key pela mesma função do `instance-key create`, contra o `DATABASE_URL`, e segue pela API real: Project, Project key `admin`, Channel `fake`, `POST /v1/direct-messages` com dois Recipients (um com Address, um sem) e espera até as Deliveries ficarem `sent` e `skipped`. Ganha também os testes do adapter Postgres do histórico e do adapter RabbitMQ (confirm, `mandatory`, dead-letter com o header).
+- **Job `integration`**: ganha o teste ponta a ponta. Ele cria uma Instance key pela mesma função do `instance-key create`, contra o `DATABASE_URL`, e segue pela API real: Project, Project key `admin`, Channel `fake`, `POST /v1/direct-messages` com dois Recipients (um com Address no rótulo do Channel, outro só com Address em outro rótulo) e espera até as Deliveries ficarem `sent` e `skipped`. Ganha também os testes do adapter Postgres do histórico e do adapter RabbitMQ (confirm, `mandatory`, dead-letter com o header).
 
 ## OpenAPI e erros
 
@@ -358,8 +366,14 @@ Saem `RESEND_API_KEY` e `EMAIL_FROM`. As variáveis do teste do Resend (`RESEND_
 
 - **`README.md`**: "Como funciona" passa a ser o pipeline v2 (API ou fila → worker → Provider → histórico); como publicar uma Direct message por `curl` e direto na fila (`payload.json`); o envelope e os motivos de dead-letter; a consulta do histórico e o 404 enquanto o worker não consumiu; a retenção e a conta de disco; o aviso de que, sem `Idempotency-Key`, repetir um POST pode duplicar; a estrutura de pastas com `brokers/`; saem o v1 e o management como meio de publicar.
 - **`AGENTS.md`**: a regra **Hexagonal** troca `internal/providers/consumers/` por `internal/providers/brokers/`.
-- **`docs/specs/channels.md`**: a seção `Send` passa a ter a assinatura nova, e a nota "Nesta spec, o segundo parâmetro continua sendo a `domain.Message`" vira referência a esta spec.
-- **`docs/specs/foundation.md`**: a nota do `delivery-limit` e da dead-letter na seção do fluxo v1 aponta para cá.
+- **`docs/specs/channels.md`**:
+  - a seção `Send` passa a ter a assinatura nova, e a nota "Nesta spec, o segundo parâmetro continua sendo a `domain.Message`" vira referência a esta spec;
+  - a seção "Fluxo v1 até `direct-message`" vira uma linha dizendo que o v1 saiu aqui;
+  - em `.env.example`, sai a linha "`RESEND_API_KEY` e `EMAIL_FROM` continuam até `direct-message`".
+- **`docs/specs/foundation.md`**:
+  - a seção "Fluxo v1 até `direct-message`" vira uma linha dizendo que o v1 saiu aqui, e a dead-letter e o SIGTERM do `work` apontam para cá;
+  - o item "Publicar em dev" passa a apontar para a API;
+  - na tabela do `.env.example`, sai a linha de `RESEND_API_KEY`/`EMAIL_FROM`.
 - **`payload.json`**, **`.env.example`**, **`docs/api/openapi.yaml`** e **`docs/api/problems.md`**: como acima.
 
 ## Fora desta spec
@@ -390,12 +404,12 @@ Fora do v2: guardar o conteúdo ou o payload, busca pelo valor do Address, reten
   - a validação estrutural: `version`, `type`, `to` vazio ou acima de 1.000, `external_id` repetido, acima de 255 ou com caractere de controle, `save` sem `external_id`, chave de `content` fora da regra de Channel, rótulo de Address fora da regra;
   - na API: 400 com `id`, `occurred_at` ou `project` divergente no body, 403 para `manage`, 413 do objeto carimbado acima de 1 MiB, e o objeto publicado igual ao validado;
   - o id da Delivery: igual para a mesma entrada, diferente entre `external_id` `"3"` e a posição 3, e diferente entre Channels;
-  - os desfechos do handler: `dead_letter` para cada motivo, `ack` sem escrita quando tudo é final, `requeue` numa falha de Postgres;
-  - o primeiro toque: `channel_not_configured`, `invalid_content` (campo desconhecido, obrigatório ausente, valor não string), `missing_address`, e CR/LF removidos de um campo `line`;
+  - os desfechos do handler: `dead_letter` para cada motivo, `ack` sem escrita quando tudo é final, `requeue` numa falha de Postgres e numa falha do `Reject`, e a linha de `rejected_publications` só quando o Project existe;
+  - o primeiro toque: `channel_not_configured`, `invalid_content` (campo desconhecido, obrigatório ausente, valor não string), `missing_address`, `recipient_not_found` para o Recipient só com `external_id`, e CR/LF removidos de um campo `line`;
   - a classificação: `permanent` vira `provider_rejected`, `transient` e `rate_limited` viram `attempts_exhausted`, e um erro qualquer conta como `transient`;
   - a reentrega: Delivery final pulada, `sending` com menos de 8 Attempts reenviada com a Attempt seguinte, `sending` com 8 vira `attempts_exhausted`;
   - a janela de `occurred_at` nos dois limites;
   - a consulta: 409 com `candidates` para `id` com dois `occurred_at`, 404 de outro Project, 403 para `publish` em `GET /v1/deliveries`, 400 sem `from`.
-- O teste de integração do adapter Postgres prova que a reentrega com a mesma chave não duplica linha, que as duas transações gravam a árvore inteira ou nada, que o job cria as partições da janela e apaga só as anteriores a ela, e que um `occurred_at` sem partição faz o `Record` falhar sem gravar nada.
+- O teste de integração do adapter Postgres prova que a reentrega com a mesma chave não duplica linha, que um `Record` com `failed` não sobrescreve uma Delivery já `sent`, que as duas transações gravam a árvore inteira ou nada, que o job cria as partições da janela e apaga só as anteriores a ela, e que um `occurred_at` sem partição faz o `Record` falhar sem gravar nada.
 - O teste de integração do adapter RabbitMQ prova que publicar com `mandatory` numa fila inexistente volta erro, e que o `dead_letter` chega à `.dead` com o header.
 - `make ci` passa, inclusive o `sqlc generate` sem diff e o drift do OpenAPI com as rotas novas.
