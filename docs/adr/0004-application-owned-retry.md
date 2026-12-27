@@ -7,7 +7,7 @@ A unidade na fila é a **Publication** inteira, mas a falha acontece por **Deliv
 
 ## Consequences
 
-- **O handler do port `Consumer` devolve um desfecho**: `ack`, `retry` ou `dead_letter(motivo)`. Cada adapter implementa o atraso do seu jeito: delayed retry das quorum queues no RabbitMQ 4.3+, sorted set no Redis.
+- **O handler do port `Consumer` devolve um desfecho**: `ack`, `retry(causa)` ou `dead_letter(motivo)`. A causa do `retry` é a nova Attempt, o adiamento por rate limit ou a pane de Postgres, e cada uma tem tratamento próprio no broker. Cada adapter implementa o atraso do seu jeito: delayed retry das quorum queues no RabbitMQ 4.3+, sorted set no Redis.
 - **O `delivery-limit` do broker é só uma rede de proteção contra poison message**, e não o limite de retry. Ele precisa de folga acima do máximo de Attempts.
 - **At-least-once, não exactly-once.** Uma Delivery que ficou em `sending` sem desfecho (por crash ou timeout) é reenviada, e só nessa janela pode duplicar. Há uma segunda janela: um crash na expansão de um Event pode reemitir lotes, e dois lotes com a mesma Delivery processados ao mesmo tempo enviam duas vezes. Quando o Provider aceita, o id da Delivery vai como chave de idempotência dele, como camada extra.
 - **O fan-out é a exceção ao formato único.** Um Event não é entregue direto: o worker só o expande em lotes internos (`flow_batch`, um Flow e até 1.000 Recipients cada), na mesma fila, e cada lote segue as regras acima como se fosse uma Publication. A recusa a um segundo formato vale para o retry. Um Group grande precisa do lote para que o retry e o rate limit atuem sobre um pedaço, e não sobre o Group inteiro.
