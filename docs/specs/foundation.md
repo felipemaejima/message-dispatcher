@@ -153,7 +153,7 @@ O `docker-compose.yml` vira dois arquivos. O projeto é open-source: o `compose.
 O `Makefile` sempre usa `-f compose.yml -f compose.dev.yml`. O overlay:
 - troca a imagem por `build: .` em `migrate`, `api` e `worker`;
 - publica no localhost o Postgres (5432) e o management (15672);
-- usa as credenciais `app`/`app`. O `Makefile` exporta `POSTGRES_PASSWORD` e `RABBITMQ_PASSWORD` com padrão `app` quando o `.env` não as define, porque o `${…:?}` do `compose.yml` é avaliado antes do overlay. Um `docker compose up` sem o `Makefile` continua recusando subir sem senha.
+- usa as credenciais `app`/`app`. O `Makefile` exporta `POSTGRES_PASSWORD` e `RABBITMQ_PASSWORD` com padrão `app`, e `DISPATCHER_VERSION` com padrão `dev` (a tag da imagem construída localmente), quando o `.env` não as define, porque o `${…:?}` do `compose.yml` é avaliado antes do overlay. Um `docker compose up` sem o `Makefile` continua recusando subir sem elas.
 
 O overlay de bench (`bench/compose.bench.yml`) é de `benchmark`, e o `FAKE_PROVIDER_ENABLED` de `channels`.
 
@@ -204,7 +204,7 @@ GitHub Actions em `.github/workflows/`, runner `ubuntu-latest`.
   6. `govulncheck`, com versão fixada.
 
   O `golangci-lint` fica fora: o `vet` basta até uma dor real aparecer.
-- **Job `integration`**: `make up` constrói a imagem (só amd64), roda o `migrate` e espera o `--wait`. Depois roda `make test-integration` contra Postgres e RabbitMQ. É também o smoke test da imagem e do `compose.yml`, então não há job de build separado no PR. Ele cresce com as specs: o Provider `fake` entra em `channels`, os healthchecks de `api`/`worker` em `telemetry` e o Redis em `redis-broker`. Não há testcontainers-go.
+- **Job `integration`**: `make up` constrói a imagem (só amd64), roda o `migrate` e espera o `--wait`. Depois roda `make test-integration` contra Postgres e RabbitMQ. É também o smoke test da imagem e do `compose.yml`, então não há job de build separado no PR. Até `telemetry`, `api`/`worker` não têm healthcheck, e `running` não prova que o processo ficou de pé: um container em loop de restart também passa. O smoke test completo só vale a partir de `telemetry`. Ele cresce com as specs: o Provider `fake` entra em `channels`, os healthchecks de `api`/`worker` em `telemetry` e o Redis em `redis-broker`. Não há testcontainers-go.
 - **Cadeia de suprimento e forks**:
   - só `pull_request`, nunca `pull_request_target`;
   - `permissions: contents: read` no nível do workflow;
@@ -246,7 +246,7 @@ Depois desta spec:
 
 | Variável | Uso |
 |---|---|
-| `DISPATCHER_VERSION` | tag da imagem no `compose.yml`, obrigatória |
+| `DISPATCHER_VERSION` | tag da imagem no `compose.yml`, obrigatória. O exemplo traz a versão atual a partir da `v2.0.0`; antes dela não há imagem publicada, o exemplo fica vazio e o `make up` usa `dev` |
 | `API_PORT` | porta da API no host (padrão `8080`) |
 | `BROKER_BIND` | interface em que o AMQP é publicado (padrão `127.0.0.1`) |
 | `POSTGRES_PASSWORD`, `RABBITMQ_PASSWORD` | senhas da infra, vazias no exemplo: o prod recusa subir sem elas, e o `make up` usa `app` |
@@ -287,7 +287,7 @@ Fora do v2: Kubernetes, AWS Lambda, rate limit da API (fica com o proxy do opera
 ## Critérios de aceite
 
 - `make up` num clone limpo, só com `cp .env.example .env` e Docker no host, sobe tudo, e o `migrate` sai com 0.
-- `docker compose up` só com o `compose.yml` e sem `POSTGRES_PASSWORD` recusa subir. Com as senhas e o `DISPATCHER_VERSION`, sobe a imagem do GHCR sem publicar Postgres nem management.
+- `docker compose up` só com o `compose.yml` e sem `POSTGRES_PASSWORD` (ou sem `DISPATCHER_VERSION`) recusa subir. `docker compose -f compose.yml config` com as variáveis definidas não publica Postgres nem management, e publica o AMQP só em `127.0.0.1`.
 - Uma mensagem v1 publicada pelo management é entregue pelo Resend, e a fila `messages` aparece como quorum.
 - `GET /v1/openapi.yaml` responde o arquivo. Rota inexistente responde 404 em `application/problem+json`, com `request_id` igual ao `X-Request-Id`.
 - Os testes unitários provam, com rota registrada no teste:
@@ -299,4 +299,4 @@ Fora do v2: Kubernetes, AWS Lambda, rate limit da API (fica com o proxy do opera
   - cursor com filtro trocado respondendo 400;
   - o drift do OpenAPI nos dois sentidos.
 - `make ci` passa localmente. O PR roda `check` e `integration`, e a `main` exige os dois.
-- Uma tag `v*` fora da `main` falha na release, sem publicar nada.
+- O workflow de release existe, mas nenhuma tag `v*` é criada. A primeira execução real (checagem da `main`, publicação no GHCR, GitHub Release) é a da `v2.0.0`.
