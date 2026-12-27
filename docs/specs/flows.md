@@ -1,7 +1,5 @@
 # Spec: flows
 
-> **Rascunho bloqueado.** Esta spec espera [Atributos inline do Recipient no to do Event, sem save](https://github.com/felipemaejima/message-dispatcher/issues/59): o mapa não decide o que `.recipient.attributes` enxerga de um Recipient do `to` que traz `attributes` inline sem `save`. Os trechos que dependem disso estão marcados com **Pendente**. O resto está pronto para revisão.
-
 Décima das 12 specs do v2, depois de [`recipients-groups`](recipients-groups.md) e [`templates`](templates.md). Ela liga o Template ao envio:
 - o **Event** na fila e em `POST /v1/events`, com `Idempotency-Key`;
 - o recurso **Flow**, que reage a um Event enviando um Template à audiência;
@@ -13,7 +11,7 @@ Décima das 12 specs do v2, depois de [`recipients-groups`](recipients-groups.md
 Quem usa: o sistema integrado, que publica Events com uma Project key `publish` ou `admin` (pela API ou direto na fila) e acompanha o desfecho pelo `id`, e quem gere o Project com `manage`, que cadastra Flows e consulta o histórico. A UI futura gere os Flows pela mesma API. Quem opera a instância vê as duas filas no broker.
 
 Termos em [`GLOSSARY.md`](../../GLOSSARY.md) (**Event**, **Flow**, **Flow run**, **Publication**, **Template**, **Recipient**, **Address**, **Group**, **Channel**, **Delivery**, **Attempt**). Nenhum termo novo: o lote e a fila `bulk` são internos. Decisões de origem, no mapa [Mapa: message-dispatcher v2 multicanal self-hosted](https://github.com/felipemaejima/message-dispatcher/issues/1):
-- [Modelo de domínio: receptor, grupo, template e Flow](https://github.com/felipemaejima/message-dispatcher/issues/10#issuecomment-8101426770);
+- [Modelo de domínio: receptor, grupo, template e Flow](https://github.com/felipemaejima/message-dispatcher/issues/10#issuecomment-8101426770), com a emenda de [Atributos inline do Recipient no to do Event, sem save](https://github.com/felipemaejima/message-dispatcher/issues/59#issuecomment-8133689983);
 - [Contrato da mensagem na fila v2: uma mensagem para n Channels](https://github.com/felipemaejima/message-dispatcher/issues/12#issuecomment-8103531761), com o [ADR 0001](../adr/0001-multi-project-tenancy.md) e o [ADR 0003](../adr/0003-project-configured-channels.md);
 - [Execução de Flow e fan-out de grupos grandes](https://github.com/felipemaejima/message-dispatcher/issues/14#issuecomment-8120754248), com o adendo do replay, e [Agendamento e prioridade de envios](https://github.com/felipemaejima/message-dispatcher/issues/23#issuecomment-8126897641), com o [ADR 0004](../adr/0004-application-owned-retry.md);
 - [Templates: renderização, variáveis e variantes por Channel](https://github.com/felipemaejima/message-dispatcher/issues/15#issuecomment-8121902503) e [Renderização: números nos dados, custo de range aninhado e ações em comentários do Outlook](https://github.com/felipemaejima/message-dispatcher/issues/57#issuecomment-8132509527);
@@ -274,7 +272,12 @@ O lote passa pelo pipeline da Publication: as regras de Attempt, o retry, o rate
 - **`data`**: decodificado uma vez por lote com `UseNumber`, como pede o `domain.TemplateData` de [`templates`](templates.md#dados-do-template).
 - **`.recipient.external_id`**: o do Recipient, quando ele tem.
 - **`.recipient.addresses`**: o resultado da regra de Address por rótulo: o inline vence o cadastrado só no rótulo que traz.
-- **`.recipient.attributes`**: os do cadastro, decodificados com `UseNumber`, para o membro de Group e para o Recipient do `to` com `save`, cujo cadastro já tem o merge. **Pendente**: o Recipient do `to` com `attributes` inline sem `save`, e o Recipient sem `external_id`, esperam [Atributos inline do Recipient no to do Event, sem save](https://github.com/felipemaejima/message-dispatcher/issues/59). A resposta também define sobre o que o `required` `recipient.attributes.*` é conferido.
+- **`.recipient.attributes`**: os do cadastro com os `attributes` inline mesclados por cima, pelo `domain.MergePatch`, só neste envio, como decidido em [Atributos inline do Recipient no to do Event, sem save](https://github.com/felipemaejima/message-dispatcher/issues/59#issuecomment-8133689983). Os dois lados são decodificados com `UseNumber` antes.
+  - É a regra do Address: o inline vence o cadastrado só no que traz. Com `save`, o resultado é o mesmo, porque o cadastro já tem o merge da expansão.
+  - Um membro de Group não tem inline e vê o cadastro. Um Recipient sem `external_id`, ou com `external_id` não cadastrado e Address inline, vê só o inline.
+  - Um `null` no inline remove a chave só neste envio. O cadastro não muda no lote.
+  - O `required` `recipient.attributes.*` é conferido sobre o resultado mesclado.
+  - O teto de elementos não é conferido de novo sobre o resultado: cada lado já tem no máximo 1.000 chaves por objeto. `// ponytail: a mescla chega a 2.000 chaves por objeto, e o range aninhado a ~4× o pior caso de templates (~64 ms por campo). Conferir no lote se o S4 acusar.`
 - Os dados de cada Recipient são montados uma vez e servem a todos os Channels dele.
 
 ### Renderização
@@ -401,7 +404,7 @@ Fora do v2: envio agendado, justiça entre Projects, prioridade estrita ou campo
   - a validação do Event: `name` fora da regra, `to` acima de 1.000, `external_id` repetido, `data` que não é objeto, e `data` com 1.001 elementos num array; e, na API, o 400 com `id` no body, o 403 para `manage` e o replay por `Idempotency-Key`;
   - as rotas de Flow: 403 para `publish`, 400 em `key`/`event` fora da regra e em `groups` repetido, 422 com o `field` para Template apagado e Group inexistente, 409 em `key` repetida, 404 de outro Project, `PATCH` sem mudança sem linha de auditoria, e as linhas de cada escrita;
   - a expansão: `save` antes da linha de `publications`; o `save` que estoura o teto vai para a dead-letter sem linha de `publications`; Event sem Flow dá `ack` só com o `save` e a Publication; um Flow `blocked` não emite e os outros seguem; o lote do `to` na fila normal e as páginas na `bulk`; a deduplicação `to` ∪ Groups com o `to` vencendo; a página exclui os `external_id` do `to`; uma falha ao publicar dá `requeue`; e o Flow run na reexpansão passa de `blocked` a `expanded`, mas não volta;
-  - o lote: `flow_deleted` sem leitura de Channel; cada linha da tabela do primeiro toque, inclusive `missing_data` por `recipient.*` e `render_failed`; o Recipient apagado entre a expansão e o lote dá `recipient_not_found`; o id da Delivery igual na reexpansão com páginas deslocadas; e os números do `data` saem como `int64`;
+  - o lote: `flow_deleted` sem leitura de Channel; cada linha da tabela do primeiro toque, inclusive `missing_data` por `recipient.*` e `render_failed`; o Recipient apagado entre a expansão e o lote dá `recipient_not_found`; os `attributes` inline sem `save` mesclados sobre o cadastro (o inline vence na chave que traz, `null` remove só no envio, e o cadastro não muda), um `required` `recipient.attributes.*` atendido só pelo inline, e o Recipient sem `external_id` vendo só o inline; o id da Delivery igual na reexpansão com páginas deslocadas; e os números do `data` saem como `int64`;
   - o `Consumer` com um canal falso: as duas filas consumidas, o rótulo `queue` em cada desfecho, e o `retry(postgres)` numa fila pausando as duas;
   - o `too_large`: um `flow_batch` acima de 1 MiB é aceito, e um Event acima de 1 MiB vai para a dead-letter.
 - O teste de integração do adapter Postgres prova que a página da audiência deduplica membros de dois Groups e segue a ordem dos bytes, que um Group citado por um Flow não é apagado nem numa corrida com o `POST` do Flow, que um Template citado não é apagado, e que a escrita do Flow e a sua linha de `audit_log` entram juntas ou não entram.
