@@ -5,6 +5,6 @@ Um **Channel** não é o meio (e-mail, SMS). É uma rota de entrega com nome liv
 ## Consequences
 
 - **O nome do Channel é dado do Project, não do código.** Um nome bem formado mas não configurado não invalida a **Publication**: só faz falhar a **Delivery** daquele Channel, como integração não configurada.
-- **A validação do conteúdo sai do core.** No Template, ela acontece no cadastro, contra o Provider do Channel. Na Direct message, acontece no worker, e uma recusa faz falhar só a Delivery daquele Channel.
+- **A validação do conteúdo sai do core.** No Template, ela acontece no cadastro, contra o Provider do Channel, e de novo no envio, contra o Provider atual, porque o Channel pode ter sido repontado. Na Direct message, acontece no worker, e uma recusa faz falhar só a Delivery daquele Channel.
 - **O Address é indexado por rótulo, não por Channel.** Assim, trocar `sendgrid` por `resend` não deixa o cadastro de Recipients sem Address.
 - **Escolher o Channel é papel de quem publica.** O serviço não roteia sozinho por peso, fallback ou custo no v2.

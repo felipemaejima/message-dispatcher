@@ -49,7 +49,7 @@ Conjunto nomeado de **Recipients**, de membros explícitos. Um **Recipient** pod
 _Avoid_: grupo, lista, topic, segment, audience
 
 **Template**:
-Conteúdo cadastrado num **Project** que declara os **Channels** a que se aplica, com exatamente um conteúdo para cada um deles.
+Conteúdo cadastrado num **Project** que declara os **Channels** a que se aplica, com exatamente um conteúdo para cada um deles. Toda edição cria uma nova versão, que nunca muda, e cada **Delivery** de um **Flow** sabe por qual versão foi feita.
 _Avoid_: modelo, layout
 
 **Delivery**:
