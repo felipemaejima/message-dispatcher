@@ -1,0 +1,274 @@
+# Spec: benchmark
+
+Sétima das 12 specs do v2, depois de [`delivery-guarantees`](delivery-guarantees.md) e [`telemetry`](telemetry.md). Ela entrega o jeito reproduzível de medir o pipeline e a régua que decide se ele aguenta:
+- o overlay `bench/compose.bench.yml`, os scripts do k6 e o `make bench`, num projeto Compose à parte;
+- o gate: 1.000 Deliveries `sent`/s por réplica de `work`, medido no S2 depois de calibrado o `prefetch` no S1;
+- os cenários de relatório S1 a S10 e o S1 no Redis, cada um ligado à constante ou ao atalho `ponytail:` que ele pode mudar;
+- o registro em `docs/benchmarks/` da rodada que muda uma decisão.
+
+O gate roda antes de Recipients, Templates e Flows. Se ele acusar o Postgres, o plano B do histórico é decidido antes de construir Flows sobre o worker ([Fatiamento final](https://github.com/felipemaejima/message-dispatcher/issues/27#issuecomment-8127851248)).
+
+Quem usa: quem mantém o projeto, que decide pelas regras daqui se uma constante muda e se a `v2.0.0` pode sair, e quem contribui, que reproduz os números na própria máquina. Nada daqui roda no CI.
+
+Termos em [`GLOSSARY.md`](../../GLOSSARY.md) (**Publication**, **Direct message**, **Delivery**, **Attempt**, **Channel**, **Provider**, **Project**, **Event**, **Flow**, **Group**, **Delivery report**). Nenhum termo novo. Decisões de origem, no mapa [Mapa: message-dispatcher v2 multicanal self-hosted](https://github.com/felipemaejima/message-dispatcher/issues/1):
+- [Plano de benchmark e metas de escala](https://github.com/felipemaejima/message-dispatcher/issues/17#issuecomment-8123390791), que fixa o método, os cenários e as regras de decisão;
+- [Metodologia e ferramentas de benchmark para pipeline fila → envio](https://github.com/felipemaejima/message-dispatcher/issues/7), com a [pesquisa](https://github.com/felipemaejima/message-dispatcher/blob/research/benchmark-pipeline/docs/research/benchmark-pipeline.md);
+- [Execução de Flow e fan-out de grupos grandes](https://github.com/felipemaejima/message-dispatcher/issues/14#issuecomment-8120754248) e [Agendamento e prioridade de envios](https://github.com/felipemaejima/message-dispatcher/issues/23#issuecomment-8126897641), para o S3, o S4 e o head-of-line da fila `bulk`;
+- [Modelo do histórico e auditoria](https://github.com/felipemaejima/message-dispatcher/issues/16#issuecomment-8122291380), com o [ADR 0005](../adr/0005-outcome-history.md), para o S8 e o S9;
+- [Garantias de entrega: retry, DLQ, idempotência e falha parcial](https://github.com/felipemaejima/message-dispatcher/issues/13#issuecomment-8108066529), para o S6 e o S7;
+- [Status de entrega vindo dos Providers (webhooks)](https://github.com/felipemaejima/message-dispatcher/issues/22#issuecomment-8126285074), para o S10;
+- [Topologia: API e worker juntos ou separados, e framework](https://github.com/felipemaejima/message-dispatcher/issues/11), para o plano B;
+- [Kubernetes para dev e prod sem instalação no host](https://github.com/felipemaejima/message-dispatcher/issues/9) e [CI de pull request](https://github.com/felipemaejima/message-dispatcher/issues/26#issuecomment-8127708613), para o ambiente;
+- as resoluções de [`channels`](https://github.com/felipemaejima/message-dispatcher/issues/30#issuecomment-8128800807), [`direct-message`](https://github.com/felipemaejima/message-dispatcher/issues/31#issuecomment-8129179492), [`delivery-guarantees`](https://github.com/felipemaejima/message-dispatcher/issues/32#issuecomment-8129825673) e [`telemetry`](https://github.com/felipemaejima/message-dispatcher/issues/33#issuecomment-8130072968).
+
+## Tickets
+
+Oito fatias. A primeira é a base. A segunda é o gate, e só ela bloqueia os épicos de `recipients-groups` e `templates`. A terceira, a quarta e a quinta dependem da segunda, porque usam o `prefetch` calibrado e o teto do S1, e são independentes entre si. As três últimas nascem bloqueadas pelos épicos das áreas que medem:
+1. **Harness e S1**: o overlay, o `bench/run.sh`, o `make bench`, a biblioteca de setup do k6, a pré-carga, o `report.sql`, as amostras, `bench/results/` e as docs. O S1 no perfil de referência.
+2. **Calibração do `prefetch` e gate**: a varredura do `prefetch` no S1, os payloads de 1 KB, 64 KB e 1 MiB, o S2 com o veredito do gate, a curva a 50/70/90% do teto e os dois registros.
+3. **Escala**: o S1 com 1, 2 e 4 réplicas.
+4. **S5, S6 e S7**: n Channels e a calibração do semáforo, o custo do retry e a chegada acima do rate limit.
+5. **S8 e S9**: o Postgres sob carga longa e as contagens de uma Publication de 2M Deliveries.
+6. **S3 e S4**, bloqueado pelo épico de `flows`: Event → Flow, Group grande, tamanho do lote e head-of-line da `bulk`.
+7. **S10**, bloqueado pelo épico de `delivery-reports`: envios e Delivery reports juntos.
+8. **S1 no Redis**, bloqueado pelo épico de `redis-broker`.
+
+A tag `v2.0.0` só sai com o relatório completo: um registro em `docs/benchmarks/` para cada um dos oito tickets.
+
+## Perfil de referência
+
+Todo resultado cita estas condições, e cada uma tem padrão no `make bench`:
+- réplica `work` com **2 vCPU e 1 GiB** (`WORKER_CPUS`, `WORKER_MEMORY`), em `WORKERS` réplicas (padrão 1);
+- `api`, Postgres, RabbitMQ e k6 sem limite, mas medidos;
+- Channel `fake` com `latency_ms` 100, `jitter_ms` 50 e `error_rate` 0;
+- Channel sem `rate_limit` (ilimitado);
+- 1 Channel por Delivery;
+- o `prefetch` e o semáforo por Channel com o valor da `main` no commit medido;
+- `LOG_LEVEL` `info`: o log por Delivery é `debug` ([`telemetry`](telemetry.md#níveis)) e derrubaria a medida.
+
+## Ambiente
+
+Um único host Docker, na máquina de quem roda, via Compose. Sem Kubernetes e fora do CI.
+
+### `bench/compose.bench.yml`
+
+O `make bench` empilha `-f compose.yml -f compose.dev.yml -f bench/compose.bench.yml` com `-p dispatcher-bench`, e exporta as mesmas variáveis padrão que o `make up` exporta (senhas `app`, `DISPATCHER_VERSION` `dev`, a `CREDENTIALS_KEY` de dev). Do overlay de dev ele herda o build do fonte, as credenciais `app`/`app` e o `FAKE_PROVIDER_ENABLED=true`. O overlay de bench:
+- **projeto à parte**: o `-p dispatcher-bench` dá rede e volumes próprios. O `down -v` entre rodadas nunca toca os dados do `make up`;
+- **sem porta publicada**: `ports: !reset []` em todos os serviços. O k6 e o `psql` rodam dentro da rede, então o bench não colide com a stack de dev. O `!reset` exige Docker Compose 2.24 ou mais novo, e o README diz isso;
+- **`worker`**: `cpus: ${WORKER_CPUS:-2}`, `mem_limit: ${WORKER_MEMORY:-1g}` e `LOG_LEVEL: info` em `environment`, que vence o `.env` de quem roda;
+- **`api`**: `LOG_LEVEL: info`;
+- **`postgres`**: `command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements,auto_explain"]`. Os dois módulos vêm na imagem oficial. O `pg_stat_statements` dá o tempo e o WAL de cada instrução, e o `auto_explain` fica desligado até o S9 o ligar. O custo dele, de poucos por cento, entra na medida e é declarado no registro;
+- **`k6`**: `grafana/k6` fixado por tag, no profile `bench`, com `./bench` montado só leitura em `/bench` e `./bench/results` em `/results`. Roda por `docker compose run --rm`, com o uid de quem chama, como o Go do `Makefile`, para os arquivos saírem com o seu usuário. Fala com `http://api:8080` e `http://rabbitmq:15672`.
+
+### `make bench`
+
+```
+make bench S=s2 WORKERS=1 WORKER_CPUS=2 WORKER_MEMORY=1g RATE=1000 RUNS=3
+```
+
+Um alvo só, que chama `bench/run.sh`. `S` é obrigatório. Os demais têm os padrões do perfil de referência ou do cenário ([Cenários](#cenários)): `WORKERS`, `WORKER_CPUS`, `WORKER_MEMORY`, `RUNS` (3), `RATE` (Deliveries/s, nos cenários de chegada), `PRELOAD` (Publications, nos de drenagem) e `PAYLOAD` (`1k`, `64k` ou `1m`). Sem `S`, ou com um valor desconhecido, imprime os cenários e sai com 2.
+
+### Uma rodada
+
+O `bench/run.sh` repete `RUNS` vezes, cada uma do zero:
+1. `down -v` do projeto `dispatcher-bench` e `up -d --build --wait`. Nos cenários de drenagem, o `worker` sobe com `--scale worker=0`. Nos de chegada, com `WORKERS`.
+2. `CREATE EXTENSION IF NOT EXISTS pg_stat_statements` e, se o cenário pede, a semente SQL.
+3. A Instance key, por `docker compose run --rm migrate instance-key create` ([`tenancy`](tenancy.md#subcomando-instance-key)), que o script passa ao k6 por env var.
+4. O script do k6 do cenário. O `setup()`, de `bench/k6/lib.js`, monta o cenário **pela API real**: Project `bench`, Project key `admin`, os Channels `fake` do cenário (com `address_label` `email`) e, a partir do ticket 6, Template, Flow e membros do Group.
+5. **Drenagem**: com a fila carregada, o script confere que ela tem as `PRELOAD` mensagens e sobe `--scale worker=$WORKERS`.
+6. **Amostras**, a cada 10 s, do início da carga até a fila esvaziar: `docker stats --no-stream` de todos os containers do projeto e `rabbitmqctl list_queues name messages messages_ready messages_unacknowledged`, por `docker compose exec`.
+7. Fila vazia e sem mensagem em voo: o `report.sql` e as leituras finais.
+8. **Validade**: `docker inspect` de cada `worker` confere `HostConfig.NanoCpus` e `HostConfig.Memory` contra `WORKER_CPUS` e `WORKER_MEMORY`, logo depois de subir, e o script aborta se não baterem. No fim, um `worker` com `State.OOMKilled` ou `RestartCount` > 0 marca a rodada como inválida.
+
+No fim, o script imprime uma tabela com os números de cada rodada e a mediana de cada número, e a grava em `summary.txt`. Vale a mediana.
+
+### Pré-carga
+
+Os cenários de drenagem (S1, S3, S5) carregam a fila pela **fila direta**, antes de existir worker, com `bench/k6/preload.js`:
+- `shared-iterations` com `PRELOAD` iterações. Cada uma monta o envelope v2 inteiro, como faria quem publica direto ([`direct-message`](direct-message.md#publication-o-envelope-v2)): `version` 2, `type`, `project` `bench`, um UUID v4 novo em `id` (de `k6/crypto`, sem import remoto), `occurred_at` de agora, `content` no tamanho de `PAYLOAD` e o `to` do cenário, com Addresses `email` inline;
+- publica pelo endpoint de publish do management, `POST /api/exchanges/%2F/amq.default/publish`, com `routing_key` igual a `MESSAGES_QUEUE`, `delivery_mode` 2, e confere `{"routed": true}`;
+- o endpoint não serve para publicar em alta vazão, e não precisa: a pré-carga não é medida.
+
+**Desvio**: o [Plano de benchmark](https://github.com/felipemaejima/message-dispatcher/issues/17#issuecomment-8123390791) pré-carregava o S1 com o RabbitMQ PerfTest. O `--help` da imagem `pivotalrabbitmq/perf-test` só oferece corpo de arquivos fixos (`-B`), JSON aleatório de um pool (`--json-body`, `--body-count`) ou bytes de um tamanho (`-s`). Não há como pôr um `id` único em cada mensagem. Um corpo repetido tem o mesmo (`project`, `id`, `occurred_at`), e o worker o trata como reentrega: `ack` sem escrever nada. Um JSON aleatório cai na dead-letter. Nos dois casos, o S1 não mediria nada. O k6, que já é o gerador do S2, monta o envelope em JS, e o PerfTest sai do benchmark. Se o endpoint de publish não existir no RabbitMQ 4.3, o ticket 1 pré-carrega pela API com o `worker` em 0 réplicas e registra a troca.
+
+## Medida
+
+As fontes são as do [Plano de benchmark](https://github.com/felipemaejima/message-dispatcher/issues/17#issuecomment-8123390791): o histórico, o summary do k6, `docker stats`, `pg_stat_user_tables` e a profundidade da fila. Somam-se o `pg_stat_statements` e o `auto_explain`, nativos do Postgres. O `/metrics` de [`telemetry`](telemetry.md) não é fonte: os números do gate saem do histórico.
+
+### O que o `report.sql` calcula
+
+Roda por `docker compose exec -T postgres psql -v project=bench < bench/sql/report.sql`, sobre `attempts` do Project `bench`. Com 0% de erro, cada Delivery `sent` tem exatamente uma Attempt `succeeded`, então a tabela `attempts` basta. A conclusão de uma Attempt é `started_at + duration_ms`.
+- **Vazão de drenagem**: as Attempts `succeeded`, ordenadas pela conclusão, sem os primeiros e os últimos 10% (o aquecimento e a cauda). Vazão = 80% de N ÷ o intervalo entre a primeira e a última restantes. O corte por contagem vale para qualquer `PRELOAD`.
+- **Vazão de chegada**: as Attempts `succeeded` concluídas no patamar ÷ a duração do patamar. O patamar vai de `min(occurred_at)` + aquecimento até + aquecimento + duração.
+- **Latência ponta a ponta**: `started_at + duration_ms − occurred_at` das Attempts `succeeded` cuja `occurred_at` cai no patamar, com p50, p95, p99 e p99.9 (`percentile_cont`). É a mesma definição do `delivery_latency_seconds` de [`telemetry`](telemetry.md#histórico).
+- **Postgres**: as 15 instruções de maior `total_exec_time` do `pg_stat_statements`, com `calls`, `mean_exec_time` e `wal_bytes`, e `pg_stat_user_tables` das partições de `deliveries` e `attempts` (`n_tup_ins`, `n_tup_upd`, `n_tup_hot_upd`, `n_dead_tup`, `autovacuum_count`). As instruções do `Record` dão o custo da escrita em lote da Attempt `sending` antes do envio.
+
+### Resultados
+
+- **Brutos** em `bench/results/<aaaammddThhmmssZ>-<cenário>/run-<n>/`, fora do git (`.gitignore`): `params.txt` (commit, sujo ou não, parâmetros, os valores de `prefetch` e semáforo, e `docker info` com CPUs, memória, sistema e kernel), o summary do k6 em JSON (`handleSummary`), `stats.csv`, `queue.csv`, `limits.txt` (o `docker inspect`) e a saída do `report.sql`. O `summary.txt` fica na pasta do cenário.
+- **Registro**: `docs/benchmarks/<aaaa-mm-dd>-<cenário>.md`, só para a rodada que muda ou confirma uma decisão, à mão a partir do `summary.txt`. Leva o hardware (o modelo da CPU, escrito à mão, e o `docker info`), o commit, os parâmetros, a tabela de números, as rodadas inválidas e a leitura: qual regra o número aciona e o que muda. O primeiro resultado de cada ticket sempre gera um registro, porque é ele que confirma ou muda a constante.
+- **Cenário de relatório sem regra própria**: o registro traz os números e a leitura. Mudar uma constante ou um atalho com base neles exige uma issue com o registro.
+
+## Cenários
+
+| # | Cenário | Forma e padrões | Mede | Gate? |
+|---|---|---|---|---|
+| S1 | Direct message, drenagem | pré-carga de 1 Recipient × 1 Channel; `PRELOAD` 300.000 × `WORKERS` | teto de Deliveries `sent`/s da réplica; custo do `Record` | ✅ ≥ 1.000/s |
+| S2 | Direct message, chegada pela API | k6 `constant-arrival-rate`, 1 Recipient × 1 Channel; `RATE` 1.000; 2 min de aquecimento e 10 min de patamar | o [critério do gate](#critério-do-gate) | ✅ |
+| S3 | Event → Flow, `to` de 1 a 10, sem Group | drenagem, pré-carga de Events | custo do salto extra do `flow_batch` contra o S1 | relatório |
+| S4 | Event → Group de 100k (1M como relatório) | drenagem de um Event | vazão do fan-out; lote de 100/500/1.000/5.000; `data` de 1 KB/64 KB/1 MiB repetido por lote; head-of-line | relatório |
+| S5 | Direct message, 1 Recipient × 3 Channels | drenagem, 3 Channels `fake`; `PRELOAD` 100.000 × `WORKERS` | teto em Deliveries/s com uma goroutine por Channel; calibração do semáforo | relatório |
+| S6 | `fake` com 10% de erro | como o S2, com `error_rate` 0,1 e 8 min de aquecimento | custo do caminho de retry | relatório |
+| S7 | chegada acima do rate limit | Channel com `rate_limit` 100; Publications de 100 Recipients a 2/s (200 Deliveries/s) por 10 min, depois a drenagem | profundidade da fila; custo das voltas por `nack`; ociosidade do bucket | relatório |
+| S8 | Postgres sob carga longa | como o S2, a 90% do teto do S1, com `Idempotency-Key`, 65 min de patamar | tuplas mortas e HOT; WAL e tamanho dos índices; custo dos índices; o `DELETE` das chaves vencidas | relatório |
+| S9 | Publication com 2M Deliveries | semente SQL | latência e plano das contagens de `GET /v1/publications/{id}` | relatório |
+| S10 | envios e Delivery reports | 1.000 Deliveries `sent`/s mais 1.000 reports/s | o custo dos reports sobre o envio | relatório |
+
+O S1 no Redis é o S1 com o broker trocado, como relatório comparativo.
+
+### S1: drenagem
+
+- O teto da réplica. O `PRELOAD` padrão dá uns 5 min de drenagem a 1.000/s por réplica. Quem espera um teto bem maior aumenta o `PRELOAD`, e o script avisa quando a drenagem durou menos de 2 min.
+- Os payloads de 1 KB, 64 KB e 1 MiB (`PAYLOAD`) testam o teto de 1 MiB por Publication. No `1m`, o `html` ocupa o que cabe em 1 MiB menos 4 KiB, e o `PRELOAD` padrão cai para 2.000 × `WORKERS`, para a fila caber no disco.
+- O `pg_stat_statements` mostra também a busca da Project key, que não aparece no S1, e a do cache de Channels, que deve ter poucas chamadas: um miss por réplica e por recarga ([`channels`](channels.md#cache-de-channels-do-worker)).
+
+### S2: o gate
+
+- `bench/k6/s2.js`: dois scenarios do k6, `warmup` (2 min) e `plateau` (10 min, `startTime` 2 min), os dois `constant-arrival-rate` a `RATE` Publications/s, cada uma com 1 Recipient × 1 Channel, sem `Idempotency-Key`.
+- Os thresholds do k6 valem só no `plateau`: `dropped_iterations{scenario:plateau}` com `count==0` e `http_req_duration{scenario:plateau,expected_response:true}` com `p(99)<100`. Um threshold violado não interrompe a rodada: o script segue e coleta tudo.
+- Fora do gate, a mesma rodada a 50%, 70% e 90% do teto do S1 (`RATE`) dá a curva de latência, como relatório.
+
+### Critério do gate
+
+O S2 roda a 1.000 Deliveries/s numa réplica no perfil de referência. Aprova se as medianas de 3 rodadas atendem a tudo:
+
+| Critério | Fonte | Regra |
+|---|---|---|
+| vazão | `report.sql` | Deliveries `sent`/s no patamar ≥ 99% de `RATE` |
+| fila estável | `queue.csv` | `messages_ready` ≤ `RATE` (1 s de chegada) em toda amostra do patamar |
+| modelo aberto | k6 | `dropped_iterations` = 0 no patamar |
+| ponta a ponta | `report.sql` | p99 < 1 s |
+| API | k6 | p99 do `202` < 100 ms |
+
+- A vazão tem 1% de tolerância porque a contagem por janela corta Attempts nas bordas. A fila estável pega um déficit pequeno: 1% a menos acumula 6.000 mensagens em 10 min.
+- O `summary.txt` traz o veredito de cada critério, por rodada e na mediana.
+- O limiar aperta se a folga se mostrar frouxa.
+
+### Calibração do `prefetch` e do semáforo
+
+O `prefetch` ([`direct-message`](direct-message.md#port-consumer-v2)) e o semáforo por Channel ([`delivery-guarantees`](delivery-guarantees.md#semáforo-por-channel)) são constantes do código, e continuam sendo: nenhuma env var nasce para eles.
+- **Varredura**: numa branch, edita a constante, roda o cenário (o `make bench` constrói do fonte) e repete para cada valor. O valor vencedor vai para a `main` no PR do ticket, junto com o registro.
+- **`prefetch`**, no ticket 2: o S1 com 100, 200, 400 e 800, com o semáforo igual ao `prefetch` em cada valor. Vence o menor `prefetch` cujo teto fica a até 5% do maior teto da varredura. Com o `fake` a 100 ms, 100 handlers dão pouco menos de 1.000/s, então o 100 de partida tende a não passar no gate.
+- **Semáforo**, no ticket 4: o S1 e o S5 com o semáforo em ¼, ½ e 1 vez o `prefetch` calibrado. Vence o menor tamanho que mantém os dois tetos a pelo menos 95%. Com o `fake`, um semáforo menor só tira vazão. O que ele protege é o pool de conexões de um Provider real, então vale o menor que não custa.
+- O PR que muda uma das duas atualiza a frase "**100** para começar" de `direct-message` ou `delivery-guarantees` com o valor novo e o link do registro.
+
+### Escala rumo a 10.000+
+
+- O S1 com `WORKERS` 1, 2 e 4, no mesmo host e com os mesmos limites por réplica.
+- O registro traz a eficiência vazão(n) ÷ (n × vazão(1)) e nomeia o recurso compartilhado que satura primeiro: CPU do host, Postgres (CPU no `stats.csv`, instruções do `Record` no `pg_stat_statements`) ou RabbitMQ.
+- Eficiência ≥ 80% até a saturação prova a escala horizontal.
+- Os 10.000/s reais ficam como relatório em hardware maior, quando houver um. Esse registro não entra na condição da `v2.0.0`.
+
+### S5, S6 e S7
+
+- **S5**: 3 Channels `fake` iguais, cada Publication com 1 Recipient e conteúdo para os três. Mede o teto em Deliveries/s com uma goroutine e um semáforo por Channel, contra o S1, e serve à calibração do semáforo.
+- **S6**: o retry de [`delivery-guarantees`](delivery-guarantees.md) espera pelo menos 2 min, e a Publication espera 2 × (n − 1) min antes da Attempt n. O aquecimento de 8 min cobre a Attempt 2 (+2 min) e a 3 (+6 min). As seguintes somam 0,1% e ficam de fora. Mede Attempts/s e a CPU do `worker` e do Postgres por Delivery `sent`, contra o S2 na mesma `RATE`.
+- **S7**: o adiamento só acontece quando as Publications em voo reservam mais de 5 s de bucket. Com 1 Recipient por Publication, `prefetch` 100 e uma taxa de 500/s, isso nunca ocorre. Por isso o S7 usa Publications de 100 Recipients num Channel com `rate_limit` 100: cada uma reserva 1 s, e o `prefetch` já passa dos 5 s. A chegada (200 Deliveries/s) é o dobro da taxa, e todo `nack` espera pelo menos 2 min.
+  - Mede a profundidade da fila (`messages`, que inclui as mensagens em espera) durante a chegada e a drenagem;
+  - a vazão `sent`/s por minuto contra o `rate_limit`, que mostra se o bucket fica ocioso;
+  - o custo das voltas, como CPU do `worker` e do Postgres por Delivery `sent`, contra o S2 a 100/s. Sem contar voltas: o adiamento não deixa linha no histórico, e o contador `deferred` é de `telemetry`.
+  - O registro diz se o teto de 5 s e o atraso mínimo de 2 min seguram ([`delivery-guarantees`](delivery-guarantees.md#reserva-antes-da-primeira-transação)).
+
+### S8 e S9
+
+- **S8**:
+  - o S2 a 90% do teto do S1, com um `Idempotency-Key` novo em cada `POST`, por 65 min de patamar, para que o primeiro tick horário do job caia sob carga;
+  - `bench/sql/s8-seed.sql` semeia 24 h de chaves vencidas (`RATE` × 86.400 linhas com mais de 24 h) em `idempotency_keys`. O job do boot as apagaria antes da carga, então o script semeia depois do boot do `worker` e antes do k6;
+  - mede, no fim, `pg_stat_user_tables` (tuplas mortas e a taxa HOT, `n_tup_hot_upd` ÷ `n_tup_upd`), o tamanho dos índices de `deliveries` e `attempts`, o WAL por Delivery e, no `pg_stat_statements`, o `DELETE` das chaves vencidas. O p99 da API no minuto do tick, contra o resto do patamar, mostra se o `DELETE` único pesa ([`delivery-guarantees`](delivery-guarantees.md#port-e-limpeza));
+  - **custo dos índices na inserção**: o S1 de novo, com os três índices secundários de `deliveries` apagados (`INDEXES=pk`) depois do `migrate`. A diferença no teto e no tempo das instruções do `Record` é o custo.
+- **S9**:
+  - `bench/sql/s9-seed.sql` semeia, via SQL e depois do `setup()`, uma Publication do Project `bench` com 2M Deliveries, com os `status` e `reason` distribuídos;
+  - liga o `auto_explain` (`ALTER SYSTEM SET auto_explain.log_min_duration = 0` e `auto_explain.log_analyze = on`, mais `pg_reload_conf()`). Ele vale para as conexões que a `api` já tem abertas, sem reiniciá-la;
+  - o k6 faz 20 `GET /v1/publications/{id}` em sequência, com p50 e p99. O plano da query real sai do `docker compose logs postgres`, sem cópia da query no `bench/`.
+
+### S3 e S4 (ticket 6)
+
+Bloqueado pelo épico de `flows`. A forma do Event, do Flow e do `flow_batch` vem da spec `flows`, e o ticket a segue.
+- **S3**: pré-carga de Events com `to` de 1 a 10 e sem Group, pela fila direta, para um Flow com um Channel `fake`. Mede o teto em Deliveries/s contra o S1. É o custo do salto extra de broker do `flow_batch`.
+- **S4**:
+  - o `setup()` cadastra um Group de 100k membros pela rota de membros em lote, com o `setupTimeout` do k6 aumentado. Um Event para ele é drenado, e o S4 mede a vazão do fan-out;
+  - **lote**: a constante do tamanho do `flow_batch` varrida em 100, 500, 1.000 e 5.000, como na calibração;
+  - **`data` repetido**: o `data` do Event em 1 KB, 64 KB e 1 MiB, com a vazão e o tamanho da fila `bulk` ([Execução de Flow](https://github.com/felipemaejima/message-dispatcher/issues/14#issuecomment-8120754248));
+  - **head-of-line** ([Agendamento e prioridade](https://github.com/felipemaejima/message-dispatcher/issues/23#issuecomment-8126897641)): durante a drenagem de um Group de 1M num Channel sem limite, Events com `to` de 1 Recipient chegam pela API a 1/s na fila normal. A referência é o p99 ponta a ponta desses Events < 5 s;
+  - o Group de 1M roda também sozinho, como relatório.
+
+### S10 (ticket 7)
+
+Bloqueado pelo épico de `delivery-reports`. O gate não mede webhook, e o `fake` não emite reports ([Status de entrega](https://github.com/felipemaejima/message-dispatcher/issues/22#issuecomment-8126285074)). O S10 junta o S2 a 1.000/s com um gerador de 1.000 Delivery reports/s na rota de webhook, e mede o efeito dos reports sobre a vazão e a latência do envio. O gerador nasce com o ticket. A assinatura, o Channel que recebe os reports e a ligação com Deliveries existentes seguem a spec `delivery-reports`.
+
+### S1 no Redis (ticket 8)
+
+Bloqueado pelo épico de `redis-broker`. O S1 com o broker trocado pela env var de `redis-broker`, com o perfil de referência, comparado ao S1 no RabbitMQ.
+- **Pré-carga**: o ticket começa pelo spike que confirma o `XADD` pelo `sendCommand` do módulo Redis do k6 ([Metodologia](https://github.com/felipemaejima/message-dispatcher/issues/7)). Se o `XADD` não funcionar, a pré-carga vai pela API com o `worker` em 0 réplicas, que publica pelo `Publisher` do broker configurado.
+- A profundidade vem de `XINFO GROUPS` (`lag`), por `docker compose exec`.
+
+## Constantes e atalhos que o benchmark decide
+
+As constantes atuais valem até o primeiro resultado contrário.
+
+| Constante ou atalho | Cenário | Regra |
+|---|---|---|
+| `prefetch` 100 ([`direct-message`](direct-message.md#port-consumer-v2)) | S1 | o menor a até 5% do maior teto |
+| semáforo por Channel 100 ([`delivery-guarantees`](delivery-guarantees.md#semáforo-por-channel)) | S1, S5 | o menor que mantém os tetos a ≥ 95% |
+| 1 MiB por Publication | S1 (e S4) com 1 KB, 64 KB e 1 MiB | só cai se o `1m` derrubar a réplica: OOM ou restart |
+| 1.000 Recipients por `flow_batch` | S4 | muda se outro tamanho der ≥ 20% mais vazão sem piorar o head-of-line |
+| atalho inline para Event sem Group | S3 | entra se o S3 custar ≥ 20% da vazão do S1 |
+| teto de 5 s no bucket e atraso mínimo de 2 min | S7 | sem regra própria |
+| `DELETE` único por tick das chaves vencidas | S8 | sem regra própria |
+| uma transação por Publication; plano B, o gravador separado por fila de resultados ([Topologia](https://github.com/felipemaejima/message-dispatcher/issues/11)) | S1, S2, escala | o gate reprovado com o Postgres como recurso saturado, ou ele como o que satura primeiro na escala |
+| contagem sob demanda em `GET /v1/publications/{id}` | S9 | sem regra própria |
+| lookup da Project key por request ([`tenancy`](tenancy.md#middleware-de-autenticação)) | S2 | sem regra própria; o `pg_stat_statements` mostra a busca |
+| miss concorrente do cache de Channels ([`channels`](channels.md#cache-de-channels-do-worker)) | S1, S2 | sem regra própria; o `pg_stat_statements` mostra as chamadas |
+| 8 Attempts, atraso de 2 a 30 min, `delivery-limit` 20 | nenhum | não são calibrados: medem a tolerância a uma pane do Provider, não a vazão |
+
+**Gate reprovado pelo Postgres**: o ticket 2 abre uma issue para decidir o plano B, com o registro, e ela bloqueia o épico de `flows`. Reprovado por outro recurso, o registro nomeia qual, e a correção entra como ticket do épico dono do código.
+
+## `.gitignore`
+
+Ganha `bench/results/`.
+
+## Docs que mudam junto
+
+- **`README.md`**: uma seção "Benchmark", com o `make bench`, os parâmetros e os padrões, o projeto `dispatcher-bench` à parte (e o aviso de que outra carga no host distorce a medida), o Docker Compose 2.24 como mínimo para o bench, onde ficam os brutos, o critério do gate e a regra dos registros em `docs/benchmarks/`. A tabela de comandos ganha o `make bench`.
+- **`AGENTS.md`**: em **Toolchain**, o `make bench` leva dezenas de minutos e ocupa a máquina. Nunca rode sem o usuário pedir.
+- **`.gitignore`**: como acima.
+- **`docs/specs/foundation.md`**: "Compose" passa a apontar o overlay de bench para cá, e sai a linha de `benchmark` de "Fora desta spec".
+- **`docs/specs/direct-message.md`**: o `prefetch` de "Port `Consumer` v2" aponta para a [calibração](#calibração-do-prefetch-e-do-semáforo) daqui, e os `ponytail:` de "uma transação por Publication" e da contagem sob demanda citam o cenário com o link.
+- **`docs/specs/delivery-guarantees.md`**: "Semáforo por Channel" aponta para a calibração daqui, e a linha de `benchmark` de "Fora desta spec" aponta para cá.
+- **`docs/specs/telemetry.md`**: a linha de `benchmark` de "Fora desta spec" aponta para cá.
+- **`docs/specs/tenancy.md`** e **`docs/specs/channels.md`**: os `ponytail:` que esperam o benchmark citam o cenário com o link.
+- **`docs/benchmarks/`**: nasce com o primeiro registro.
+
+Sem mudança no `GLOSSARY.md`, nos ADRs, no `.env.example`, no `payload.json` nem no OpenAPI: não há termo novo, os parâmetros do bench são variáveis do `make`, não do serviço, e nenhuma rota muda.
+
+## Fora desta spec
+
+| O quê | Dono |
+|---|---|
+| O plano B do histórico, se o gate o acionar | issue aberta pelo ticket 2 |
+| A forma do Event, do Flow, do Group e do `flow_batch` usada no S3 e no S4 | `flows` e `recipients-groups` |
+| A rota de webhook e a assinatura que o gerador do S10 usa | `delivery-reports` |
+| O adapter Redis e a env var que troca o broker | `redis-broker` |
+
+Fora do v2: Prometheus e Grafana no bench, benchmark no CI, micro-benchmarks com `go test -bench` (só se um caso pedir) e o bench em Kubernetes.
+
+## Critérios de aceite
+
+- `make bench S=s1` num clone limpo, com ou sem a stack do `make up` no ar, sobe o projeto `dispatcher-bench` sem publicar nenhuma porta, pré-carrega a fila, drena e imprime a vazão de cada rodada e a mediana. Os dados do `make up` continuam lá depois.
+- `bench/results/<…>-s1/` traz `summary.txt` e, por rodada, `params.txt`, o summary do k6, `stats.csv`, `queue.csv`, `limits.txt` e a saída do `report.sql`. O `git status` continua limpo.
+- Com o `WORKER_CPUS` de uma réplica diferente do pedido (um overlay alterado à mão), o script aborta antes de medir. Um `worker` que reinicia durante a rodada a marca como inválida.
+- `make bench` sem `S`, ou com um `S` desconhecido, lista os cenários e sai com 2.
+- Uma mensagem pré-carregada pelo `preload.js` chega ao histórico como uma Delivery `sent`, e duas pré-cargas seguidas não geram ids repetidos.
+- `make bench S=s2` imprime o veredito de cada critério do gate por rodada e na mediana. Com `WORKER_CPUS=0.5`, o gate reprova pela vazão e pela fila.
+- Antes do épico de `recipients-groups` começar, `docs/benchmarks/` traz o registro da calibração do `prefetch` e o do gate, com hardware, commit, parâmetros e números, e o `prefetch` vencedor está na `main`.
+- Cada ticket de cenário deixa o seu registro, e a `v2.0.0` só sai com os oito.
