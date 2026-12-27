@@ -83,7 +83,7 @@ Omitir `settings` ou `credentials` equivale a `{}`, o que basta para um Provider
 
 - Uma função de `cmd/main.go` monta o `map[string]ports.Notifier`, usada igual por `serve` e `work`. A chave é o nome do Provider (`resend`, `fake`).
 - O `fake` só entra no mapa com `FAKE_PROVIDER_ENABLED=true`. Ausente ou com outro valor, ele não existe para o processo.
-- **Provider fora do registro** (o `fake` desligado, ou um Provider removido no futuro): a API recusa criar um Channel para ele ou repontar para ele, com 422 e a regra `unknown` no campo `provider`, a mesma resposta de um nome que nunca existiu. Ler e apagar continuam permitidos. No worker, a Delivery termina `failed` com `channel_not_configured` (`direct-message`).
+- **Provider fora do registro** (o `fake` desligado, ou um Provider removido no futuro): a API recusa criar um Channel para ele ou repontar para ele, com 422 e a regra `unknown` no campo `provider`, a mesma resposta de um nome que nunca existiu. Ler e apagar continuam permitidos, e também o `PATCH` só de `address_label` ou `rate_limit`. Um `PATCH` que mexe em `settings` ou `credentials` de um Channel assim responde o mesmo 422, porque não há `Notifier` para validar. No worker, a Delivery termina `failed` com `channel_not_configured` (`direct-message`).
 
 ## Providers do v2
 
@@ -158,7 +158,7 @@ Como no [ADR 0006](../adr/0006-channel-credentials-encryption.md):
 - **AAD** = `project` + `/` + nome do Channel. Nenhum dos dois slugs aceita `/`, então a junção é inequívoca. Copiar o blob para outro Channel ou outro Project faz a decifragem falhar.
 - **Onde**: dentro do adapter Postgres de Channels. Ele cifra ao gravar e decifra ao ler, e o core só vê credenciais em claro. O adapter recebe as chaves já decodificadas na construção.
 - **`CREDENTIALS_KEY`**: 32 bytes em base64 padrão (a saída de `openssl rand -base64 32`). Ausente ou mal formada, o processo não sobe, e o erro lista a variável como as demais obrigatórias. Nesta spec, exigem a chave o `serve` e o `rotate-credentials`. O `work` passa a exigi-la em `direct-message`, quando ganha o pool e começa a ler Channels. O `migrate` e o `instance-key` não precisam dela.
-- **`CREDENTIALS_KEY_PREVIOUS`**: opcional, no mesmo formato e com a mesma regra de boot quando definida. A decifragem tenta a chave atual e, se a tag GCM falhar, a anterior. Não há id de chave por linha.
+- **`CREDENTIALS_KEY_PREVIOUS`**: opcional, no mesmo formato e com a mesma regra de boot quando tem valor. Vazia conta como ausente, porque o `.env.example` a traz em branco e o `env_file` a repassa assim. A decifragem tenta a chave atual e, se a tag GCM falhar, a anterior. Não há id de chave por linha.
 - **Credencial que nenhuma chave decifra**: o processo sobe normalmente. O adapter devolve o Channel marcado como credencial ilegível, sem as `credentials`, e quem lê decide: a API responde o 422 do `PATCH` acima, e o cache do worker trata o Channel como não configurado.
 
 ### Subcomando `rotate-credentials`
@@ -235,7 +235,7 @@ A `main` continua entregando o payload v1, como em [`foundation`](foundation.md#
 ## Docs que mudam junto
 
 - **`README.md`**: o que é um Channel e como cadastrá-lo, a geração da `CREDENTIALS_KEY`, o procedimento de rotação, o aviso de que perder a chave invalida as credenciais (sem barrar o boot), a propagação em até 30 s, a ausência de fallback e o `FAKE_PROVIDER_ENABLED`. Na tabela de comandos, `rotate-credentials`. Na de variáveis, as três acima.
-- **`docs/specs/foundation.md`**: o `Makefile` passa a exportar também a `CREDENTIALS_KEY` de dev.
+- **`docs/specs/foundation.md`**: o `Makefile` passa a exportar também a `CREDENTIALS_KEY` de dev, e no fluxo v1 quem lê `RESEND_API_KEY`/`EMAIL_FROM` passa a ser o `cmd/main.go`, não o adapter do Resend.
 - **`docs/api/openapi.yaml`** e **`docs/api/problems.md`**: como acima.
 - **`.env.example`**: como acima.
 
@@ -257,7 +257,7 @@ Fora do v2: testar a credencial no cadastro, fallback para um Channel da instân
 
 - Com uma chave `manage`, `POST /v1/channels` com Provider `resend`, `from` e `api_key` responde 201 com `Location`, e nem a resposta, nem o `GET`, nem a linha de `audit_log` trazem a `api_key`. Um `PATCH` com `credentials` novas muda o `credentials_updated_at`.
 - Numa instância com `FAKE_PROVIDER_ENABLED` desligado, `GET /v1/providers` não lista o `fake` e criar um Channel `fake` responde 422. No `make up`, as duas coisas funcionam.
-- `rotate-credentials` com `CREDENTIALS_KEY_PREVIOUS` = a chave velha recifra tudo, e depois de remover a velha o `PATCH` sem `credentials` ainda decifra as atuais. Com uma chave errada, o `serve` sobe e o mesmo `PATCH` responde 422 `unreadable`.
+- `rotate-credentials` com `CREDENTIALS_KEY_PREVIOUS` = a chave velha recifra tudo, e depois de remover a velha um `PATCH` só de `settings` ainda decifra as atuais. Com uma chave errada, o `serve` sobe e o mesmo `PATCH` só de `settings` responde 422 `unreadable`.
 - `serve` sem `CREDENTIALS_KEY`, ou com um valor que não decodifica em 32 bytes, não sobe e diz qual variável falta.
 - Os testes unitários provam, com os fakes em memória:
   - 403 para chave `publish` em `/v1/channels` e em `/v1/providers`;
