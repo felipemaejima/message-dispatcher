@@ -64,6 +64,10 @@ _Avoid_: envio, message, notification, send
 Uma chamada ao **Provider** para realizar uma **Delivery**, com resultado próprio. Uma **Delivery** tem uma ou mais **Attempts** e um número máximo delas.
 _Avoid_: tentativa, retry, try, envio
 
+**Delivery report**:
+Fato que um **Provider** informa sobre uma **Delivery** depois de aceitá-la: entregue, devolvida, recusada ou marcada como spam. Não muda o desfecho da **Delivery**, só se soma a ele.
+_Avoid_: evento, webhook, status, callback, notificação
+
 **Direct message**:
 Pedido de envio que traz o conteúdo e os **Recipients** inline, sem **Template** nem **Flow**.
 _Avoid_: mensagem direta, envio avulso, transactional
