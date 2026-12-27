@@ -143,14 +143,12 @@ O adiamento não pode gastar Attempt, e `direct-message` grava a Attempt `sendin
 - O adiamento não gera linha no histórico. Ele aparece como `deferred` nas métricas de `telemetry` e num log `warn` com `project` e `channel`.
 - **Custo de uma Publication grande num Channel lento**: cada volta envia cerca de 5 s de taxa e espera pelo menos 2 min. A 2 envios/s, 1.000 Recipients levam umas 90 voltas, mais de 3 h, contra uns 8 min no ritmo do bucket. Numa fila com outras Publications, as voltas se intercalam e o bucket não fica ocioso. O README traz a conta. `// ponytail: teto de 5 s e atraso mínimo de 2 min; o S7 recalibra.`
 
-### Sem semáforo por Channel
+### Semáforo por Channel
 
-**Desvio**: [Garantias de entrega](https://github.com/felipemaejima/message-dispatcher/issues/13#issuecomment-8108066529) previa um semáforo por Channel, por réplica, para que N Publications simultâneas não abrissem N conexões no mesmo Channel. Ele fica de fora:
-- cada Publication tem uma goroutine por Channel, que chama o `Send` em sequência. As chamadas simultâneas num Channel já são no máximo as Publications em mãos, ou seja, o prefetch;
-- o gate do benchmark (fake a 100 ms, 1.000 Deliveries/s, 1 Channel) precisa de umas 100 chamadas simultâneas no mesmo Channel. Um semáforo abaixo do prefetch derrubaria o gate, e um igual ao prefetch nunca trava nada;
-- a taxa por Channel já é o `rate_limit`, e um teto de conexões por host é coisa do cliente HTTP do adapter do Provider.
-
-O `prefetch` continua calibrado no S1, e o S5 mede as goroutines por Channel.
+- Um semáforo por (`project`, `name`) do Channel, **por réplica**, para que N Publications simultâneas não abram N conexões no mesmo Channel. A goroutine do Channel o toma antes de cada `Send` e o solta logo depois. A espera nele não conta para o teto de 5 s do bucket.
+- O tamanho é uma constante, **100** para começar, igual ao prefetch. O gate do benchmark (fake a 100 ms, 1.000 Deliveries/s, 1 Channel) precisa de umas 100 chamadas simultâneas no mesmo Channel, e um valor menor o derrubaria. O valor vencedor sai da calibração de `benchmark` (S1 e S5).
+- Vive na entrada do cache de Channels, ao lado do limiter, e some com ela na varredura.
+- Num tamanho igual ao prefetch, ele não trava nada, porque cada Publication tem uma goroutine por Channel que chama o `Send` em sequência. Ele passa a valer quando a calibração o puser abaixo do prefetch.
 
 ## `Idempotency-Key`
 
@@ -197,6 +195,10 @@ Depois da autenticação, da validação do body (400) e do carimbo candidato co
 | falha ao publicar, ou Postgres fora | 500 | `internal` |
 
 - **O replay republica sempre**, mesmo quando o original foi publicado. O worker deduplica por (`project`, `id`, `occurred_at`) e pula as Deliveries finais. Assim, o replay do cliente faz o papel de relay, sem outbox: um publish que falhou ou ficou sem confirm é refeito com o mesmo `id`.
+- **Replay com o original ainda em andamento**: o worker não sabe que a Publication é um replay.
+  - Se a Delivery está em `sending` (a outra cópia ainda chama o Provider), ela ganha uma Attempt nova e pode sair duas vezes. É a janela de republicação concorrente já aceita em [`direct-message`](direct-message.md#ordem), com a chave de idempotência do Provider como camada extra.
+  - Se a Delivery está em `retrying`, ela é tentada na hora, sem esperar o atraso, e as duas cópias seguem na fila até a Delivery ficar final. A segunda cópia que chega depois disso recebe `ack` sem escrever nada.
+  - O README recomenda repetir o POST só depois de um 5xx ou de um timeout, não para "garantir".
 - **Trava com prazo, não lock de linha**: a trava de 30 s sobrevive a uma queda do `serve` sem prender a chave por 24 h, e a API não segura uma conexão do pool durante o publish no broker. Os 30 s ficam acima do timeout de 5 s do confirm.
 - **Validade**: a chave vale 24 h a partir da primeira requisição. O passo 1 trata uma linha mais velha como ausente, então um replay nunca carrega um `occurred_at` com mais de 24 h, e a janela do worker (`HISTORY_RETENTION_DAYS` ≥ 1) sempre o aceita.
 - **Sem o header**, um retry do cliente pode duplicar. O README avisa e recomenda o header.
@@ -227,6 +229,7 @@ Nunca entram em log o valor do `Idempotency-Key` nem a impressão digital.
 
 - **`README.md`**:
   - o retry: 8 Attempts, de 2 a 14 min, cerca de 1 h até o `failed`, e o status `retrying` no histórico;
+  - o replay com o original em andamento, que pode duplicar ou adiantar uma Delivery em `retrying`;
   - o rate limit por Channel e por réplica (N réplicas = N × a taxa), o adiamento acima de 5 s, os 2 min mínimos de cada volta e a conta da Publication grande num Channel lento;
   - o `Idempotency-Key`: como usar, o replay com `Idempotent-Replayed`, o 409 e o 422. Sai o aviso de `direct-message` de que repetir um POST pode duplicar, e entra a recomendação do header;
   - a pausa do worker numa pane de Postgres, e o atraso de pelo menos 2 min para o que estava em mãos num deploy ou numa pane;
@@ -261,7 +264,7 @@ Sem mudança no `GLOSSARY.md`, no `.env.example` nem no `payload.json`: não há
 | O quê | Spec dona |
 |---|---|
 | Rótulos e contagem das métricas (`consumer_outcomes_total`, poison do broker), `/health` | `telemetry` |
-| Cenários S5, S6 e S7, recalibração do teto de 5 s e do prefetch | `benchmark` |
+| Cenários S5, S6 e S7, calibração do prefetch e do semáforo, recalibração do teto de 5 s | `benchmark` |
 | `Idempotency-Key` em `POST /v1/events`, fila `bulk` e retry por fila, `flow_batch` com o mesmo desfecho | `flows` |
 | `delivery_report` com `ack` ou `retry(postgres)` | `delivery-reports` |
 | Adapter Redis Streams: atraso por sorted set calculado de `n`, reclaim e dead-letter | `redis-broker` |
@@ -272,13 +275,13 @@ Fora do v2: limitador global entre réplicas, reprocessar a dead-letter pela API
 
 - No `make up`, com um Channel `fake` com `error_rate` 1, uma Direct message deixa a Delivery em `retrying` com a Attempt 1 `transient`. Trocando o `error_rate` para 0 pelo `PATCH`, a Delivery chega a `sent` com 2 Attempts depois de uns 2 min.
 - Com um Channel `fake` com `rate_limit` 1, uma Direct message com 20 Recipients sai em voltas: a primeira manda umas 6 Deliveries, e as outras saem nas voltas seguintes, sem Attempt gasta pelo adiamento.
-- Dois `POST /v1/direct-messages` com o mesmo `Idempotency-Key` e o mesmo body devolvem o mesmo `id`, o segundo com `Idempotent-Replayed: true`, e cada Delivery tem uma Attempt só. Com outro body, a resposta é 422.
+- Dois `POST /v1/direct-messages` com o mesmo `Idempotency-Key` e o mesmo body devolvem o mesmo `id`, o segundo com `Idempotent-Replayed: true`, e, com o segundo enviado depois de as Deliveries do primeiro ficarem finais, cada Delivery tem uma Attempt só. Com outro body, a resposta é 422.
 - Os testes unitários provam, com os fakes em memória:
   - a classificação: `transient` e `rate_limited` com Attempts restantes viram `retrying`, e na última viram `attempts_exhausted`;
   - o desfecho: `retry(attempt, n)` com o maior número de Attempt da volta, a precedência entre os casos, e `ack` quando tudo fica final;
   - o máximo do Provider: um `MaxAttempts` 3 termina a Delivery na terceira Attempt, um Channel repontado para ele termina na volta a Delivery que já passou de 3, e o registro recusa `MaxAttempts` 9 e -1;
   - a reserva: com `rate_limit`, a cauda além de 5 s fica adiada sem linha nem Attempt, a Delivery `retrying` adiada fica como está, a primeira transação que falha cancela as reservas, e o Channel sem `rate_limit` nunca espera;
-  - a recarga do cache aplica uma taxa nova no limiter existente;
+  - a recarga do cache aplica uma taxa nova no limiter existente, e o semáforo limita as chamadas simultâneas a um Channel ao seu tamanho;
   - a pausa: toda falha de Postgres no handler, inclusive a do `Reject`, devolve `retry(postgres)`;
   - o `Idempotency-Key`: o header fora da regra dá 400, as aspas do draft são removidas, a mesma chave em outro Project é outra chave, e o replay publica o mesmo objeto;
   - o adapter RabbitMQ, com um canal falso: `retry(attempt, n)` vira `reject` com `n` > `x-delivery-count` e `nack` com `n` ≤ `x-delivery-count`.
