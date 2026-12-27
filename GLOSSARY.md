@@ -17,11 +17,11 @@ Credencial de quem opera a instância: cria **Projects** e emite ou revoga **Pro
 _Avoid_: admin key, master key, root key
 
 **Channel**:
-Rota de entrega nomeada e configurada num **Project** (ex.: `email`, `resend`, `sendgrid`), ligada a exatamente um **Provider** e às credenciais dele. O nome é escolhido pelo **Project**; o serviço não sabe que meio (e-mail, SMS) há por trás dele.
+Rota de entrega nomeada e configurada num **Project** (ex.: `email`, `resend`, `sendgrid`), ligada a exatamente um **Provider**, à configuração e às credenciais que ele exige, e ao rótulo de **Address** que lê. O nome é escolhido pelo **Project** e nunca muda; o serviço não sabe que meio (e-mail, SMS) há por trás dele.
 _Avoid_: canal, meio, serviço, notifier
 
 **Provider**:
-O serviço externo que efetivamente entrega (ex.: Resend), e a integração com ele embutida no serviço, que sabe qual **Address** e qual conteúdo a entrega exige. Um **Channel** aponta para um **Provider**; vários **Channels** podem apontar para o mesmo.
+O serviço externo que efetivamente entrega (ex.: Resend), e a integração com ele embutida no serviço, que sabe qual **Address**, qual conteúdo e qual configuração de **Channel** a entrega exige. Um **Channel** aponta para um **Provider**; vários **Channels** podem apontar para o mesmo.
 _Avoid_: provedor, channel (quando se quer dizer o serviço), serviceName
 
 **Publication**:

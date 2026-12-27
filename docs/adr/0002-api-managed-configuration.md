@@ -4,6 +4,6 @@ Toda a gestão do serviço vai ganhar uma UI: **Projects**, **Project keys** e *
 
 ## Consequences
 
-- **Credenciais de Provider saem das env vars.** Hoje `RESEND_API_KEY` e `EMAIL_FROM` são globais. No v2 passam a ser configuração por Project, gravada no banco e gerida pela API. Como guardar e cifrar essas credenciais é um ticket próprio do mapa.
+- **Credenciais de Provider saem das env vars.** Hoje `RESEND_API_KEY` e `EMAIL_FROM` são globais. No v2 passam a ser configuração por Project, gravada no banco e gerida pela API. Elas são cifradas como descreve o ADR 0006, e não há Channel padrão da instância: um Project sem Channels tem todas as Deliveries `failed` com `channel_not_configured`.
 - **As Instance keys moram no banco**, apesar de nascerem por um subcomando de CLI (bootstrap e acesso de emergência). Assim a gestão delas pela API pode chegar junto com a UI, sem migração.
 - **Login de humanos fica para o esforço da UI.** No v2 só há chaves de máquina.
