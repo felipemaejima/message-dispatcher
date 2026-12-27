@@ -36,6 +36,10 @@ _Avoid_: evento, flow, gatilho
 Regra cadastrada que reage a um **Event** enviando um **Template**, por todos os **Channels** dele, aos **Recipients** do **Event** e aos **Groups** que o **Flow** fixar, se fixar algum. Um **Event** pode acionar zero ou mais **Flows**.
 _Avoid_: fluxo, event, workflow, automação
 
+**Flow run**:
+O acionamento de um **Flow** por um **Event**, com desfecho próprio: expandido para a audiência ou barrado antes de gerar qualquer **Delivery**.
+_Avoid_: execução, disparo, trigger
+
 **Recipient**:
 A pessoa a quem um envio se dirige, conhecida pelos seus **Addresses** e, se cadastrada no **Project**, pelo identificador escolhido pelo sistema integrado.
 _Avoid_: receptor, destinatário, subscriber, contact, user
