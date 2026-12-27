@@ -22,7 +22,7 @@ Termos em [`GLOSSARY.md`](../../GLOSSARY.md) (**Project**, **Project key**, **In
 
 - **Identidade**: um slug imutável que casa com `^[a-z0-9-]{1,64}$`, validado em `internal/domain`. É ele que vai no payload da fila, nas chaves de deduplicação e na coluna `project` de toda tabela de dados ([ADR 0001](../adr/0001-multi-project-tenancy.md)). Não existe id interno: o slug é a chave primária.
 - **Ciclo de vida no v2**: só criar e listar. Não há renomear, desativar nem apagar. Para cortar um sistema integrado, quem opera revoga as chaves dele.
-- **Nada é compartilhado**: toda tabela de dado de Project que as specs seguintes criarem tem `project text not null references projects (slug)`, e toda query filtra por ela. O Project de um request vem sempre da Project key, nunca de header, body ou URL.
+- **Nada é compartilhado**: toda tabela de dado de Project que as specs seguintes criarem tem a coluna `project` (o slug), e toda query filtra por ela. Num request com Project key, o Project vem sempre da chave, nunca de header ou body.
 - **Forma**: `{slug, created_at}`.
 
 ## Chaves
@@ -65,7 +65,7 @@ Entra no `switch` do `cmd/main.go` e chama a mesma `application` que o HTTP. Pre
 
 - Uso inválido imprime o uso e sai com 2, como os demais subcomandos.
 - Revogar a última Instance key é permitido: a CLI cria outra.
-- **Não entra no `audit_log`**: a auditoria cobre as escritas da API de gestão, e a CLI não tem uma chave como ator. Cada escrita da CLI sai como log `slog` `info` com o `id` e o `prefix` da chave, nunca a chave.
+- **Não entra no `audit_log`**: a auditoria cobre as escritas da API de gestão, e a CLI não tem uma chave como ator. O `instance-key list` já mostra `created_at` e `revoked_at`. A CLI não loga a chave em nenhum nível, e o stdout do `create` leva só ela.
 - **Como rodar**: em prod, `docker compose run --rm migrate instance-key create` (o serviço `migrate` já tem a imagem, o `DATABASE_URL` e a dependência do Postgres). Em dev, `make instance-key ARGS=create`, que roda o mesmo comando com os dois Compose.
 
 ## Rotas
@@ -77,12 +77,12 @@ Todas sob `/v1`, com as regras gerais de [`foundation`](foundation.md#api-regras
 | `POST /projects` | Instance key | 201 com o Project; 409 se o slug já existe |
 | `GET /projects` | Instance key | página de Projects, por `slug` asc |
 | `POST /projects/{project}/keys` | Instance key | 201 com `{id, prefix, scope, key, created_at}`; o `key` só aparece aqui |
-| `GET /projects/{project}/keys` | Instance key | página de `{id, prefix, scope, created_at, revoked_at}`, por `created_at` asc, revogadas incluídas |
+| `GET /projects/{project}/keys` | Instance key | página de `{id, prefix, scope, created_at, revoked_at}`, por (`created_at`, `id`) asc, revogadas incluídas |
 | `DELETE /projects/{project}/keys/{key_id}` | Instance key | 204, inclusive para chave já revogada |
 | `GET /audit-log` | Project key `manage`/`admin` | página da auditoria do Project da chave (ver [`audit_log`](#audit_log)) |
 
 - **Corpos**: `POST /projects` recebe `{"slug": "…"}`; `POST /projects/{project}/keys` recebe `{"scope": "publish" | "manage" | "admin"}`. Slug ou escopo fora da regra responde 400.
-- **Sem `Location`** nas duas criações: nem Project nem Project key têm rota de item no v2.
+- **Sem `Location`** nas duas criações. **Desvio**: o [Contrato da API HTTP](https://github.com/felipemaejima/message-dispatcher/issues/21#issuecomment-8125991421) diz que a criação "responde 201 com o recurso e `Location`", mas nem Project nem Project key têm rota de item no v2, então o header apontaria para uma rota inexistente.
 - **404**: Project inexistente nas rotas de chave, e `key_id` inexistente ou de outro Project no `DELETE`.
 
 ## Middleware de autenticação
@@ -114,7 +114,7 @@ Uma linha por escrita da API de gestão, gravada **na mesma transação** da esc
 
 - Só `manage`/`admin`, sempre do Project da chave. A leitura pela Instance key fica para a UI.
 - Filtros: `from` (obrigatório, RFC 3339), `to` (padrão "agora"), `resource_type`, `resource_id` e `actor_id`. Sem `from`: 400.
-- Ordem por `occurred_at` desc, com o cursor de `foundation`. Índice (`project`, `occurred_at`).
+- Ordem por (`occurred_at`, `id`) desc, com o cursor de `foundation`. Índice (`project`, `occurred_at`, `id`).
 - Item: `{id, occurred_at, actor: {type, id}, action, resource_type, resource_id, before, after}`.
 
 ## Postgres
