@@ -32,7 +32,7 @@ O épico começa depois dos épicos de `recipients-groups` e `templates`. São q
 3. **Event e expansão**, bloqueado pelo 1 e pelo 2: o envelope `event`, `POST /v1/events` com `Idempotency-Key`, o teto no `data`, o handler da expansão, a tabela de Flow runs, a métrica `dispatcher_flow_runs_total` e os Flow runs na consulta.
 4. **`flow_batch`**, bloqueado pelo 3: o handler do lote, as colunas de Flow e Template em `deliveries`, o filtro `flow` e o teste ponta a ponta.
 
-O 1 e o 2 são independentes entre si. Entre o 3 e o 4, o `flow_batch` emitido vai para a dead-letter com `unknown_type`. Isso só acontece na branch de integração `spec/flows`, que entra na `main` inteira. Cada ticket atualiza as docs que muda (ver [Docs que mudam junto](#docs-que-mudam-junto)).
+Se o gate de [`benchmark`](benchmark.md#constantes-e-atalhos-que-o-benchmark-decide) for reprovado pelo Postgres, a issue do plano B que ele abre também bloqueia este épico. O 1 e o 2 são independentes entre si. Entre o 3 e o 4, o `flow_batch` emitido vai para a dead-letter com `unknown_type`. Isso só acontece na branch de integração `spec/flows`, que entra na `main` inteira. Cada ticket atualiza as docs que muda (ver [Docs que mudam junto](#docs-que-mudam-junto)).
 
 ## Event
 
@@ -199,7 +199,7 @@ O handler do Event só expande: ele não chama Provider. Ele faz o `save`, resol
 
   A memória fica numa página. Um Flow sem Group e com `to` vazio fica `expanded` com 0 Recipients e não emite nada.
 - **Congelado na expansão**: o conjunto de Flows, os membros dos Groups (o lote leva os `external_id`) e a versão do Template. **Lido em cada lote**: os Addresses e os `attributes` do Recipient e o Channel.
-- **Sem snapshot entre páginas**: cada página é uma query, então quem entra num Group durante a paginação, com `external_id` acima do cursor, pode receber. `// ponytail: páginas sem snapshot; transação REPEATABLE READ na paginação se a diferença incomodar.`
+- **Um snapshot para as páginas**: as páginas de um Flow são lidas numa transação só leitura `REPEATABLE READ`, aberta durante a emissão dos lotes dele. Assim quem entra num Group durante a paginação não recebe, e quem sai recebe, como decidido. O custo é uma conexão do pool e um snapshot presos enquanto os lotes do Flow são publicados, alguns segundos para um Group de 1M.
 - **Head-of-line**: um Group de 1M gera cerca de 16 min de lotes na `bulk` a 1.000 Deliveries/s por réplica. Os Events urgentes andam na fila normal e não esperam por eles. Dois volumosos, de Projects diferentes ou não, continuam em FIFO entre si.
 
 ### Replay e reentrega
@@ -216,7 +216,7 @@ Objeto interno da fila, fora do contrato público. Quem pode forjá-lo já está
 {"version": 2, "type": "flow_batch", "project": "acme",
  "id": "0f8e…", "occurred_at": "2026-12-27T14:03:00.123456Z",
  "name": "order.paid", "data": {"order_id": 123},
- "flow_id": 42, "template": {"key": "receipt", "version": 3}, "page": 1,
+ "flow": {"id": 42, "key": "receipts"}, "template": {"key": "receipt", "version": 3}, "page": 1,
  "recipients": [{"external_id": "u7"}, {"external_id": "u9"}]}
 ```
 
@@ -225,12 +225,12 @@ Objeto interno da fila, fora do contrato público. Quem pode forjá-lo já está
 | `version`, `project`, `occurred_at` | como no Event |
 | `id` | o `id` do Event |
 | `name`, `data` | os do Event |
-| `flow_id` | o id interno do Flow, inteiro positivo |
+| `flow` | `id`, o id interno do Flow (inteiro positivo), e `key`, a `key` dele. A `key` vai junto porque o Flow pode ser apagado antes do lote, e a Delivery `flow_deleted` ainda precisa dela no histórico |
 | `template` | `key` e `version` da versão congelada. O par é único para sempre no Project ([`templates`](templates.md#versões)) |
 | `page` | `0` no lote do `to`, de `1` em diante nas páginas de Group |
 | `recipients` | pelo menos 1. No lote do `to`, os Recipients como vieram, sem `save`. Nas páginas de Group, só `{external_id}` |
 
-- **Identidade do lote**: (`id`, `flow_id`, `page`), determinística.
+- **Identidade do lote**: (`id`, `flow.id`, `page`), determinística.
 - **O `data` vai repetido em cada lote**. `// ponytail: data repetido por lote; um data de 1 MiB com um Group de 1M dá ~1 GB no broker. Lote apontando para o Event no Postgres se o S4 ou o disco reclamarem.`
 - **Sem teto de 1 MiB**: o maior lote é uma página de 1.000 `external_id` de até 255 caracteres mais um `data` de 1 MiB, cerca de 1,3 MiB, abaixo dos 16 MiB do RabbitMQ 4.x.
 - **Lote inválido**: dead-letter `invalid`, com a mesma validação estrutural de Recipient.
@@ -246,7 +246,7 @@ O lote passa pelo pipeline da Publication: as regras de Attempt, o retry, o rate
 ### Ordem
 
 1. **Validação, Project e janela**, como na Publication.
-2. **Flow e versão**: uma query confere se o Flow do `flow_id` existe no Project, e o port `Templates` lê a versão por (`project`, `key`, `version`), inclusive de encarnação apagada.
+2. **Flow e versão**: uma query confere se o Flow de `flow.id` existe no Project, e o port `Templates` lê a versão por (`project`, `key`, `version`), inclusive de encarnação apagada.
 3. **Estado atual**: os ids das Deliveries saem de `recipients` × Channels da versão, e as finais são puladas. Se todas são finais, `ack` sem escrita.
    - **Flow apagado**: toda Delivery não final do lote fica `skipped` com `flow_deleted`, numa transação, e o desfecho é `ack`. Não há leitura de Channel nem de Recipient.
 4. **Channels**: o cache de Channels resolve os Channels da versão.
@@ -260,10 +260,11 @@ O lote passa pelo pipeline da Publication: as regras de Attempt, o retry, o rate
 | a tabela de Address de [`recipients-groups`](recipients-groups.md#worker-a-direct-message-com-o-cadastro) dá `recipient_not_found` ou `missing_address` | `skipped`, com o mesmo `reason` | nenhuma |
 | falta um caminho `recipient.*` do `required` nos dados do template | `skipped`, `missing_data` | nenhuma |
 | `sending` ou `retrying` com Attempts no máximo | `failed`, `attempts_exhausted` | nenhuma |
-| a renderização falha (`domain.ErrRender`) | `failed`, `render_failed` | nenhuma |
 | as demais | `sending` | uma nova, `sending` |
 
-7. **Reserva, primeira transação, envio, segunda transação e desfecho**, como em [`delivery-guarantees`](delivery-guarantees.md#reserva-antes-da-primeira-transação). O `Send` recebe o conteúdo renderizado.
+7. **Reserva**, como em [`delivery-guarantees`](delivery-guarantees.md#reserva-antes-da-primeira-transação).
+8. **Renderização** (novo), só das Deliveries que não foram adiadas. Uma que falha (`domain.ErrRender`) fica `failed` com `render_failed`, sem Attempt, e a sua reserva é cancelada.
+9. **Primeira transação, envio, segunda transação e desfecho**, como em [`delivery-guarantees`](delivery-guarantees.md#reserva-antes-da-primeira-transação). O `Send` recebe o conteúdo renderizado.
 
 - **Uma falha de Postgres** em qualquer passo devolve `retry(postgres)`.
 - **O `save` não roda no lote**: ele já rodou na expansão.
@@ -279,8 +280,8 @@ O lote passa pelo pipeline da Publication: as regras de Attempt, o retry, o rate
 ### Renderização
 
 - **Cache**: o cache de versões compiladas de [`templates`](templates.md#cache-de-versões-compiladas), ligado no `work`, com a chave (`project`, `key`, `version`, Channel, Provider). Um Channel repontado depois da expansão recompila e repete a checagem contra o Provider novo. Uma checagem que falha fica no cache e dá `invalid_content`.
-- **Onde**: no primeiro toque, antes da primeira transação. Uma renderização que falha não cria Attempt.
-- **O conteúdo renderizado fica em memória** até o `Send`, e o das Deliveries adiadas pela reserva é descartado. `// ponytail: lote renderizado inteiro em memória; teto = 2 filas × prefetch × lote × tamanho renderizado (2 × 100 × 1.000 × 50 KB = 10 GB no pior caso). Renderizar de novo no envio, ou gravar a Attempt por trecho, se o S4 acusar a memória.`
+- **Onde**: depois da reserva e antes da primeira transação. Uma renderização que falha não cria Attempt, e uma Delivery adiada não é renderizada, então um Channel lento não re-renderiza a cauda a cada volta.
+- **O conteúdo renderizado fica em memória** até o `Send`. `// ponytail: lote renderizado inteiro em memória; teto = 2 filas × prefetch × lote × tamanho renderizado (2 × 100 × 1.000 × 50 KB = 10 GB no pior caso). Renderizar de novo no envio, ou gravar a Attempt por trecho, se o S4 acusar a memória.`
 
 ## Histórico
 
@@ -305,7 +306,7 @@ Duas migrations aditivas, com `<n>` o próximo número livre na `main` quando ca
 | `created_at`, `updated_at` | timestamptz |
 
   PK (`id`, `occurred_at`) e índice (`project`, `publication_id`).
-- **Ticket 4, `<n>_delivery_flow.sql`**: `deliveries` ganha `flow_key` texto nulo, `template_key` texto nulo e `template_version` int nulo, todos nulos na Direct message. Sem índice novo: o filtro `flow` filtra dentro de (`project`, período), como os outros.
+- **Ticket 4, `<n>_delivery_flow.sql`**: `deliveries` ganha `flow_id` bigint nulo, `flow_key` texto nulo, `template_key` texto nulo e `template_version` int nulo, todos nulos na Direct message. A `key` vem do lote, então a Delivery `flow_deleted` também a tem. Sem índice novo: o filtro `flow` filtra dentro de (`project`, período), como os outros.
 
 - **Retenção**: o job de partições de [`direct-message`](direct-message.md#job-de-partições-e-retenção) cria e apaga as partições de `flow_runs` como as das outras tabelas.
 - **`reason`** de Delivery ganha `flow_deleted` e `missing_data` (`skipped`) e `render_failed` (`failed`), no enum de `internal/domain`.
@@ -369,9 +370,9 @@ Nenhuma variável nova. O comentário de `MESSAGES_QUEUE` cita as filas derivada
   - ticket 3: na Publication, o `type` `event` aponta para cá, e sai a frase "até `flows`, um `type: event` vai para a dead-letter";
   - ticket 4: os "Motivos de dead-letter" ganham o [`too_large` por tipo](#too_large-por-tipo), "Colunas de outras specs" e o filtro `flow` apontam para cá, e sai a linha de `flows` de "Fora desta spec".
 - **`docs/specs/delivery-guarantees.md`** (tickets 2 e 3): o `Idempotency-Key` cita `POST /v1/events`, e sai a linha de `flows` de "Fora desta spec".
-- **`docs/specs/telemetry.md`** (tickets 2 e 3): o rótulo `queue`, `dispatcher_flow_runs_total` e `flow_run_id` entram nas listas, e sai a linha de `flows` de "Fora desta spec".
+- **`docs/specs/telemetry.md`** (tickets 2 e 3): o rótulo `queue`, `dispatcher_flow_runs_total` e `flow_run_id` entram nas listas; em "Poison", a `.dead` recebe o poison das duas filas, e o contador do `rabbitmq_prometheus` soma as duas; sai a linha de `flows` de "Fora desta spec".
 - **`docs/specs/templates.md`** (tickets 1, 3 e 4): o soft delete aponta para o 409 daqui, a linha do `data` do Event em "Teto de elementos" aponta para o [Event](#na-fila), a Renderização cita o [`flow_batch`](#worker-o-flow_batch) como chamador, e saem as linhas de `flows` de "Fora desta spec".
-- **`docs/specs/recipients-groups.md`** (tickets 1, 3 e 4): a exclusão do Group aponta para o 409 daqui, e saem as linhas de `flows` de "Fora desta spec".
+- **`docs/specs/recipients-groups.md`** (tickets 1, 3 e 4): a exclusão do Group aponta para o 409 daqui, o port `Recipients` cita a leitura com `attributes` e o port `Groups` cita a página da audiência, e saem as linhas de `flows` de "Fora desta spec".
 - **`docs/specs/foundation.md`** (ticket 2): "quem declara a fila" cita a `bulk` daqui.
 - **`docs/specs/tenancy.md`** (ticket 1): a linha de auditoria de Flows sai de "Fora desta spec".
 - **`docs/specs/benchmark.md`** (ticket 4): o S3 e o S4 apontam para o [Event](#na-fila), o [Flow](#flow) e o [`flow_batch`](#flow_batch) daqui.
