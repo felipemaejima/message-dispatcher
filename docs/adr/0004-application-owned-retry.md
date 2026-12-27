@@ -1,0 +1,14 @@
+# O retry é decidido pela aplicação, por Delivery, e o broker só dá o atraso
+
+A unidade na fila é a **Publication** inteira, mas a falha acontece por **Delivery**. Por isso, quem decide se uma Delivery é tentada de novo é a aplicação, que conta as **Attempts** de cada Delivery no histórico. O broker só decide *quando* a Publication volta. Na nova entrega, o worker relê no histórico o estado das Deliveries, pelos ids determinísticos, e refaz só as que não chegaram a um estado final. Antes de chamar o Provider, a aplicação grava a Attempt como `sending`, e a idempotência é dela, sem depender da chave de idempotência do Provider. Rejeitamos três alternativas óbvias:
+- deixar tudo na policy do broker (`delivery-limit`, delayed retry), porque o contador dele é por Publication e o Redis Streams não tem nada disso;
+- republicar só as Deliveries que falharam, porque isso cria um segundo formato de mensagem na fila;
+- retry em processo, porque segura o worker.
+
+## Consequences
+
+- **O handler do port `Consumer` devolve um desfecho**: `ack`, `retry` ou `dead_letter(motivo)`. Cada adapter implementa o atraso do seu jeito: delayed retry das quorum queues no RabbitMQ 4.3+, sorted set no Redis.
+- **O `delivery-limit` do broker é só uma rede de proteção contra poison message**, e não o limite de retry. Ele precisa de folga acima do máximo de Attempts.
+- **At-least-once, não exactly-once.** Uma Delivery que ficou em `sending` sem desfecho (por crash ou timeout) é reenviada, e só nessa janela pode duplicar. Quando o Provider aceita, o id da Delivery vai como chave de idempotência dele, como camada extra.
+- **Uma Delivery que esgota as Attempts termina `failed` no histórico**, e a Publication recebe ack. A dead-letter fica só para Publication inválida e para poison.
+- **Uma pane de Postgres não gasta Attempt nem `delivery-limit`**: o worker para de consumir até ele voltar.

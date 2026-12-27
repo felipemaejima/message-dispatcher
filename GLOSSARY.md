@@ -56,6 +56,10 @@ _Avoid_: modelo, layout
 Uma comunicação para um **Recipient** por um **Channel**, com destino e desfecho próprios.
 _Avoid_: envio, message, notification, send
 
+**Attempt**:
+Uma chamada ao **Provider** para realizar uma **Delivery**, com resultado próprio. Uma **Delivery** tem uma ou mais **Attempts** e um número máximo delas.
+_Avoid_: tentativa, retry, try, envio
+
 **Direct message**:
 Pedido de envio que traz o conteúdo e os **Recipients** inline, sem **Template** nem **Flow**.
 _Avoid_: mensagem direta, envio avulso, transactional
