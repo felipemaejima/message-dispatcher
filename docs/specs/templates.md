@@ -5,12 +5,14 @@ Nona das 12 specs do v2, depois de [`benchmark`](benchmark.md). Ela entrega o co
 - a validação no cadastro: os campos declarados pelo Provider, as regras estruturais do motor e os comentários condicionais do Outlook;
 - o schema `required` opcional por versão;
 - a renderização e a conferência do `required`, como funções provadas por testes unitários, e o cache de versões compiladas que o worker usa;
-- a recusa (409) de apagar ou repontar um Channel que a versão atual de um Template declara.
+- a recusa (409) de apagar ou repontar um Channel que a versão atual de um Template declara;
+- o teto de 1.000 elementos por array e chaves por objeto em `attributes`, que limita o custo de um `range` sobre dados de quem publica.
 
 Quem usa: o sistema integrado, que cadastra Templates com uma Project key `manage` ou `admin`, e a UI futura, pela mesma API. A `publish` não alcança as rotas. Quem envia por um Template é o Flow, que chega com [`flows`](#fora-desta-spec): esta spec não envia nada, e tudo o que ela entrega se prova sem Flow.
 
 Termos em [`GLOSSARY.md`](../../GLOSSARY.md) (**Template**, **Channel**, **Provider**, **Recipient**, **Address**, **Flow**, **Delivery**). Nenhum termo novo. Decisões de origem, no mapa [Mapa: message-dispatcher v2 multicanal self-hosted](https://github.com/felipemaejima/message-dispatcher/issues/1):
 - [Templates: renderização, variáveis e variantes por Channel](https://github.com/felipemaejima/message-dispatcher/issues/15#issuecomment-8121902503), com a emenda de [numeração](https://github.com/felipemaejima/message-dispatcher/issues/15#issuecomment-8126023081) e a [pesquisa do motor de templates](https://github.com/felipemaejima/message-dispatcher/blob/research/motor-templates/docs/research/motor-templates.md);
+- [Renderização: números nos dados, custo de range aninhado e ações em comentários do Outlook](https://github.com/felipemaejima/message-dispatcher/issues/57), para os números, o teto de elementos e as tampas dos comentários condicionais;
 - [Modelo de domínio: receptor, grupo, template e Flow](https://github.com/felipemaejima/message-dispatcher/issues/10#issuecomment-8101426770);
 - [Contrato da mensagem na fila v2: uma mensagem para n Channels](https://github.com/felipemaejima/message-dispatcher/issues/12#issuecomment-8103531761), com o [ADR 0003](../adr/0003-project-configured-channels.md);
 - [Execução de Flow e fan-out de grupos grandes](https://github.com/felipemaejima/message-dispatcher/issues/14#issuecomment-8120754248) e [Modelo do histórico e auditoria](https://github.com/felipemaejima/message-dispatcher/issues/16#issuecomment-8122291380), com o [ADR 0005](../adr/0005-outcome-history.md);
@@ -20,13 +22,14 @@ Termos em [`GLOSSARY.md`](../../GLOSSARY.md) (**Template**, **Channel**, **Provi
 
 ## Fatias
 
-O épico começa depois do ticket do gate de [`benchmark`](benchmark.md), que o bloqueia. São três tickets:
+O épico começa depois do ticket do gate de [`benchmark`](benchmark.md), que o bloqueia. São quatro tickets:
 
 1. **Templates**: a migration `<n>_templates.sql`, a compilação com a validação do cadastro (`domain.CompileContent`), a validação do `required`, as sete rotas, as linhas de auditoria e a parte do OpenAPI, do `problems.md` e do README que cabe a elas.
 2. **Renderização**, bloqueado pelo 1: os dados do template, o `Render`, o `MissingPaths` e o cache de versões compiladas.
 3. **Channel em uso**, bloqueado pelo 1: o 409 `in-use` ao apagar ou repontar um Channel.
+4. **Teto de elementos**, bloqueado pelos tickets "Recipients" e "Direct message com cadastro" de [`recipients-groups`](recipients-groups.md#fatias): a função `domain.CheckItemLimit` e a sua conferência nos `attributes` do envelope, nas rotas de Recipient e no `save` da Direct message.
 
-O 2 e o 3 são independentes entre si. Cada ticket atualiza as docs que muda (ver [Docs que mudam junto](#docs-que-mudam-junto)). O 2 entrega funções sem chamador no worker até `flows`, como o cache de Channels de [`channels`](channels.md#cache-de-channels-do-worker) esperou `direct-message`.
+O 2, o 3 e o 4 são independentes entre si. Cada ticket atualiza as docs que muda (ver [Docs que mudam junto](#docs-que-mudam-junto)). O 2 entrega funções sem chamador no worker até `flows`, como o cache de Channels de [`channels`](channels.md#cache-de-channels-do-worker) esperou `direct-message`.
 
 ## Template
 
@@ -85,8 +88,15 @@ Valem sempre, para todo campo:
 ### Comentários condicionais do Outlook
 
 O `html/template` remove todo comentário HTML, inclusive o `<!--[if mso]>…<![endif]-->` de que o e-mail depende no Outlook. Por isso, no `kind` `html`:
-- **Comentário condicional** é um comentário HTML (de `<!--` até o primeiro `-->`) cujo texto começa com `[if` ou termina com `<![endif]`. Isso cobre `<!--[if mso]>…<![endif]-->` e as duas pontas do padrão que esconde conteúdo do Outlook, `<!--[if !mso]><!-->` e `<!--<![endif]-->`, sem engolir o conteúdo entre elas.
-- **Cada comentário condicional sai literal**, como o autor o escreveu, por uma emissão `template.HTML`. Uma ação `{{…}}` dentro dele não é executada: o `html/template` já a removeria junto com o comentário.
+- **Só as tampas saem literais**. Uma tampa de abertura é `<!--[if …]>`, opcionalmente seguida de `<!-->` (`<!--[if !mso]><!-->`). Uma tampa de fechamento é `<![endif]-->`, opcionalmente precedida de `<!--` (`<!--<![endif]-->`). Cada tampa é trocada por uma emissão `template.HTML` com o texto exato do autor.
+- **O miolo é renderizado** como o resto do HTML, com o escape por contexto do `html/template`. Assim o `href` dinâmico do botão VML do Outlook funciona e é escapado como o de um `<a>`:
+
+  ```html
+  <!--[if mso]><v:roundrect href="{{.data.link}}">Pagar</v:roundrect><![endif]-->
+  ```
+
+  Com `link` = `javascript:alert(1)`, o `href` sai `#ZgotmplZ`, como fora do comentário. Emitir o comentário inteiro literal entregaria `{{.data.link}}` cru ao Outlook, e recusar ações dentro dele impediria o botão dinâmico.
+- **O miolo é fonte**: passa pelas mesmas regras estruturais e pelo mesmo `missingkey=error`.
 - **A troca é do compilador**, depois das regras estruturais rodarem sobre a fonte original, com uma função interna que a fonte do autor não alcança. O cadastro guarda e devolve a fonte original.
 - Os outros comentários continuam sendo removidos.
 
@@ -121,7 +131,17 @@ Esta seção é entregue como funções de `internal/domain` e um cache em `inte
 - **`.recipient.external_id`**: presente quando o Recipient tem um.
 - Nome, id e `occurred_at` do Event ficam de fora até alguém pedir.
 - **Mapas, não structs**: `map[string]any`, para que `.data`/`.recipient` funcionem em minúsculas e o `missingkey=error` valha em todo nível.
-- **Números como `json.Number`**: quem decodifica o `data` e os `attributes` usa `UseNumber`. Assim `12345678901234567` sai como foi escrito, e não como `1.2345678901234568e+16`, e um número vindo dos dados não alimenta um `range` sobre inteiro.
+- **Números**: quem decodifica o `data` e os `attributes` usa `UseNumber`, e o `TemplateData` troca cada `json.Number` por `int64` quando o texto é um inteiro que cabe nele, e por `float64` no resto. Os dois extremos falham em casos comuns:
+
+  | Template | `float64` | `json.Number` | inteiro → `int64` |
+  |---|---|---|---|
+  | `{{.data.id}}` com `1234567` | `1.234567e+06` | `1234567` | `1234567` |
+  | `{{if .data.zero}}` com `0` | falso | verdadeiro | falso |
+  | `{{eq .data.n 3}}` | erro | erro | `true` |
+  | `{{gt .data.a .data.b}}` com 9 e 100 | `false` | `true` (texto) | `false` |
+  | `{{printf "%.2f" .data.price}}` com 19.9 | `19.90` | `%!f(…)` | `19.90` |
+
+  Um inteiro acima de `int64` cai para `float64`. `printf "%.2f"` sobre um valor inteiro dá `%!f(int64=…)`, o que o autor vê no próprio teste.
 
 ### `Render`
 
@@ -147,6 +167,24 @@ Esta seção é entregue como funções de `internal/domain` e um cache em `inte
 - Uma checagem que falha também fica no cache, para não recompilar a cada Delivery. `flows` a grava como `failed` com `invalid_content` naquele Channel.
 - `// ponytail: cache sem teto; versões acumulam enquanto o processo vive. LRU se a memória do work crescer com o número de versões enviadas.`
 - O `serve` não usa o cache: ele compila uma vez por escrita.
+
+## Teto de elementos
+
+Nenhum array e nenhum objeto, em qualquer profundidade, passa de **1.000** elementos ou chaves. A função `domain.CheckItemLimit(value)` devolve o caminho de cada violação, com a regra `too_many_items`.
+
+- **Por quê**: o `range` itera arrays e mapas, e o `text/template` não aceita `context` nem gancho por iteração. Medido no Go 1.26: 16 ns por iteração vazia. Dois `range` aninhados sobre um array de 500 mil elementos (cabe em 1 MiB) levariam cerca de 1 h de CPU por Delivery, sem escrever nada, então o teto de saída não os para. Com o teto, o pior caso cai para 1.000 × 1.000 iterações, cerca de 16 ms por campo, custo que o autor escolhe e que o benchmark mede.
+- **Onde é conferido**, sempre na entrada, para que tudo o que é gravado ou enfileirado já respeite o teto:
+
+| Entrada | Recusa |
+|---|---|
+| `attributes` de cada Recipient do `to` de uma Publication | 400 `validation` na API; dead-letter `invalid` na fila, pela validação do envelope |
+| resultado do merge no `POST` e no `PATCH` de Recipient | 400 `validation`, sem escrita |
+| resultado do merge do `save` da Direct message, no worker (passo 4a de [`recipients-groups`](recipients-groups.md#worker-a-direct-message-com-o-cadastro)) | a transação do `Save` é desfeita, a Publication vai para a dead-letter `invalid` com a linha em `rejected_publications` e o `field` `to[i].attributes`, antes de qualquer Delivery gravada |
+| `data` do Event e o `save` do Event | a mesma regra, aplicada por `flows` |
+
+- **O merge conta, não só o patch**: um array no patch substitui o atual inteiro, mas um objeto mescla. 900 chaves gravadas mais 200 novas passam sozinhas e somam 1.100.
+- **Uma Publication inteira por um Recipient**: um cadastro que estoura no `save` derruba a Publication, e não só o `save` daquele Recipient. Assim o teto continua sendo uma garantia do que está gravado, e quem integra vê a recusa em `rejected_publications`.
+- O 1.000 é constante de `internal/domain`, o mesmo número dos outros tetos (Recipients por Publication, lote, membros).
 
 ## Channel em uso
 
@@ -247,7 +285,11 @@ Nenhuma variável nova.
   - ticket 2: os dados disponíveis (`.data`, `.recipient.*`), o `{{with index .data "x"}}…{{end}}` para valor opcional, o schema `required` e o que acontece no envio quando falta um caminho, que vale a partir de `flows`.
 - **`docs/specs/channels.md`** (ticket 3): em [Rotas](channels.md#rotas), o "Nesta spec, apagar e repontar não têm condição" passa a apontar para [Channel em uso](#channel-em-uso), a tabela de Status ganha o 409 `in-use`, e as duas linhas de `templates` saem de "Fora desta spec".
 - **`docs/specs/direct-message.md`** (ticket 1): a [Checagem do conteúdo](direct-message.md#checagem-do-conteúdo) passa a dizer que a função declarativa é a mesma que `domain.CompileContent` usa no cadastro do Template.
-- **`docs/specs/recipients-groups.md`** (ticket 2): a linha de `.recipient.attributes`/`.recipient.addresses` em "Fora desta spec" aponta para os [Dados do template](#dados-do-template), e fica com `flows` só a leitura no lote.
+- **`docs/specs/recipients-groups.md`**:
+  - ticket 2: a linha de `.recipient.attributes`/`.recipient.addresses` em "Fora desta spec" aponta para os [Dados do template](#dados-do-template), e fica com `flows` só a leitura no lote;
+  - ticket 4: a tabela de Recipient e o [Merge Patch](recipients-groups.md#merge-patch) citam o teto sobre o resultado, a tabela de Status ganha o 400 `too_many_items`, o "Sem teto para `attributes`" passa a dizer que só o tamanho total fica sem teto próprio, e o passo 4a do worker ganha a recusa da Publication.
+- **`docs/specs/direct-message.md`** (ticket 4): na [Publication](direct-message.md#publication-o-envelope-v2), os `attributes` do Recipient ganham o teto de elementos, e a validação estrutural dos critérios de aceite o cita.
+- **`README.md`** (ticket 4): o teto de 1.000 elementos por array e chaves por objeto em `attributes`, e a recusa da Publication quando o `save` o estoura.
 - **`docs/api/openapi.yaml`** e **`docs/api/problems.md`**: como acima.
 
 ## Fora desta spec
@@ -257,7 +299,8 @@ Nenhuma variável nova.
 | Chamar a renderização no `flow_batch`, revalidar no envio contra o Provider atual e ligar o cache no `work` | `flows` |
 | Os `reason` `invalid_content` (Template), `render_failed` e `missing_data` nas Deliveries de Flow, e o Flow run `blocked` pelo `required` | `flows` |
 | A versão congelada na expansão, levada no `flow_batch`, e a versão do Template em `deliveries` e nos Flow runs | `flows` |
-| Decodificar o `data` do lote e os `attributes` lidos no lote com `UseNumber` | `flows` |
+| Decodificar o `data` do lote e os `attributes` lidos no lote com `UseNumber`, antes do `TemplateData` | `flows` |
+| O teto de elementos no `data` do Event (API e fila) e no `save` do Event | `flows` |
 | 409 (extensão `flows`) ao apagar um Template citado por um Flow, e 422 para um Flow com Template inexistente | `flows` |
 | Template e Flow no `setup()` do k6 dos cenários de Event → Flow | `benchmark` |
 
@@ -275,8 +318,9 @@ Fora do v2: MJML, preview de Template, tipos ou JSON Schema no `required`, confe
   - `{{range .data.items}}{{range .tags}}…{{end}}{{end}}` e `{{with index .data "x"}}…{{end}}` aceitos;
   - 409 em `key` repetida no Project, a mesma `key` aceita em outro Project, e 404 ao ler um Template ou uma versão de outro Project;
   - 409 `in-use` ao repontar um Channel para um Provider de teste cujos campos a versão atual não atende, e 200 quando atende;
-  - a renderização: `.data`, `.recipient.external_id`, `.recipient.attributes` e `.recipient.addresses`; `ErrRender` numa chave ausente e acima de 1 MiB de saída; CR/LF removidos de um campo `line`; `<b>` escapado e `javascript:` trocado por `#ZgotmplZ` num campo `html`; `12345678901234567` como `json.Number` sai igual; `range` sobre um número dos dados dá `ErrRender`;
-  - os comentários: `<!--[if mso]><table><![endif]-->` e o par `<!--[if !mso]><!-->`…`<!--<![endif]-->` saem literais, o conteúdo entre o par é renderizado e escapado, e um `<!-- nota -->` comum some;
+  - a renderização: `.data`, `.recipient.external_id`, `.recipient.attributes` e `.recipient.addresses`; `ErrRender` numa chave ausente e acima de 1 MiB de saída; CR/LF removidos de um campo `line`; `<b>` escapado e `javascript:` trocado por `#ZgotmplZ` num campo `html`; os números: `1234567` e `12345678901234567` saem iguais, `if` de `0` é falso, `eq .data.n 3` é verdadeiro, `gt` de 9 e 100 é falso, um decimal com `printf "%.2f"` sai com duas casas, e `range` sobre um número dos dados dá `ErrRender`;
+  - os comentários: as tampas de `<!--[if mso]>…<![endif]-->` e do par `<!--[if !mso]><!-->`…`<!--<![endif]-->` saem literais, o miolo é renderizado e escapado (`{{.data.link}}` com `javascript:alert(1)` dentro do `<!--[if mso]>` sai `#ZgotmplZ`), um `{{call .data.f}}` no miolo é recusado no cadastro, e um `<!-- nota -->` comum some;
+  - o teto: `CheckItemLimit` aceita 1.000 elementos e 1.000 chaves e recusa 1.001 de cada, também aninhados, com o caminho da violação; 400 no `PATCH` cujo merge passa de 1.000 chaves num objeto; dead-letter `invalid` de uma Direct message com `attributes` acima do teto no `to`; e um `save` que estoura só depois do merge recusa a Publication sem gravar Delivery nem mudar o Recipient;
   - o `MissingPaths`: chave ausente, `null` e intermediário que não é objeto faltam, e string vazia não falta;
   - o cache: a mesma chave compila uma vez, e outro Provider para o mesmo Channel recompila e repete a checagem declarativa;
   - as linhas de auditoria de cada escrita, e nenhuma no `PUT` sem mudança.
