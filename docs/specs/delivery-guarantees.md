@@ -1,5 +1,7 @@
 # Spec: delivery-guarantees
 
+Status: planejada
+
 Quinta das 12 specs do v2, depois de [`direct-message`](direct-message.md). Ela troca os interinos de `direct-message` pelas garantias do [ADR 0004](../adr/0004-application-owned-retry.md):
 - o desfecho `retry(causa)` do handler e a topologia com delayed retry e `delivery-limit` explícito;
 - o retry por Delivery: 8 Attempts, o status `retrying` e o máximo de Attempts próprio do Provider;

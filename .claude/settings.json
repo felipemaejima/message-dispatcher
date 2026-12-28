@@ -5,10 +5,22 @@
     },
     "ponytail": {
       "source": { "source": "github", "repo": "DietrichGebert/ponytail" }
+    },
+    "open-code-review": {
+      "source": { "source": "github", "repo": "alibaba/open-code-review" }
     }
   },
   "enabledPlugins": {
     "mattpocock-skills@claude-plugins-official": true,
-    "ponytail@ponytail": true
+    "ponytail@ponytail": true,
+    "open-code-review@open-code-review": true
+  },
+  "hooks": {
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "sh \"$CLAUDE_PROJECT_DIR/.claude/hooks/docs-reminder.sh\"" }] }
+    ],
+    "SubagentStop": [
+      { "hooks": [{ "type": "command", "command": "sh \"$CLAUDE_PROJECT_DIR/.claude/hooks/docs-reminder.sh\"" }] }
+    ]
   }
 }

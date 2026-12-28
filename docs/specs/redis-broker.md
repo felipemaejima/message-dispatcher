@@ -1,5 +1,7 @@
 # Spec: redis-broker
 
+Status: planejada
+
 Última das 12 specs do v2, depois de [`flows`](flows.md). Ela traz o Redis Streams como broker alternativo ao RabbitMQ, atrás dos mesmos ports e sem mudar o pipeline:
 - a escolha do broker por `BROKER`, com cada broker num arquivo Compose próprio;
 - o serviço `redis` no Compose, com AOF e `appendfsync always`;

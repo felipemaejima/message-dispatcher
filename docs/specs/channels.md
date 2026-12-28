@@ -1,5 +1,7 @@
 # Spec: channels
 
+Status: planejada
+
 Terceira das 12 specs do v2, depois de [`tenancy`](tenancy.md). Ela entrega as rotas de entrega de cada Project e o que o binário sabe sobre cada Provider:
 - o recurso **Channel**, com `settings`, `credentials` write-only e `rate_limit`;
 - a cifragem das credenciais com `CREDENTIALS_KEY` e o subcomando `rotate-credentials` ([ADR 0006](../adr/0006-channel-credentials-encryption.md));
