@@ -26,7 +26,7 @@ func (s *ProjectKeys) Create(ctx context.Context, actor domain.Key, project stri
 	if !domain.ValidScope(scope) {
 		return domain.Key{}, "", domain.FieldErrors{{Field: "scope", Rule: "oneof"}}
 	}
-	if _, err := s.projects.Project(ctx, project); err != nil {
+	if err := s.exists(ctx, project); err != nil {
 		return domain.Key{}, "", err
 	}
 	secret := domain.NewProjectKey()
@@ -44,7 +44,7 @@ func (s *ProjectKeys) Create(ctx context.Context, actor domain.Key, project stri
 // List returns up to limit keys of project after the position (afterCreatedAt,
 // afterID), by created_at then id, or ports.ErrNotFound for an unknown Project.
 func (s *ProjectKeys) List(ctx context.Context, project string, afterCreatedAt time.Time, afterID string, limit int) ([]domain.Key, error) {
-	if _, err := s.projects.Project(ctx, project); err != nil {
+	if err := s.exists(ctx, project); err != nil {
 		return nil, err
 	}
 	return s.keys.ListProjectKeys(ctx, project, afterCreatedAt, afterID, limit)
@@ -54,6 +54,9 @@ func (s *ProjectKeys) List(ctx context.Context, project string, afterCreatedAt t
 // actor. A key already revoked keeps its revoked_at and gets no second entry. It
 // returns ports.ErrNotFound when id names no key of project.
 func (s *ProjectKeys) Revoke(ctx context.Context, actor domain.Key, project, id string) error {
+	if !domain.ValidProjectSlug(project) {
+		return ports.ErrNotFound
+	}
 	key, err := s.keys.ProjectKey(ctx, project, id)
 	if err != nil || key.RevokedAt != nil {
 		return err
@@ -62,5 +65,15 @@ func (s *ProjectKeys) Revoke(ctx context.Context, actor domain.Key, project, id 
 	at := time.Now().UTC().Truncate(time.Microsecond) // stamped here because After carries it
 	revoked.RevokedAt = &at
 	return s.keys.RevokeProjectKey(ctx, revoked, domain.AuditEntry{Project: project, Actor: domain.ActorOf(actor),
-		Action: "revoke", ResourceType: "project_key", ResourceID: id, Before: key, After: revoked})
+		Action: "revoke", ResourceType: "project_key", ResourceID: key.ID, Before: key, After: revoked})
+}
+
+// exists returns ports.ErrNotFound for an unknown Project, without asking the
+// database about a slug out of the rule, which it may not even store (a NUL).
+func (s *ProjectKeys) exists(ctx context.Context, project string) error {
+	if !domain.ValidProjectSlug(project) {
+		return ports.ErrNotFound
+	}
+	_, err := s.projects.Project(ctx, project)
+	return err
 }

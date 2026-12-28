@@ -36,7 +36,7 @@ func TestOperatorIssuesListsAndRevokesAProjectKeyWithAuditRowsWithoutTheSecret(t
 	if err != nil {
 		t.Fatalf("erro emitindo: %v", err)
 	}
-	if err := keys.Revoke(ctx, operator, "acme", issued.ID); err != nil {
+	if err := keys.Revoke(ctx, operator, "acme", strings.ToUpper(issued.ID)); err != nil { // the audit row keeps the stored id
 		t.Fatalf("erro revogando: %v", err)
 	}
 	time.Sleep(10 * time.Millisecond)
@@ -114,11 +114,16 @@ func TestOperatorReachingAnUnknownProjectOrAnotherProjectsKeyGetsNotFound(t *tes
 		t.Fatalf("erro emitindo: %v", err)
 	}
 
-	if _, _, err := keys.Create(ctx, operator, "ghost", domain.ScopeAdmin); !errors.Is(err, ports.ErrNotFound) {
-		t.Errorf("emitindo em ghost, erro %v, quer ports.ErrNotFound", err)
-	}
-	if _, err := keys.List(ctx, "ghost", time.Time{}, "", 10); !errors.Is(err, ports.ErrNotFound) {
-		t.Errorf("listando ghost, erro %v, quer ports.ErrNotFound", err)
+	for _, slug := range []string{"ghost", "a\x00b", "\xff"} { // the last two the database cannot even store
+		if _, _, err := keys.Create(ctx, operator, slug, domain.ScopeAdmin); !errors.Is(err, ports.ErrNotFound) {
+			t.Errorf("emitindo em %q, erro %v, quer ports.ErrNotFound", slug, err)
+		}
+		if _, err := keys.List(ctx, slug, time.Time{}, "", 10); !errors.Is(err, ports.ErrNotFound) {
+			t.Errorf("listando %q, erro %v, quer ports.ErrNotFound", slug, err)
+		}
+		if err := keys.Revoke(ctx, operator, slug, others.ID); !errors.Is(err, ports.ErrNotFound) {
+			t.Errorf("revogando em %q, erro %v, quer ports.ErrNotFound", slug, err)
+		}
 	}
 	for _, id := range []string{others.ID, "not-a-uuid"} {
 		if err := keys.Revoke(ctx, operator, "acme", id); !errors.Is(err, ports.ErrNotFound) {
@@ -164,5 +169,40 @@ func TestProjectKeyWhoseAuditRowFailsIsNeitherIssuedNorRevoked(t *testing.T) {
 	}
 	if got := auditRows(t, pool); len(got) != 1 {
 		t.Errorf("audit_log %q, quer só a linha da emissão", got)
+	}
+}
+
+func TestRevocationRacingAnotherFindsTheKeyRevokedAndStoresNothing(t *testing.T) {
+	pool := migratedPool(t)
+	app := projectKeysOn(t, pool)
+	keys := NewKeys(pool)
+	ctx := context.Background()
+	issued, _, err := app.Create(ctx, operator, "acme", domain.ScopeManage)
+	if err != nil {
+		t.Fatalf("erro emitindo: %v", err)
+	}
+	if err := app.Revoke(ctx, operator, "acme", issued.ID); err != nil {
+		t.Fatalf("erro revogando: %v", err)
+	}
+	first, err := keys.ProjectKey(ctx, "acme", issued.ID)
+	if err != nil {
+		t.Fatalf("erro lendo: %v", err)
+	}
+	// the loser of the race read the key active, and arrives with its own revoked_at
+	late := issued
+	at := first.RevokedAt.Add(time.Hour)
+	late.RevokedAt = &at
+	entry := domain.AuditEntry{Project: "acme", Actor: domain.ActorOf(operator), Action: "revoke",
+		ResourceType: "project_key", ResourceID: issued.ID, Before: issued, After: late}
+
+	if err := keys.RevokeProjectKey(ctx, late, entry); err != nil {
+		t.Fatalf("erro %v, quer nil: a chave já está revogada", err)
+	}
+
+	if k, err := keys.ProjectKey(ctx, "acme", issued.ID); err != nil || !k.RevokedAt.Equal(*first.RevokedAt) {
+		t.Errorf("achou %+v (%v), quer o revoked_at da primeira revogação, %v", k, err, first.RevokedAt)
+	}
+	if got := auditRows(t, pool); len(got) != 2 {
+		t.Errorf("audit_log %q, quer a emissão e uma revogação só", got)
 	}
 }
