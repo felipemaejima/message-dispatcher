@@ -46,9 +46,9 @@ func (c *Channels) ListChannels(_ context.Context, project, after string, limit 
 	return out, nil
 }
 
-func (c *Channels) UpdateChannel(_ context.Context, channel domain.Channel, read time.Time, newCredentials bool, audit domain.AuditEntry) error {
+func (c *Channels) UpdateChannel(_ context.Context, channel domain.Channel, readUpdatedAt time.Time, newCredentials bool, audit domain.AuditEntry) error {
 	i := c.index(channel.Project, channel.Name)
-	if i < 0 || !c.Stored[i].UpdatedAt.Equal(read) {
+	if i < 0 || !c.Stored[i].UpdatedAt.Equal(readUpdatedAt) {
 		return ports.ErrChanged
 	}
 	if !newCredentials {

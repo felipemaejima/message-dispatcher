@@ -82,14 +82,14 @@ func (c *Channels) channelsOf(rows []db.Channel, err error) ([]domain.Channel, e
 	return channels, nil
 }
 
-func (c *Channels) UpdateChannel(ctx context.Context, channel domain.Channel, read time.Time, newCredentials bool, audit domain.AuditEntry) error {
+func (c *Channels) UpdateChannel(ctx context.Context, channel domain.Channel, readUpdatedAt time.Time, newCredentials bool, audit domain.AuditEntry) error {
 	settings, err := json.Marshal(channel.Settings)
 	if err != nil {
 		return err
 	}
 	params := db.UpdateChannelParams{Project: channel.Project, Name: channel.Name, Provider: channel.Provider, AddressLabel: channel.AddressLabel,
 		Settings: settings, RateLimit: float8(channel.RateLimit), CredentialsUpdatedAt: timestamptz(channel.CredentialsUpdatedAt),
-		UpdatedAt: timestamptz(channel.UpdatedAt), Read: timestamptz(read)}
+		UpdatedAt: timestamptz(channel.UpdatedAt), ReadUpdatedAt: timestamptz(readUpdatedAt)}
 	if newCredentials { // else the nil blob is NULL, which keeps the stored one
 		if params.Credentials, err = c.cipher.seal(channel.Project, channel.Name, channel.Credentials); err != nil {
 			return err

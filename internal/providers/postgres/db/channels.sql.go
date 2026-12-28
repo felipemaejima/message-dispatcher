@@ -255,7 +255,7 @@ type UpdateChannelParams struct {
 	UpdatedAt            pgtype.Timestamptz
 	Project              string
 	Name                 string
-	Read                 pgtype.Timestamptz
+	ReadUpdatedAt        pgtype.Timestamptz
 }
 
 // A NULL credentials keeps the stored blob. Only while updated_at is the one
@@ -271,7 +271,7 @@ func (q *Queries) UpdateChannel(ctx context.Context, arg UpdateChannelParams) (i
 		arg.UpdatedAt,
 		arg.Project,
 		arg.Name,
-		arg.Read,
+		arg.ReadUpdatedAt,
 	)
 	if err != nil {
 		return 0, err

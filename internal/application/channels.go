@@ -120,8 +120,10 @@ func (s *Channels) Update(ctx context.Context, actor domain.Key, project, name s
 	if broken := outOfRule(patch.AddressLabel, patch.RateLimit); broken != nil {
 		return domain.Channel{}, broken
 	}
+	// ponytail: retry sem backoff nem teto além do ctx, O(N²) sob N PATCHes no mesmo
+	// Channel, e apagar e recriar no mesmo µs passa pela guarda; backoff se houver contenção.
 	for {
-		channel, err := s.update(ctx, actor, project, name, patch)
+		channel, err := s.updateOnce(ctx, actor, project, name, patch)
 		if !errors.Is(err, ports.ErrChanged) {
 			return channel, err
 		}
@@ -131,9 +133,9 @@ func (s *Channels) Update(ctx context.Context, actor domain.Key, project, name s
 	}
 }
 
-// update is one read, merge, validation and write of Update; ports.ErrChanged
+// updateOnce is one read, merge, validation and write of Update; ports.ErrChanged
 // means another write won in between.
-func (s *Channels) update(ctx context.Context, actor domain.Key, project, name string, patch ChannelPatch) (domain.Channel, error) {
+func (s *Channels) updateOnce(ctx context.Context, actor domain.Key, project, name string, patch ChannelPatch) (domain.Channel, error) {
 	current, err := s.channels.Channel(ctx, project, name)
 	if err != nil || patch == (ChannelPatch{}) {
 		return current, err
