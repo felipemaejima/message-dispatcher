@@ -1,5 +1,5 @@
 # Build nativo na plataforma do builder, cross-compile para a de destino (sem QEMU).
-FROM --platform=$BUILDPLATFORM golang:1.26 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27 AS build
 ARG TARGETOS TARGETARCH VERSION=dev
 WORKDIR /src
 COPY go.mod go.sum ./

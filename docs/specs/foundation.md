@@ -135,7 +135,7 @@ Valem para toda rota pública que as specs seguintes criarem. Nesta spec, a úni
 ## Imagem
 
 `Dockerfile` multi-stage na raiz:
-- **build**: `golang:1.26` com `--platform=$BUILDPLATFORM`, cross-compile por `TARGETOS`/`TARGETARCH`, sem QEMU, e `CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}"`;
+- **build**: `golang:1.27` com `--platform=$BUILDPLATFORM`, cross-compile por `TARGETOS`/`TARGETARCH`, sem QEMU, e `CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}"`;
 - **final**: `gcr.io/distroless/static-debian12:nonroot`, que traz CA certs e tzdata, roda sem root e não tem shell, com `ENTRYPOINT ["/dispatcher"]`;
 - `.dockerignore` mantém `.git`, `.cache`, `bin` e `.env` fora do contexto.
 
@@ -189,7 +189,7 @@ A `main` nunca quebra: o payload v1 (`{"channel":"resend","message":{…}}`, `pa
 
 ## Loop de dev e `Makefile`
 
-O Go continua em container `golang:1.26`, sem nada além de Docker no host.
+O Go continua em container `golang:1.27`, sem nada além de Docker no host.
 
 | Alvo | O que faz |
 |---|---|

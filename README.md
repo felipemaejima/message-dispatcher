@@ -259,7 +259,7 @@ O teste de integração do `migrate` cria e apaga um banco próprio no servidor 
 | `make build` | Compila o binário local |
 | `make shell` | Shell no container Go |
 
-O Go do `Makefile` roda em container `golang:1.26`, fora da rede do host. Só o
+O Go do `Makefile` roda em container `golang:1.27`, fora da rede do host. Só o
 `make test-integration` entra na rede do Compose, com o `.env` (se existir) e as
 URLs que o `compose.yml` monta (ou as do `.env`, se definidas).
 
