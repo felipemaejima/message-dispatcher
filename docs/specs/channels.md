@@ -141,7 +141,11 @@ Todas sob `/v1`, com as regras gerais de [`foundation`](foundation.md#api-regras
   - Trocar o `provider` exige `settings` e `credentials` no mesmo pedido, senão 400.
   - Quando o pedido mexe em `provider`, `settings` ou `credentials`, a checagem declarativa e o `ValidateChannel` rodam sobre o resultado, com as credenciais atuais decifradas se não vierem no pedido. Se nenhuma chave as decifrar, responde 422 com a regra `unreadable` no campo `credentials`, e mandar `credentials` novas resolve.
   - Um `PATCH` sem nenhum campo responde 200 com o Channel, sem escrita e sem linha de auditoria.
-- **`DELETE`**: físico, e o `name` fica livre na hora. O histórico guarda o nome do Channel como texto e o Provider na Attempt, e o `audit_log` guarda o `before`. Nesta spec, apagar e repontar não têm condição: a recusa por Template em uso chega com `templates` (ver [Fora desta spec](#fora-desta-spec)).
+  - `null` num campo do `PATCH` conta como enviado, com o valor vazio, como na criação: `settings` e `credentials` viram `{}`, `rate_limit` volta a ilimitado, `provider` vira `""` (422 `unknown`) e `address_label` vira `""` (400 `pattern`).
+  - A troca de `provider` é pela presença: um `provider` no corpo, mesmo igual ao atual, exige `settings` e `credentials`. Cada um que falta sai no 400 com a regra `required` (`{"field": "settings", "rule": "required"}`), sem consultar o banco.
+  - A ordem é: `name` da rota fora da regra, 404 sem consultar o banco; o 400 do corpo; o 404 do Channel inexistente; o `PATCH` vazio; e, se o pedido mexe em `provider`, `settings` ou `credentials`, `provider` fora do registro, `unreadable`, a checagem declarativa e o `ValidateChannel`.
+  - `updated_at` muda em todo `PATCH` com campo, e `credentials_updated_at` só quando vêm `credentials`. O blob cifrado só é regravado quando vêm `credentials`: um `PATCH` sem elas mantém o blob como está, inclusive o ilegível, que outra chave ainda pode abrir.
+- **`DELETE`**: físico, e o `name` fica livre na hora. A linha de auditoria leva o `before` e o `after` nulo. O histórico guarda o nome do Channel como texto e o Provider na Attempt, e o `audit_log` guarda o `before`. Nesta spec, apagar e repontar não têm condição: a recusa por Template em uso chega com `templates` (ver [Fora desta spec](#fora-desta-spec)).
 - **404**: Channel inexistente no Project da chave, inclusive quando o nome existe em outro Project.
 - **`GET /providers`**: `{"data": [{"name", "settings", "credentials", "content"}], "next_cursor": null}`, por `name` asc, com a lista de campos de cada Provider na ordem da declaração. Usa o formato de página de toda listagem, mas não pagina: são poucos itens, que vêm da memória do processo, e `limit`/`cursor` são ignorados. Uma lista sem campos (as `credentials` do `fake`) sai `[]`, nunca `null`.
 
@@ -149,7 +153,7 @@ Todas sob `/v1`, com as regras gerais de [`foundation`](foundation.md#api-regras
 
 | Caso | Status | `type` |
 |---|---|---|
-| `name`, `address_label` ou `rate_limit` fora da regra; `PATCH` com `provider` sem `settings` e `credentials` | 400 | `validation` |
+| `name`, `address_label` ou `rate_limit` fora da regra; `PATCH` com `provider` sem `settings` e `credentials` (regra `required`); `name` no `PATCH` (regra `unknown`) | 400 | `validation` |
 | nome já existe no Project | 409 | `already-exists` |
 | `provider` fora do registro; checagem declarativa; `ValidateChannel`; credenciais ilegíveis no `PATCH` | 422 | `invalid-configuration` |
 

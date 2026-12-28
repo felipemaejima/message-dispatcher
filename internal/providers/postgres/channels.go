@@ -44,10 +44,7 @@ func (c *Channels) CreateChannel(ctx context.Context, channel domain.Channel, au
 	}
 	params := db.CreateChannelParams{Project: channel.Project, Name: channel.Name, Provider: channel.Provider, AddressLabel: channel.AddressLabel,
 		Settings: settings, Credentials: blob, CredentialsUpdatedAt: timestamptz(channel.CredentialsUpdatedAt),
-		CreatedAt: timestamptz(channel.CreatedAt), UpdatedAt: timestamptz(channel.UpdatedAt)}
-	if channel.RateLimit != nil {
-		params.RateLimit = pgtype.Float8{Float64: *channel.RateLimit, Valid: true}
-	}
+		CreatedAt: timestamptz(channel.CreatedAt), UpdatedAt: timestamptz(channel.UpdatedAt), RateLimit: float8(channel.RateLimit)}
 	return audited(ctx, c.pool, audit, func(q *db.Queries) error { return q.CreateChannel(ctx, params) })
 }
 
@@ -76,6 +73,38 @@ func (c *Channels) ListChannels(ctx context.Context, project, after string, limi
 	return channels, nil
 }
 
+func (c *Channels) UpdateChannel(ctx context.Context, channel domain.Channel, newCredentials bool, audit domain.AuditEntry) error {
+	settings, err := json.Marshal(channel.Settings)
+	if err != nil {
+		return err
+	}
+	params := db.UpdateChannelParams{Project: channel.Project, Name: channel.Name, Provider: channel.Provider, AddressLabel: channel.AddressLabel,
+		Settings: settings, RateLimit: float8(channel.RateLimit), CredentialsUpdatedAt: timestamptz(channel.CredentialsUpdatedAt),
+		UpdatedAt: timestamptz(channel.UpdatedAt)}
+	if newCredentials { // else the nil blob is NULL, which keeps the stored one
+		if params.Credentials, err = c.cipher.seal(channel.Project, channel.Name, channel.Credentials); err != nil {
+			return err
+		}
+	}
+	return audited(ctx, c.pool, audit, func(q *db.Queries) error {
+		return found(q.UpdateChannel(ctx, params))
+	})
+}
+
+func (c *Channels) DeleteChannel(ctx context.Context, project, name string, audit domain.AuditEntry) error {
+	return audited(ctx, c.pool, audit, func(q *db.Queries) error {
+		return found(q.DeleteChannel(ctx, db.DeleteChannelParams{Project: project, Name: name}))
+	})
+}
+
+// found is ports.ErrNotFound for a write that hit no row, which rolls back its audit entry.
+func found(rows int64, err error) error {
+	if err == nil && rows == 0 {
+		return ports.ErrNotFound
+	}
+	return err
+}
+
 // channelOf maps a channels row, decrypting its credentials: one no key opens
 // comes Unreadable, without credentials, and is no error.
 func (c *Channels) channelOf(r db.Channel) (domain.Channel, error) {
@@ -91,6 +120,13 @@ func (c *Channels) channelOf(r db.Channel) (domain.Channel, error) {
 	ch.Credentials, ok = c.cipher.open(r.Project, r.Name, r.Credentials)
 	ch.Unreadable = !ok
 	return ch, nil
+}
+
+func float8(f *float64) pgtype.Float8 {
+	if f == nil {
+		return pgtype.Float8{}
+	}
+	return pgtype.Float8{Float64: *f, Valid: true}
 }
 
 func timestamptz(t time.Time) pgtype.Timestamptz { return pgtype.Timestamptz{Time: t, Valid: true} }

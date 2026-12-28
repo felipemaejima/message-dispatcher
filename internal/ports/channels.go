@@ -18,4 +18,12 @@ type Channels interface {
 	// ListChannels returns up to limit Channels of project whose name sorts
 	// after after, by name in byte order.
 	ListChannels(ctx context.Context, project, after string, limit int) ([]domain.Channel, error)
+	// UpdateChannel stores channel over the one of its Project and name, with its
+	// audit entry, together or neither, and returns ErrNotFound when there is
+	// none. It writes the credentials only when newCredentials: else it keeps
+	// the stored ones as they are, also unreadable ones.
+	UpdateChannel(ctx context.Context, channel domain.Channel, newCredentials bool, audit domain.AuditEntry) error
+	// DeleteChannel removes the Channel name of project, with its audit entry,
+	// together or neither, and returns ErrNotFound when there is none.
+	DeleteChannel(ctx context.Context, project, name string, audit domain.AuditEntry) error
 }

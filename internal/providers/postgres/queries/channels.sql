@@ -14,3 +14,15 @@ FROM channels
 WHERE project = sqlc.arg(project) AND name > sqlc.arg(after)
 ORDER BY name
 LIMIT sqlc.arg(max_rows);
+
+-- name: UpdateChannel :execrows
+-- A NULL credentials keeps the stored blob.
+UPDATE channels
+SET provider = sqlc.arg(provider), address_label = sqlc.arg(address_label), settings = sqlc.arg(settings),
+    credentials = COALESCE(sqlc.narg(credentials), credentials), rate_limit = sqlc.narg(rate_limit),
+    credentials_updated_at = sqlc.arg(credentials_updated_at), updated_at = sqlc.arg(updated_at)
+WHERE project = sqlc.arg(project) AND name = sqlc.arg(name);
+
+-- name: DeleteChannel :execrows
+DELETE FROM channels
+WHERE project = $1 AND name = $2;

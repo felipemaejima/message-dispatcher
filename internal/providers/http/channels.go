@@ -1,6 +1,7 @@
 package http
 
 import (
+	"encoding/json"
 	"net/http"
 
 	"github.com/felipemaejima/message-dispatcher/internal/application"
@@ -68,6 +69,63 @@ func getChannel(channels *application.Channels) gin.HandlerFunc {
 			return err
 		}
 		c.JSON(http.StatusOK, ch)
+		return nil
+	})
+}
+
+// sent is a field of a PATCH body: Set says the body carried it, null included.
+type sent[T any] struct {
+	Set   bool
+	Value T
+}
+
+func (s *sent[T]) UnmarshalJSON(b []byte) error { // encoding/json calls it on null too
+	s.Set = true
+	return json.Unmarshal(b, &s.Value)
+}
+
+// ptr is nil when the field was not sent, else its value.
+func (s sent[T]) ptr() *T {
+	if !s.Set {
+		return nil
+	}
+	return &s.Value
+}
+
+// patchChannel is PATCH /v1/channels/{name}: 200 with the Channel. name is not a
+// field of the body, so sending it is the 400 of an unknown field.
+func patchChannel(channels *application.Channels) gin.HandlerFunc {
+	return handle(func(c *gin.Context) error {
+		var body struct {
+			Provider     sent[string]         `json:"provider"`
+			AddressLabel sent[string]         `json:"address_label"`
+			Settings     sent[map[string]any] `json:"settings"`
+			Credentials  sent[map[string]any] `json:"credentials"`
+			RateLimit    sent[*float64]       `json:"rate_limit"`
+		}
+		if err := bind(c, &body); err != nil {
+			return err
+		}
+		actor, _ := principal(c)
+		ch, err := channels.Update(c.Request.Context(), actor, actor.Project, c.Param("name"), application.ChannelPatch{
+			Provider: body.Provider.ptr(), AddressLabel: body.AddressLabel.ptr(), Settings: body.Settings.ptr(),
+			Credentials: body.Credentials.ptr(), RateLimit: body.RateLimit.ptr()})
+		if err != nil {
+			return err
+		}
+		c.JSON(http.StatusOK, ch)
+		return nil
+	})
+}
+
+// deleteChannel is DELETE /v1/channels/{name}: 204, and the name is free at once.
+func deleteChannel(channels *application.Channels) gin.HandlerFunc {
+	return handle(func(c *gin.Context) error {
+		actor, _ := principal(c)
+		if err := channels.Delete(c.Request.Context(), actor, actor.Project, c.Param("name")); err != nil {
+			return err
+		}
+		c.Status(http.StatusNoContent)
 		return nil
 	})
 }

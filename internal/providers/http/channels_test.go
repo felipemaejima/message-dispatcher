@@ -321,6 +321,8 @@ func TestPublishKeyReachesNoChannelRoute(t *testing.T) {
 		get(r, "/v1/channels", "Bearer "+publishKey),
 		get(r, "/v1/channels/email", "Bearer "+publishKey),
 		postAs(r, "/v1/channels", "Bearer "+publishKey, `{"name": "sms", "provider": "bare", "address_label": "phone"}`),
+		patchAs(r, "/v1/channels/email", "Bearer "+publishKey, `{"rate_limit": 1}`),
+		deleteAs(r, "/v1/channels/email", "Bearer "+publishKey),
 	} {
 		if w.Code != http.StatusForbidden || problemBody(t, w)["type"] != problemsURL+"forbidden" {
 			t.Errorf("status %d, body %s, want 403 forbidden", w.Code, w.Body.String())
@@ -345,5 +347,263 @@ func TestOperatorSeesNoCredentialNorSettingInTheLogOfChannelWrites(t *testing.T)
 
 	if out := logs.String(); strings.Count(out, `"route":"/v1/channels`) != 4 || strings.Contains(out, "re_secret") || strings.Contains(out, "noreply@acme.com") {
 		t.Errorf("log %s, want the four requests without the credential nor the from", out)
+	}
+}
+
+func patchAs(r http.Handler, path, authorization, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPatch, path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", authorization)
+	return do(r, req)
+}
+
+func TestIntegratedSystemPatchingOnlyTheAddressLabelKeepsSettingsAndCredentialsAndAuditsTheUpdate(t *testing.T) {
+	channels := &portstest.Channels{Stored: []domain.Channel{storedChannel("acme", "email")}}
+	before := time.Now().Truncate(time.Microsecond)
+
+	w := patchAs(withChannels(channels), "/v1/channels/email", "Bearer "+manageKey, `{"address_label": "work_email"}`)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d, body %s, want 200", w.Code, w.Body.String())
+	}
+	var body map[string]any
+	_ = json.Unmarshal(w.Body.Bytes(), &body)
+	if body["address_label"] != "work_email" || body["settings"].(map[string]any)["from"] != "noreply@acme.com" ||
+		body["credentials_updated_at"] != "2026-01-02T03:04:05Z" || body["created_at"] != "2026-01-02T03:04:05Z" {
+		t.Errorf("body %v, want the new address_label, the same settings and the same credentials_updated_at", body)
+	}
+	if at, err := time.Parse(time.RFC3339Nano, body["updated_at"].(string)); err != nil || at.Before(before) {
+		t.Errorf("updated_at %v, want the moment of the request", body["updated_at"])
+	}
+	stored := channels.Stored[0]
+	if stored.AddressLabel != "work_email" || stored.Credentials["api_key"] != "re_secret" {
+		t.Errorf("stored %+v, want the new address_label and the same credentials", stored)
+	}
+	if len(channels.Audit) != 1 {
+		t.Fatalf("audit %v, want one entry", channels.Audit)
+	}
+	entry := channels.Audit[0]
+	beforeJSON, _ := json.Marshal(entry.Before)
+	afterJSON, _ := json.Marshal(entry.After)
+	if entry.Action != "update" || entry.ResourceType != "channel" || entry.ResourceID != "email" || entry.Project != "acme" ||
+		!strings.Contains(string(beforeJSON), `"address_label":"email"`) || string(afterJSON) != w.Body.String() {
+		t.Errorf("audit %+v (before %s, after %s), want update of channel email, before the old read form, after the new one", entry, beforeJSON, afterJSON)
+	}
+	if strings.Contains(string(beforeJSON)+string(afterJSON), "re_secret") {
+		t.Errorf("audit carries the credential")
+	}
+}
+
+func TestIntegratedSystemPatchingSettingsReplacesThemWholeAndNullRateLimitBringsBackUnlimited(t *testing.T) {
+	limited := storedChannel("acme", "email")
+	rate := 2.5
+	limited.RateLimit = &rate
+	limited.Settings = map[string]any{"from": "noreply@acme.com", "reply_to": "x"}
+	channels := &portstest.Channels{Stored: []domain.Channel{limited}}
+	r := withChannels(channels)
+
+	w := patchAs(r, "/v1/channels/email", "Bearer "+manageKey, `{"rate_limit": null}`)
+
+	var body map[string]any
+	_ = json.Unmarshal(w.Body.Bytes(), &body)
+	if w.Code != http.StatusOK || body["rate_limit"] != nil || channels.Stored[0].RateLimit != nil {
+		t.Errorf("status %d, body %s, want 200 with rate_limit null", w.Code, w.Body.String())
+	}
+
+	w = patchAs(r, "/v1/channels/email", "Bearer "+manageKey, `{"settings": {"from": "hello@acme.com"}}`)
+
+	if s := channels.Stored[0].Settings; w.Code != http.StatusOK || len(s) != 1 || s["from"] != "hello@acme.com" {
+		t.Errorf("status %d, settings %v, want 200 with only the from sent", w.Code, s)
+	}
+}
+
+func TestIntegratedSystemPatchingAChannelOutOfTheRulesGets400ListingEachFieldAndNothingStored(t *testing.T) {
+	for body, want := range map[string][]string{
+		`{"name": "other"}`:                                       {"<nil> unknown"},
+		`{"provider": "bare"}`:                                    {"settings required", "credentials required"},
+		`{"provider": "bare", "settings": {}}`:                    {"credentials required"},
+		`{"provider": "resend", "credentials": {"api_key": "x"}}`: {"settings required"},
+		`{"address_label": "E-mail", "rate_limit": 0}`:            {"address_label pattern", "rate_limit gt"},
+		`{"address_label": null}`:                                 {"address_label pattern"},
+		`{"rate_limit": "fast"}`:                                  {"<nil> json"},
+	} {
+		channels := &portstest.Channels{Stored: []domain.Channel{storedChannel("acme", "email")}}
+
+		w := patchAs(withChannels(channels), "/v1/channels/email", "Bearer "+manageKey, body)
+
+		if w.Code != http.StatusBadRequest || problemBody(t, w)["type"] != problemsURL+"validation" {
+			t.Errorf("%s: status %d, body %s, want 400 validation", body, w.Code, w.Body.String())
+			continue
+		}
+		if got := fieldErrors(t, w); !slices.Equal(got, want) {
+			t.Errorf("%s: errors %q, want %q", body, got, want)
+		}
+		if len(channels.Audit) != 0 || channels.Stored[0].AddressLabel != "email" {
+			t.Errorf("%s: stored %v, want nothing changed", body, channels.Stored)
+		}
+	}
+}
+
+func TestIntegratedSystemPatchingWithoutFieldsGetsTheChannelAndNothingIsWritten(t *testing.T) {
+	channels := &portstest.Channels{Stored: []domain.Channel{storedChannel("acme", "email")}}
+
+	w := patchAs(withChannels(channels), "/v1/channels/email", "Bearer "+manageKey, `{}`)
+
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"updated_at":"2026-01-02T03:04:05Z"`) || len(channels.Audit) != 0 {
+		t.Errorf("status %d, body %s, audit %v: want 200 with the Channel as it was and no audit entry", w.Code, w.Body.String(), channels.Audit)
+	}
+}
+
+func TestIntegratedSystemPatchingAChannelOfAnotherProjectGets404(t *testing.T) {
+	channels := &portstest.Channels{Stored: []domain.Channel{storedChannel("globex", "email")}}
+	r := withChannels(channels)
+	for _, path := range []string{"/v1/channels/email", "/v1/channels/E-mail"} {
+		for _, body := range []string{`{}`, `{"rate_limit": 1}`} {
+			w := patchAs(r, path, "Bearer "+manageKey, body)
+
+			if w.Code != http.StatusNotFound {
+				t.Errorf("%s %s: status %d, body %s, want 404", path, body, w.Code, w.Body.String())
+			}
+		}
+	}
+	if len(channels.Audit) != 0 {
+		t.Errorf("audit %v, want none", channels.Audit)
+	}
+}
+
+func TestIntegratedSystemSendingCredentialsMovesCredentialsUpdatedAtEvenWithTheSameValues(t *testing.T) {
+	channels := &portstest.Channels{Stored: []domain.Channel{storedChannel("acme", "email")}}
+
+	w := patchAs(withChannels(channels), "/v1/channels/email", "Bearer "+manageKey, `{"credentials": {"api_key": "re_secret"}}`)
+
+	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), `"credentials_updated_at":"2026-01-02T03:04:05Z"`) ||
+		strings.Contains(w.Body.String(), "re_secret") {
+		t.Errorf("status %d, body %s, want 200 with a new credentials_updated_at and no credential", w.Code, w.Body.String())
+	}
+	if stored := channels.Stored[0]; !stored.CredentialsUpdatedAt.Equal(stored.UpdatedAt) {
+		t.Errorf("stored %+v, want credentials_updated_at = updated_at, the moment of the request", stored)
+	}
+}
+
+func TestIntegratedSystemPatchingAChannelWhoseCredentialsNoKeyDecryptsGets422UntilItSendsNewOnes(t *testing.T) {
+	unreadable := storedChannel("acme", "email")
+	unreadable.Credentials, unreadable.Unreadable = nil, true
+	channels := &portstest.Channels{Stored: []domain.Channel{unreadable}}
+	r := withChannels(channels)
+
+	w := patchAs(r, "/v1/channels/email", "Bearer "+manageKey, `{"settings": {"from": "hello@acme.com"}}`)
+
+	if w.Code != http.StatusUnprocessableEntity || problemBody(t, w)["type"] != problemsURL+"invalid-configuration" ||
+		!slices.Equal(fieldErrors(t, w), []string{"credentials unreadable"}) {
+		t.Errorf("settings only: status %d, body %s, want 422 with credentials unreadable", w.Code, w.Body.String())
+	}
+
+	if w := patchAs(r, "/v1/channels/email", "Bearer "+manageKey, `{"rate_limit": 3}`); w.Code != http.StatusOK || !channels.Stored[0].Unreadable {
+		t.Errorf("rate_limit only: status %d, body %s, want 200 and the credentials still unreadable", w.Code, w.Body.String())
+	}
+
+	w = patchAs(r, "/v1/channels/email", "Bearer "+manageKey, `{"settings": {"from": "hello@acme.com"}, "credentials": {"api_key": "re_new"}}`)
+
+	if stored := channels.Stored[0]; w.Code != http.StatusOK || stored.Unreadable || stored.Credentials["api_key"] != "re_new" {
+		t.Errorf("new credentials: status %d, stored %+v, want 200 and the new credentials readable", w.Code, stored)
+	}
+}
+
+func TestIntegratedSystemPatchingIsCheckedByTheProviderOverTheResult(t *testing.T) {
+	for body, want := range map[string]string{
+		`{"credentials": {}}`:                                                  "credentials.api_key required",
+		`{"settings": {"from": "x@y", "cc": 1}}`:                               "settings.cc unknown",
+		`{"provider": "bare", "settings": {"from": "x@y"}, "credentials": {}}`: "settings.from unknown",
+		`{"provider": "", "settings": {}, "credentials": {}}`:                  "provider unknown",
+	} {
+		channels := &portstest.Channels{Stored: []domain.Channel{storedChannel("acme", "email")}}
+
+		w := patchAs(withChannels(channels), "/v1/channels/email", "Bearer "+manageKey, body)
+
+		if got := fieldErrors(t, w); w.Code != http.StatusUnprocessableEntity || !slices.Equal(got, []string{want}) {
+			t.Errorf("%s: status %d, errors %q, want 422 with %q", body, w.Code, got, want)
+		}
+		if len(channels.Audit) != 0 {
+			t.Errorf("%s: audit %v, want nothing written", body, channels.Audit)
+		}
+	}
+
+	channels := &portstest.Channels{Stored: []domain.Channel{storedChannel("acme", "email")}}
+	r := withChannels(channels)
+
+	w := patchAs(r, "/v1/channels/email", "Bearer "+manageKey, `{"settings": {"from": "noreply"}}`)
+
+	if w.Code != http.StatusUnprocessableEntity || problemBody(t, w)["detail"] != "from is not an e-mail address" {
+		t.Errorf("from refused: status %d, body %s, want 422 with the Provider's message", w.Code, w.Body.String())
+	}
+
+	w = patchAs(r, "/v1/channels/email", "Bearer "+manageKey, `{"provider": "bare", "settings": null, "credentials": {}}`)
+
+	if stored := channels.Stored[0]; w.Code != http.StatusOK || stored.Provider != "bare" || len(stored.Settings) != 0 || len(stored.Credentials) != 0 {
+		t.Errorf("repoint: status %d, body %s, stored %+v, want 200 on bare with empty settings and credentials", w.Code, w.Body.String(), stored)
+	}
+}
+
+func TestIntegratedSystemWithAChannelOfAProviderOutOfTheRegistryMayOnlyRelabelRelimitOrDeleteIt(t *testing.T) {
+	gone := storedChannel("acme", "load")
+	gone.Provider, gone.Settings, gone.Credentials = "fake", map[string]any{}, map[string]any{}
+	channels := &portstest.Channels{Stored: []domain.Channel{gone, storedChannel("acme", "email")}}
+	r := withChannels(channels)
+
+	for path, body := range map[string]string{
+		"/v1/channels/load":  `{"settings": {"latency_ms": 5}}`,
+		"/v1/channels/load#": `{"credentials": {}}`,
+		"/v1/channels/email": `{"provider": "fake", "settings": {}, "credentials": {}}`,
+	} {
+		w := patchAs(r, strings.TrimSuffix(path, "#"), "Bearer "+manageKey, body)
+
+		if w.Code != http.StatusUnprocessableEntity || !slices.Equal(fieldErrors(t, w), []string{"provider unknown"}) {
+			t.Errorf("%s %s: status %d, body %s, want 422 provider unknown", path, body, w.Code, w.Body.String())
+		}
+	}
+	for _, body := range []string{`{"address_label": "phone"}`, `{"rate_limit": 10}`} {
+		if w := patchAs(r, "/v1/channels/load", "Bearer "+manageKey, body); w.Code != http.StatusOK {
+			t.Errorf("%s: status %d, body %s, want 200", body, w.Code, w.Body.String())
+		}
+	}
+	if w := deleteAs(r, "/v1/channels/load", "Bearer "+manageKey); w.Code != http.StatusNoContent {
+		t.Errorf("delete: status %d, body %s, want 204", w.Code, w.Body.String())
+	}
+}
+
+func TestIntegratedSystemDeletesAChannelFreeingItsNameAtOnceAndAuditsIt(t *testing.T) {
+	channels := &portstest.Channels{Stored: []domain.Channel{storedChannel("acme", "email")}}
+	r := withChannels(channels)
+
+	w := deleteAs(r, "/v1/channels/email", "Bearer "+adminKey)
+
+	if w.Code != http.StatusNoContent || w.Body.Len() != 0 || len(channels.Stored) != 0 {
+		t.Fatalf("status %d, body %s, stored %v, want 204 and the Channel gone", w.Code, w.Body.String(), channels.Stored)
+	}
+	entry := channels.Audit[0]
+	before, _ := json.Marshal(entry.Before)
+	if entry.Action != "delete" || entry.ResourceType != "channel" || entry.ResourceID != "email" || entry.Project != "acme" ||
+		entry.After != nil || entry.Actor != (domain.Actor{Type: "project_key", ID: keyIDs[adminKey]}) ||
+		!strings.Contains(string(before), `"name":"email"`) || strings.Contains(string(before), "re_secret") {
+		t.Errorf("audit %+v (before %s), want delete of channel email with the read form before and no after", entry, before)
+	}
+	if w := get(r, "/v1/channels/email", "Bearer "+manageKey); w.Code != http.StatusNotFound {
+		t.Errorf("read after delete: status %d, want 404", w.Code)
+	}
+	if w := postAs(r, "/v1/channels", "Bearer "+manageKey, emailChannel); w.Code != http.StatusCreated {
+		t.Errorf("create again: status %d, body %s, want 201", w.Code, w.Body.String())
+	}
+}
+
+func TestIntegratedSystemDeletingAChannelOfAnotherProjectOrAnyUnknownNameGets404(t *testing.T) {
+	channels := &portstest.Channels{Stored: []domain.Channel{storedChannel("globex", "email")}}
+	r := withChannels(channels)
+	for _, path := range []string{"/v1/channels/email", "/v1/channels/sms", "/v1/channels/E-mail"} {
+		if w := deleteAs(r, path, "Bearer "+manageKey); w.Code != http.StatusNotFound || problemBody(t, w)["type"] != problemsURL+"not-found" {
+			t.Errorf("%s: status %d, body %s, want 404 not-found", path, w.Code, w.Body.String())
+		}
+	}
+	if len(channels.Stored) != 1 || len(channels.Audit) != 0 {
+		t.Errorf("stored %v, audit %v, want globex's Channel untouched", channels.Stored, channels.Audit)
 	}
 }

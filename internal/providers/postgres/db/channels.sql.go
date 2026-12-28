@@ -74,6 +74,24 @@ func (q *Queries) CreateChannel(ctx context.Context, arg CreateChannelParams) er
 	return err
 }
 
+const deleteChannel = `-- name: DeleteChannel :execrows
+DELETE FROM channels
+WHERE project = $1 AND name = $2
+`
+
+type DeleteChannelParams struct {
+	Project string
+	Name    string
+}
+
+func (q *Queries) DeleteChannel(ctx context.Context, arg DeleteChannelParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteChannel, arg.Project, arg.Name)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const listChannels = `-- name: ListChannels :many
 SELECT project, name, provider, address_label, settings, credentials, rate_limit, credentials_updated_at, created_at, updated_at
 FROM channels
@@ -118,4 +136,43 @@ func (q *Queries) ListChannels(ctx context.Context, arg ListChannelsParams) ([]C
 		return nil, err
 	}
 	return items, nil
+}
+
+const updateChannel = `-- name: UpdateChannel :execrows
+UPDATE channels
+SET provider = $1, address_label = $2, settings = $3,
+    credentials = COALESCE($4, credentials), rate_limit = $5,
+    credentials_updated_at = $6, updated_at = $7
+WHERE project = $8 AND name = $9
+`
+
+type UpdateChannelParams struct {
+	Provider             string
+	AddressLabel         string
+	Settings             []byte
+	Credentials          []byte
+	RateLimit            pgtype.Float8
+	CredentialsUpdatedAt pgtype.Timestamptz
+	UpdatedAt            pgtype.Timestamptz
+	Project              string
+	Name                 string
+}
+
+// A NULL credentials keeps the stored blob.
+func (q *Queries) UpdateChannel(ctx context.Context, arg UpdateChannelParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateChannel,
+		arg.Provider,
+		arg.AddressLabel,
+		arg.Settings,
+		arg.Credentials,
+		arg.RateLimit,
+		arg.CredentialsUpdatedAt,
+		arg.UpdatedAt,
+		arg.Project,
+		arg.Name,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

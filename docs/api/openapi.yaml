@@ -409,6 +409,87 @@ paths:
           $ref: "#/components/responses/Problem"
         "404":
           $ref: "#/components/responses/Problem"
+    patch:
+      summary: Altera um Channel do Project da chave
+      description: |
+        So Project key manage ou admin. Um campo enviado substitui o atual inteiro (um objeto
+        tambem) e um campo omitido mantem o atual; null conta como enviado, com o valor vazio:
+        settings e credentials viram {}, rate_limit volta a ilimitado. name nao e campo: 400
+        validation com rule unknown. Um corpo {} responde 200 com o Channel, sem escrita e sem
+        auditoria. updated_at muda em todo PATCH com campo; credentials_updated_at, a cada envio
+        de credentials, mesmo com valores iguais. Grava a linha de auditoria (action update,
+        before e after na forma de leitura) na mesma transacao.
+        Ordem das recusas: name da rota fora do pattern, 404 sem consultar o banco; 400 validation
+        (address_label fora do pattern, rule pattern; rate_limit <= 0, rule gt; provider sem
+        settings e credentials no mesmo pedido, rule required em cada um que falta); 404 para
+        Channel inexistente no Project da chave; e, so quando o pedido mexe em provider, settings
+        ou credentials, 422 invalid-configuration: provider fora do registro (inclusive o atual,
+        num Channel de um Provider que saiu do registro), rule unknown no field provider;
+        credentials atuais que nenhuma chave decifra e que o pedido nao traz, rule unreadable no
+        field credentials (mandar credentials novas resolve); a checagem declarativa e a
+        validacao do Provider sobre o resultado, como na criacao.
+      security:
+        - bearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                provider:
+                  type: string
+                  description: Nome de um Provider registrado no processo. Exige settings e credentials no mesmo pedido
+                address_label:
+                  type: string
+                  pattern: "^[a-z][a-z0-9_]{0,63}$"
+                settings:
+                  type: [object, "null"]
+                  description: Substitui os settings inteiros; null vale {}
+                credentials:
+                  type: [object, "null"]
+                  writeOnly: true
+                  description: Substitui as credentials inteiras; null vale {}. Nunca volta
+                rate_limit:
+                  type: [number, "null"]
+                  exclusiveMinimum: 0
+                  description: req/s por replica; null e ilimitado
+      responses:
+        "200":
+          description: O Channel alterado
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Channel"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+    delete:
+      summary: Apaga um Channel do Project da chave
+      description: |
+        So Project key manage ou admin. Exclusao fisica: o name fica livre na hora. Grava a linha
+        de auditoria (action delete, before na forma de leitura, after null) na mesma transacao.
+        Channel inexistente no Project da chave, inclusive quando o name existe em outro Project
+        ou esta fora do pattern: 404. Um Channel de Provider fora do registro tambem se apaga.
+      security:
+        - bearer: []
+      responses:
+        "204":
+          description: Apagado
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
 components:
   securitySchemes:
     bearer:

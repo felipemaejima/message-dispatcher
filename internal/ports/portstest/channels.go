@@ -28,7 +28,7 @@ func (c *Channels) CreateChannel(_ context.Context, channel domain.Channel, audi
 }
 
 func (c *Channels) Channel(_ context.Context, project, name string) (domain.Channel, error) {
-	if i := slices.IndexFunc(c.Stored, func(s domain.Channel) bool { return s.Project == project && s.Name == name }); i >= 0 {
+	if i := c.index(project, name); i >= 0 {
 		return c.Stored[i], nil
 	}
 	return domain.Channel{}, ports.ErrNotFound
@@ -43,4 +43,31 @@ func (c *Channels) ListChannels(_ context.Context, project, after string, limit 
 		}
 	}
 	return out, nil
+}
+
+func (c *Channels) UpdateChannel(_ context.Context, channel domain.Channel, newCredentials bool, audit domain.AuditEntry) error {
+	i := c.index(channel.Project, channel.Name)
+	if i < 0 {
+		return ports.ErrNotFound
+	}
+	if !newCredentials {
+		channel.Credentials, channel.Unreadable = c.Stored[i].Credentials, c.Stored[i].Unreadable
+	}
+	c.Stored[i] = channel
+	c.Audit = append(c.Audit, audit)
+	return nil
+}
+
+func (c *Channels) DeleteChannel(_ context.Context, project, name string, audit domain.AuditEntry) error {
+	i := c.index(project, name)
+	if i < 0 {
+		return ports.ErrNotFound
+	}
+	c.Stored = slices.Delete(c.Stored, i, i+1)
+	c.Audit = append(c.Audit, audit)
+	return nil
+}
+
+func (c *Channels) index(project, name string) int {
+	return slices.IndexFunc(c.Stored, func(s domain.Channel) bool { return s.Project == project && s.Name == name })
 }
