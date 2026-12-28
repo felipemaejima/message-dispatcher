@@ -100,6 +100,8 @@ type ChannelPatch struct {
 // domain.InvalidConfiguration when patch touches provider, settings or
 // credentials and the Provider refuses the result or the current credentials,
 // needed and not sent, are unreadable.
+// ponytail: last write wins; two overlapping PATCHes may store a mix neither
+// validated. Write with UPDATE … WHERE updated_at is the one read if it bites.
 func (s *Channels) Update(ctx context.Context, actor domain.Key, project, name string, patch ChannelPatch) (domain.Channel, error) {
 	if !domain.ValidChannelName(name) {
 		return domain.Channel{}, ports.ErrNotFound
