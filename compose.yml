@@ -50,7 +50,7 @@ services:
     <<: *dispatcher
     command: migrate
     environment:
-      DATABASE_URL: ${DATABASE_URL:-postgres://app:${POSTGRES_PASSWORD}@postgres:5432/app}
+      DATABASE_URL: postgres://app:${POSTGRES_PASSWORD}@postgres:5432/app
       LOG_LEVEL: ${LOG_LEVEL:-}
     depends_on:
       postgres:

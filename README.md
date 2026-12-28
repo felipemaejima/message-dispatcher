@@ -204,10 +204,11 @@ docker compose pull && docker compose up -d
 Para atualizar, troque o `DISPATCHER_VERSION` e repita o último comando: o `migrate`
 roda antes da `api` e do `worker` novos subirem, e a API fica alguns segundos fora enquanto
 o container troca. As senhas entram nas URLs que o `compose.yml` monta,
-sem escape: use as hexadecimais. Para Postgres ou RabbitMQ gerenciado, defina
-`DATABASE_URL` ou `RABBITMQ_BROKER_URL` no `.env`, o que sobrescreve a URL montada, e
-não suba o serviço local: `docker compose up -d --scale postgres=0` (ou
-`--scale rabbitmq=0`). A senha dele continua obrigatória no `.env`, mas não é usada.
+sem escape: use as hexadecimais. O Postgres é sempre o serviço `postgres` do
+`compose.yml`: Postgres gerenciado não é suportado. Para um RabbitMQ gerenciado, defina
+`RABBITMQ_BROKER_URL` no `.env`, o que sobrescreve a URL montada, e não suba o serviço
+local: `docker compose up -d --scale rabbitmq=0`. O `RABBITMQ_PASSWORD` continua
+obrigatório no `.env`, mas não é usado.
 
 O TLS fica fora do Compose: ponha um proxy reverso (Caddy, nginx, Traefik) na frente
 da API, apontando para `127.0.0.1:8080` (o `API_PORT`). Um proxy em outra máquina
@@ -328,7 +329,7 @@ Crie uma pasta em `internal/providers/consumers/<nome>/` implementando a interfa
 | `API_BIND` | Interface em que a API é publicada (padrão `127.0.0.1`; `0.0.0.0` abre para a rede, sem TLS) |
 | `BROKER_BIND` | Interface em que o AMQP é publicado (padrão `127.0.0.1`) |
 | `POSTGRES_PASSWORD`, `RABBITMQ_PASSWORD` | Senhas da infra, obrigatórias no `compose.yml`; o `make up` usa `app` |
-| `DATABASE_URL` | Opcional: sobrescreve a URL do Postgres que o `compose.yml` monta (`postgres://app:<senha>@postgres:5432/app`), para serviço gerenciado. Obrigatória no `migrate` fora do Compose |
+| `DATABASE_URL` | Montada pelo `compose.yml` (`postgres://app:<senha>@postgres:5432/app`), sem sobrescrita: o Postgres é sempre o interno. Não vai no `.env`. Obrigatória no `migrate` fora do Compose |
 | `RABBITMQ_BROKER_URL` | Opcional: sobrescreve a URL do RabbitMQ que o `compose.yml` monta (`amqp://app:<senha>@rabbitmq:5672/`). Obrigatória no `work` fora do Compose |
 | `MESSAGES_QUEUE` | Nome da fila a ser consumida (padrão `messages`) |
 | `LOG_LEVEL` | Nível do log: `debug`, `info`, `warn` ou `error` (padrão `info`) |

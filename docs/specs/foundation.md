@@ -145,7 +145,8 @@ O `docker-compose.yml` vira dois arquivos. O projeto é open-source: o `compose.
 
 - **Serviços**: `postgres`, `rabbitmq`, `migrate`, `api` e `worker`. Os três últimos usam a mesma imagem `ghcr.io/felipemaejima/message-dispatcher:${DISPATCHER_VERSION:?}`, com `command:` `migrate`, `serve` e `work`. O `DISPATCHER_VERSION` é obrigatório, para que ninguém pegue uma migration nova sem querer num `pull`.
 - **Sem senha padrão**: `${POSTGRES_PASSWORD:?}` e `${RABBITMQ_PASSWORD:?}`, e o Compose recusa subir sem elas. Não há suporte a `_FILE` nem a Docker secrets.
-- **URLs**: o `compose.yml` monta `DATABASE_URL` e `RABBITMQ_BROKER_URL` a partir das senhas e dos hostnames da rede (`postgres`, `rabbitmq`). Quem usa serviço gerenciado define a URL no `.env`, o que sobrescreve a montada, e não sobe o serviço local.
+- **Postgres sempre interno**: a instância usa só o serviço `postgres` do próprio `compose.yml`. Postgres gerenciado não é suportado ([#83](https://github.com/felipemaejima/message-dispatcher/issues/83) guarda a discussão).
+- **URLs**: o `compose.yml` monta `DATABASE_URL` e `RABBITMQ_BROKER_URL` a partir das senhas e dos hostnames da rede (`postgres`, `rabbitmq`). A `DATABASE_URL` é fixa, sem sobrescrita pelo `.env`. Quem usa um RabbitMQ gerenciado define a `RABBITMQ_BROKER_URL` no `.env`, o que sobrescreve a montada, e não sobe o serviço local.
 - **Imagens de infra**:
   - `postgres:<major>`: fixado por major, o estável mais recente quando esta spec for implementada, nunca `latest`, e sem tuning;
   - `rabbitmq:4.3-management` ou mais nova, porque o delayed retry das quorum queues de `delivery-guarantees` depende da 4.3 ([ADR 0004](../adr/0004-application-owned-retry.md)).
@@ -268,7 +269,7 @@ Depois desta spec:
 | `API_BIND` | interface em que a API é publicada (padrão `127.0.0.1`) |
 | `BROKER_BIND` | interface em que o AMQP é publicado (padrão `127.0.0.1`) |
 | `POSTGRES_PASSWORD`, `RABBITMQ_PASSWORD` | senhas da infra, vazias no exemplo: o prod recusa subir sem elas, e o `make up` usa `app` |
-| `DATABASE_URL`, `RABBITMQ_BROKER_URL` | opcionais: sobrescrevem as URLs que o `compose.yml` monta, para serviço gerenciado |
+| `RABBITMQ_BROKER_URL` | opcional: sobrescreve a URL que o `compose.yml` monta, para um RabbitMQ gerenciado. A `DATABASE_URL` não vai no `.env`: o `compose.yml` a monta, porque o Postgres é sempre o interno |
 | `MESSAGES_QUEUE` | nome da fila (padrão `messages`) |
 | `LOG_LEVEL` | nível do `slog` (padrão `info`) |
 | `RESEND_API_KEY`, `EMAIL_FROM` | só o v1, removidas por `direct-message` |

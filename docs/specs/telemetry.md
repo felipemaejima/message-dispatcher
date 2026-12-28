@@ -103,7 +103,7 @@ Um endpoint só, com semântica de readiness. O Compose tem um estado de health 
 
 Medidas no adapter Postgres do port `History` de [`direct-message`](direct-message.md#port-do-histórico), **depois do commit** do `Record`. Um `Record` que falha não conta nada.
 
-- **Só o que mudou de fato**: o `INSERT … ON CONFLICT DO UPDATE` das Deliveries devolve `RETURNING old.status, new.status, new.reason` (Postgres 18+). **Postgres 18 vira o mínimo**: a imagem de [`foundation`](foundation.md#composeyml-prod-seguro-por-padrão), o estável mais recente, já atende, e quem usa um Postgres gerenciado pelo `DATABASE_URL` precisa estar nele. A guarda de estado final de `direct-message` descarta as linhas que não mudam, e elas não voltam no `RETURNING`. Assim, uma reentrega não conta duas vezes, e a métrica bate com o histórico por construção.
+- **Só o que mudou de fato**: o `INSERT … ON CONFLICT DO UPDATE` das Deliveries devolve `RETURNING old.status, new.status, new.reason` (Postgres 18+). **Postgres 18 vira o mínimo**: a imagem de [`foundation`](foundation.md#composeyml-prod-seguro-por-padrão), o estável mais recente, já atende, e o Postgres é sempre o interno. A guarda de estado final de `direct-message` descarta as linhas que não mudam, e elas não voltam no `RETURNING`. Assim, uma reentrega não conta duas vezes, e a métrica bate com o histórico por construção.
 - **`deliveries_total`**: uma unidade por linha que nasceu (`old.status` nulo) ou mudou de `status` (`old.status` ≠ `new.status`), com o `status` novo. Conta Deliveries que entraram em cada status, não Attempts:
   - `retrying` → `sending` numa volta conta um `sending`;
   - a Delivery em `sending` reenviada depois de um crash, que ganha uma Attempt e continua `sending`, não conta;
@@ -226,7 +226,7 @@ Em nenhum nível:
 
 - **`README.md`**:
   - a porta interna `TELEMETRY_ADDR`, `/metrics` e `/health` (o 503 e os nomes em `failing`), e o `healthcheck` no Compose, com o Docker Engine 25 como mínimo;
-  - o Postgres 18 como mínimo, para quem usa um gerenciado;
+  - o Postgres 18 como mínimo da imagem do `compose.yml`;
   - a lista de métricas e rótulos, e como ver a porta do `worker` em dev (`docker compose port worker 9090`);
   - o backlog e o poison pelo `rabbitmq_prometheus`, com as métricas que [Poison](#poison) e [Backlog](#backlog) citam;
   - os níveis de log e o que nunca entra em log.
