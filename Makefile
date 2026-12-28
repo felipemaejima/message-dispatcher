@@ -15,7 +15,7 @@ DOCKER_GO := docker run --rm -t \
 		-v "$(PWD)":/app -w /app \
 		-u $(shell id -u):$(shell id -g) \
 		-e GOPATH=/app/.cache/gopath -e GOCACHE=/app/.cache/gobuild
-GO        := $(DOCKER_GO) golang:1.26 go
+GO        := $(DOCKER_GO) golang:1.27 go
 
 .DEFAULT_GOAL := help
 
@@ -47,7 +47,7 @@ test-integration: ## Testes de integracao (exige 'make up'; com RESEND_API_KEY, 
 	$(DOCKER_GO) --network $$($(COMPOSE) config | sed -n 's/^name: //p')_default $(addprefix --env-file ,$(wildcard .env)) \
 		-e DATABASE_URL='postgres://app:$(POSTGRES_PASSWORD)@postgres:5432/app' \
 		-e RABBITMQ_BROKER_URL='$(call env,RABBITMQ_BROKER_URL,amqp://app:$(RABBITMQ_PASSWORD)@rabbitmq:5672/)' \
-		golang:1.26 go test -count=1 ./...
+		golang:1.27 go test -count=1 ./...
 
 vet: ## Analise estatica
 	$(GO) vet ./...
@@ -71,7 +71,7 @@ build: ## Compila o binario local
 	$(GO) build -o bin/dispatcher ./cmd
 
 shell: ## Abre um shell no container Go
-	$(DOCKER_GO) -i golang:1.26 bash
+	$(DOCKER_GO) -i golang:1.27 bash
 
 clean: ## Limpa binarios e cache de build
 	rm -rf bin .cache

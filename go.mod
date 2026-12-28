@@ -1,6 +1,6 @@
 module github.com/felipemaejima/message-dispatcher
 
-go 1.26.4
+go 1.27.0
 
 require (
 	github.com/gin-gonic/gin v1.13.0
