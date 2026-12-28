@@ -37,7 +37,7 @@ Termos em [`GLOSSARY.md`](../../GLOSSARY.md). Decisões de origem, no mapa [Mapa
 
 Valem para toda rota pública que as specs seguintes criarem. Nesta spec, a única rota é `GET /v1/openapi.yaml`, e cada regra é provada por teste unitário com rota registrada só no teste. Gin fica confinado em `internal/providers/http/`: nenhum `*gin.Context` entra em `internal/application`, e os handlers passam `c.Request.Context()` adiante.
 
-- **Montagem**: `gin.New()` com recovery e um middleware de log em `slog`. O recovery responde 500 em Problem Details, sem stack nem detalhe interno no corpo. Os campos e níveis desse log são de `telemetry`.
+- **Montagem**: `gin.New()` com recovery e um middleware de log em `slog`. O recovery responde 500 `internal` em Problem Details, sem stack nem detalhe interno no corpo; o valor do panic e a stack vão para a linha desse log, nunca em texto solto no stderr. Os campos e níveis desse log são de `telemetry`.
 - **Handler que devolve erro**: um adaptador de poucas linhas transforma `func(*gin.Context) error` em `gin.HandlerFunc` e converte o erro em Problem Details. É o único caminho de erro dos handlers.
 - **Prefixo `/v1`** em toda rota pública. A versão da API é independente do `version: 2` da Publication na fila.
 - **Porta**: o `serve` escuta em `:8080` no container. O host publica em `${API_PORT:-8080}`.
@@ -57,7 +57,11 @@ Valem para toda rota pública que as specs seguintes criarem. Nesta spec, a úni
 - Toda resposta de erro é `application/problem+json`, com `type`, `title`, `status`, `detail` opcional e a extensão `request_id`.
 - O `type` é uma URL absoluta para uma âncora de `docs/api/problems.md` no `main` (`https://github.com/felipemaejima/message-dispatcher/blob/main/docs/api/problems.md#validation`). Esse arquivo lista cada `type`, com o status e o significado.
 - O `detail` nunca ecoa Address, `data`, `external_id` nem credencial.
-- **Validação**: os erros do validador do Gin (`validator.ValidationErrors`) e os de `internal/domain` caem no mesmo `errors: [{"field": "to[3].external_id", "rule": "required"}]`. O `field` é o caminho JSON (`RegisterTagNameFunc` com a tag `json`), nunca o nome do struct Go. JSON malformado vira um erro só, sem `field`.
+- **Validação**: os erros do validador do Gin (`validator.ValidationErrors`) e os de `internal/domain` caem no mesmo `errors: [{"field": "to[3].external_id", "rule": "required"}]`. O `field` é o caminho JSON (`RegisterTagNameFunc` com a tag `json`), nunca o nome do struct Go, e a `rule` é a tag do validador (`required`, `max`…).
+  - O erro de `internal/domain` é o `domain.FieldErrors` (lista de `{Field, Rule}`), que o core devolve sem conhecer HTTP.
+  - JSON malformado (sintaxe, tipo errado, corpo vazio) vira um erro só, sem `field`: `{"rule": "json"}`.
+  - Campo desconhecido também vira um erro só, sem `field`, com `rule` `unknown`: o decodificador só dá o nome da chave, não o caminho.
+  - Nenhuma mensagem do decodificador ou do validador vai para o `detail`, porque elas trazem nomes de struct Go e trechos do corpo.
 - **Divisão do trabalho**: a forma (obrigatório, tipo, tamanho) fica nas tags `binding:` dos structs de request. As invariantes ficam em `internal/domain`, chamadas pela `application`, valendo igual para HTTP, CLI e fila.
 - **Mapa de status** (fixo; cada spec usa a linha que lhe cabe):
 

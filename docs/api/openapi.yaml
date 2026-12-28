@@ -43,6 +43,18 @@ components:
         request_id:
           type: string
           description: O mesmo valor do header X-Request-Id
+        errors:
+          type: array
+          description: So no type validation; um erro por campo
+          items:
+            type: object
+            required: [rule]
+            properties:
+              field:
+                type: string
+                description: Caminho JSON do campo (to[3].external_id); ausente quando o erro e do corpo inteiro
+              rule:
+                type: string
     Page:
       description: Pagina de toda listagem; cada uma restringe items de data com allOf.
       type: object

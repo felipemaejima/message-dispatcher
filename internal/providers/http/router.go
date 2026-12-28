@@ -6,14 +6,26 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/felipemaejima/message-dispatcher/docs/api"
 	"github.com/gin-gonic/gin"
+	"github.com/gin-gonic/gin/binding"
+	"github.com/go-playground/validator/v10"
 )
 
-func init() { gin.SetMode(gin.ReleaseMode) } // no debug lines in the JSON log
+func init() {
+	gin.SetMode(gin.ReleaseMode) // no debug lines in the JSON log
+	binding.EnableDecoderDisallowUnknownFields = true
+	// errors[].field is the JSON path, not the Go one
+	binding.Validator.Engine().(*validator.Validate).RegisterTagNameFunc(func(f reflect.StructField) string {
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		return name
+	})
+}
 
 // New returns the API handler.
 func New(logger *slog.Logger) http.Handler { return router(logger) }
@@ -22,10 +34,10 @@ func router(logger *slog.Logger) *gin.Engine {
 	r := gin.New()
 	r.UseRawPath = true // a%2Fb is one segment (external_id), unescaped to a/b
 	r.UnescapePathValues = true
-	r.Use(requestID, logRequests(logger), gin.Recovery())
+	r.Use(requestID, logRequests(logger), recovery, limitBody)
 	v1 := r.Group("/v1")
 	v1.GET("/openapi.yaml", func(c *gin.Context) { c.Data(http.StatusOK, "application/yaml", api.OpenAPI) })
-	r.NoRoute(handle(func(*gin.Context) error { return newProblem(http.StatusNotFound, "not-found", "") }))
+	r.NoRoute(handle(func(*gin.Context) error { return newProblem(http.StatusNotFound, slugNotFound, "") }))
 	return r
 }
 

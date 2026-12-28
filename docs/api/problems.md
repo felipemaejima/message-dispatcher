@@ -17,10 +17,30 @@ Toda resposta de erro da API é `application/problem+json` ([RFC 9457](https://w
 
 Cada spec acrescenta aqui os `type`s que usa.
 
+## validation
+
+**400.** O corpo não passa: JSON malformado, campo desconhecido, ou uma regra de forma ou de invariante quebrada. A extensão `errors` lista cada erro, com o caminho JSON do campo em `field` e a regra em `rule`:
+
+```json
+{
+  "type": "https://github.com/felipemaejima/message-dispatcher/blob/main/docs/api/problems.md#validation",
+  "title": "Bad Request",
+  "status": 400,
+  "request_id": "0b9e6c1e-6f0d-4c1a-9d4e-3f1f1d2a7c55",
+  "errors": [{"field": "to[3].external_id", "rule": "required"}]
+}
+```
+
+JSON malformado (sintaxe, tipo errado, corpo vazio) vem como um erro só, sem `field`: `{"rule": "json"}`. Campo desconhecido também, com `rule` `unknown`.
+
 ## not-found
 
 **404.** O recurso não existe, existe em outro Project, ou a rota não existe.
 
+## payload-too-large
+
+**413.** O corpo passa de 1 MiB.
+
 ## internal
 
-**500.** Falha interna. O corpo não traz detalhe: a causa fica no log, que o `request_id` permite achar.
+**500.** Falha interna, inclusive um panic. O corpo não traz detalhe: a causa (e, num panic, a stack) fica no log, que o `request_id` permite achar.

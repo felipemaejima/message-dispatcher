@@ -158,6 +158,10 @@ Todo erro responde `application/problem+json` (RFC 9457), com um `type` de
 `^[A-Za-z0-9._-]{1,128}$`, senão um UUID gerado. No SIGTERM, a API para de aceitar
 conexões e termina os requests em andamento antes dos 10 s do Compose.
 
+Todo corpo vai até 1 MiB (413 `payload-too-large` acima disso). JSON malformado,
+campo desconhecido ou regra quebrada respondem 400 `validation`, com a extensão
+`errors` trazendo o caminho JSON de cada campo (`to[3].external_id`) e a regra.
+
 Quem contribui escreve o `docs/api/openapi.yaml` à mão, junto com a rota: um teste
 unitário falha quando uma rota não tem path no arquivo, ou um path não tem rota.
 
