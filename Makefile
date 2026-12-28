@@ -7,6 +7,8 @@ env = $(or $($(1)),$(shell sed -n 's/^$(1)=//p' .env 2>/dev/null | tail -n1 | tr
 export POSTGRES_PASSWORD  := $(call env,POSTGRES_PASSWORD,app)
 export RABBITMQ_PASSWORD  := $(call env,RABBITMQ_PASSWORD,app)
 export DISPATCHER_VERSION := $(call env,DISPATCHER_VERSION,dev)
+# Chave de cifragem das credenciais de Channel SO DE DEV: publica no repositorio, nunca use em prod.
+export CREDENTIALS_KEY    := $(call env,CREDENTIALS_KEY,mKKgJBdWQEVTgaxax8L3dbVy58qXgcFk4xNuN6s1zYc=)
 
 # Toolchain Go roda em container: nao precisa de Go instalado na maquina.
 # -u: arquivos gerados saem com o seu usuario, nao root

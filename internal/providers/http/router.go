@@ -24,6 +24,7 @@ type Services struct {
 	Projects    *application.Projects
 	ProjectKeys *application.ProjectKeys
 	AuditLog    ports.AuditLog
+	Channels    *application.Channels
 }
 
 // New returns the API handler.
@@ -44,6 +45,10 @@ func router(logger *slog.Logger, s Services) *gin.Engine {
 	projects.GET("/:project/keys", listProjectKeys(s.ProjectKeys))
 	projects.DELETE("/:project/keys/:key_id", revokeProjectKey(s.ProjectKeys))
 	v1.GET("/audit-log", authenticate(s.Keys), projectKeyCovering(domain.ScopeManage), listAuditLog(s.AuditLog))
+	channels := v1.Group("/channels", authenticate(s.Keys), projectKeyCovering(domain.ScopeManage))
+	channels.POST("", createChannel(s.Channels))
+	channels.GET("", listChannels(s.Channels))
+	channels.GET("/:name", getChannel(s.Channels))
 	r.NoRoute(handle(func(*gin.Context) error { return newProblem(http.StatusNotFound, slugNotFound, "") }))
 	return r
 }

@@ -29,7 +29,7 @@ Termos em [`GLOSSARY.md`](../../GLOSSARY.md). Decisões de origem, no mapa [Mapa
   - `work`: o worker, que nesta spec roda o fluxo v1 (ver [Fluxo v1 até `direct-message`](#fluxo-v1-até-direct-message));
   - `migrate`: aplica as migrations pendentes e sai.
 - **Subcomandos de outras specs**: `instance-key` (`tenancy`), `healthcheck` (`telemetry`) e `rotate-credentials` (`channels`) entram no mesmo `switch`.
-- **Config**: `os.Getenv` numa função do `main`, por subcomando, que falha no boot listando **todas** as variáveis obrigatórias que faltam, não só a primeira. Sai o `godotenv`. O `.env` chega aos containers pela interpolação do Compose, sem `env_file:`: cada serviço declara em `environment:` só o que o seu subcomando lê (`migrate`: `DATABASE_URL` e `LOG_LEVEL`; `api`: `DATABASE_URL` e `LOG_LEVEL`; `worker`: `RABBITMQ_BROKER_URL`, `MESSAGES_QUEUE`, `LOG_LEVEL`, `RESEND_API_KEY` e `EMAIL_FROM`), e as senhas da infra não entram nos containers do dispatcher. Variável nova lida pelo Go entra também no `environment:` do serviço. Ao Go do `Makefile`, o `.env` chega por `--env-file`, quando existe (no CI não existe).
+- **Config**: `os.Getenv` numa função do `main`, por subcomando, que falha no boot listando **todas** as variáveis obrigatórias que faltam, não só a primeira. Sai o `godotenv`. O `.env` chega aos containers pela interpolação do Compose, sem `env_file:`: cada serviço declara em `environment:` só o que o seu subcomando lê (`migrate`: `DATABASE_URL` e `LOG_LEVEL`; `api`: `DATABASE_URL` e `LOG_LEVEL`, e, desde [`channels`](channels.md), `CREDENTIALS_KEY` e `CREDENTIALS_KEY_PREVIOUS`; `worker`: `RABBITMQ_BROKER_URL`, `MESSAGES_QUEUE`, `LOG_LEVEL`, `RESEND_API_KEY` e `EMAIL_FROM`), e as senhas da infra não entram nos containers do dispatcher. Variável nova lida pelo Go entra também no `environment:` do serviço. Ao Go do `Makefile`, o `.env` chega por `--env-file`, quando existe (no CI não existe).
 - **Versão**: `main.version`, preenchida no build por `-ldflags "-X main.version=…"`, com `dev` como padrão fora da release.
 - **Desligamento**:
   - `serve`: recebe SIGTERM, para de aceitar conexões e termina os requests em andamento dentro dos 10 s padrão do Compose (`http.Server.Shutdown`).
@@ -172,7 +172,7 @@ O `docker-compose.yml` vira dois arquivos. O projeto é open-source: o `compose.
 O `Makefile` sempre usa `-f compose.yml -f compose.dev.yml`. O overlay:
 - troca a imagem por `build: .` em `migrate`, `api` e `worker`;
 - publica no localhost o Postgres (5432) e o management (15672);
-- usa as credenciais `app`/`app`. O `Makefile` exporta `POSTGRES_PASSWORD` e `RABBITMQ_PASSWORD` com padrão `app`, e `DISPATCHER_VERSION` com padrão `dev` (a tag da imagem construída localmente), quando o `.env` não as define, porque o `${…:?}` do `compose.yml` é avaliado antes do overlay. Um `docker compose up` sem o `Makefile` continua recusando subir sem elas.
+- usa as credenciais `app`/`app`. O `Makefile` exporta `POSTGRES_PASSWORD` e `RABBITMQ_PASSWORD` com padrão `app`, `DISPATCHER_VERSION` com padrão `dev` (a tag da imagem construída localmente) e, desde [`channels`](channels.md), `CREDENTIALS_KEY` com um valor fixo de dev, público no repositório e marcado num comentário como só de dev, quando o `.env` não as define, porque o `${…:?}` do `compose.yml` é avaliado antes do overlay. Um `docker compose up` sem o `Makefile` continua recusando subir sem elas.
 
 O overlay de bench (`bench/compose.bench.yml`) é de `benchmark`, e o `FAKE_PROVIDER_ENABLED` de `channels`.
 

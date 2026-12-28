@@ -40,7 +40,7 @@ func env(vars map[string]string) func(string) string {
 
 func TestOperatorBootingWithBadEnvSeesEveryProblemAtOnce(t *testing.T) {
 	for subcommand, wants := range map[string][]string{
-		"serve":   {"DATABASE_URL is required", "LOG_LEVEL"},
+		"serve":   {"DATABASE_URL is required", "LOG_LEVEL", "CREDENTIALS_KEY is required"},
 		"work":    {"RABBITMQ_BROKER_URL is required", "LOG_LEVEL"},
 		"migrate": {"DATABASE_URL is required", "LOG_LEVEL"},
 	} {
@@ -54,6 +54,54 @@ func TestOperatorBootingWithBadEnvSeesEveryProblemAtOnce(t *testing.T) {
 		for _, want := range wants {
 			if !strings.Contains(stderr.String(), want) {
 				t.Errorf("%s: stderr %q does not mention %s", subcommand, stderr.String(), want)
+			}
+		}
+	}
+}
+
+func TestOperatorMigratingOrHandlingInstanceKeysNeedsNoCredentialsKey(t *testing.T) {
+	for _, args := range [][]string{{"migrate"}, {"instance-key", "list"}} {
+		var stdout, stderr bytes.Buffer
+
+		run(context.Background(), args, noEnv, &stdout, &stderr)
+
+		if strings.Contains(stderr.String(), "CREDENTIALS_KEY") {
+			t.Errorf("%v: stderr %q asks for the credentials key", args, stderr.String())
+		}
+	}
+}
+
+// devKey is a valid CREDENTIALS_KEY: 32 bytes in standard base64.
+const devKey = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+
+func TestOperatorBootingServeGetsTheDecodedCredentialsKeysAndAnEmptyPreviousCountsAsAbsent(t *testing.T) {
+	cfg, err := loadServeConfig(env(map[string]string{"DATABASE_URL": "postgres://x", "CREDENTIALS_KEY": devKey, "CREDENTIALS_KEY_PREVIOUS": ""}))
+
+	if err != nil || string(cfg.credentialsKey) != "0123456789abcdef0123456789abcdef" || cfg.credentialsKeyPrevious != nil {
+		t.Errorf("got key %q previous %q (%v), want the decoded key and no previous", cfg.credentialsKey, cfg.credentialsKeyPrevious, err)
+	}
+
+	cfg, err = loadServeConfig(env(map[string]string{"DATABASE_URL": "postgres://x", "CREDENTIALS_KEY": devKey, "CREDENTIALS_KEY_PREVIOUS": devKey}))
+
+	if err != nil || string(cfg.credentialsKeyPrevious) != "0123456789abcdef0123456789abcdef" {
+		t.Errorf("got previous %q (%v), want the decoded previous key", cfg.credentialsKeyPrevious, err)
+	}
+}
+
+func TestOperatorBootingServeWithAMalformedCredentialsKeyIsToldWhichWithoutTheValue(t *testing.T) {
+	for _, bad := range []string{"not base64!", "MDEyMzQ1Njc4OWFiY2RlZg==", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY"} {
+		for _, name := range []string{"CREDENTIALS_KEY", "CREDENTIALS_KEY_PREVIOUS"} {
+			vars := map[string]string{"CREDENTIALS_KEY": devKey}
+			vars[name] = bad
+			var stdout, stderr bytes.Buffer
+
+			code := run(context.Background(), []string{"serve"}, env(vars), &stdout, &stderr)
+
+			if code != 1 || !strings.Contains(stderr.String(), name+" must be 32 bytes in base64") || !strings.Contains(stderr.String(), "DATABASE_URL is required") {
+				t.Errorf("%s=%q: exit %d, stderr %q, want 1 naming %s along with DATABASE_URL", name, bad, code, stderr.String(), name)
+			}
+			if strings.Contains(stderr.String(), bad) {
+				t.Errorf("%s=%q: stderr %q echoes the value", name, bad, stderr.String())
 			}
 		}
 	}

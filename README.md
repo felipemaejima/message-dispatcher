@@ -47,17 +47,20 @@ message-dispatcher/
 │       └── problems.md                     # Os type dos erros (Problem Details)
 ├── internal/
 │   ├── application/
+│   │   ├── channels.go                     # Cria (com a linha de auditoria), lê e lista os Channels
 │   │   ├── dispatcher.go                   # Orquestra o roteamento das mensagens
 │   │   ├── instance_keys.go                # Cria, lista e revoga Instance keys
 │   │   ├── project_keys.go                 # Emite, lista e revoga Project keys (com a linha de auditoria)
 │   │   └── projects.go                     # Cria (com a linha de auditoria) e lista os Projects
 │   ├── domain/
 │   │   ├── audit.go                        # Entrada e item da auditoria, e o ator de uma escrita
+│   │   ├── channel.go                      # Channel e as regras de name e address_label
 │   │   ├── key.go                          # Formato, hash, prefix e escopo das chaves
 │   │   ├── notification.go                 # Entidade central do domínio
 │   │   └── project.go                      # Project e a regra do slug
 │   ├── ports/
 │   │   ├── audit_log.go                    # Interface: leitura da auditoria
+│   │   ├── channels.go                     # Interface: persistência dos Channels
 │   │   ├── consumer.go                     # Interface: broker de filas
 │   │   ├── keys.go                         # Interface: persistência das chaves
 │   │   ├── notifier.go                     # Interface: serviço de disparo
@@ -76,6 +79,8 @@ message-dispatcher/
 │       └── postgres/
 │           ├── migrate.go                  # Subcomando migrate (goose)
 │           ├── audit.go                    # Escrita + linha de audit_log numa transação; leitura da auditoria
+│           ├── channels.go                 # Implementação do port de Channels
+│           ├── credentials.go              # Cifragem AES-256-GCM das credenciais de Channel
 │           ├── keys.go                     # Pool (pgxpool) e implementação do port de chaves
 │           ├── projects.go                 # Implementação do port de Projects
 │           ├── migrations/                 # Migrations SQL embutidas no binário
@@ -269,6 +274,45 @@ Cada Project key tem um escopo só, fixo na emissão. Só a Instance key emite c
 Não há expiração. Para trocar uma chave, emita a nova, troque-a no sistema integrado e
 revogue a velha: um Project pode ter várias chaves ativas ao mesmo tempo.
 
+### Channels
+
+Um **Channel** é uma rota de entrega nomeada do Project, ligada a um Provider (hoje, o
+`resend`): o `name` que o Project escolhe, o Provider, o rótulo de Address que ele lê
+(`address_label`), os `settings` (o que não é segredo, no Resend o `from`), as
+`credentials` (os segredos, no Resend a `api_key`) e o `rate_limit` opcional, em req/s por
+réplica. Com uma Project key `manage` ou `admin`:
+
+```bash
+curl -H "Authorization: Bearer $project_key" -d '{"name": "email", "provider": "resend", "address_label": "email",
+  "settings": {"from": "noreply@acme.com"}, "credentials": {"api_key": "re_..."}}' localhost:8080/v1/channels
+curl -H "Authorization: Bearer $project_key" localhost:8080/v1/channels          # lista, por name
+curl -H "Authorization: Bearer $project_key" localhost:8080/v1/channels/email    # um
+```
+
+A criação responde 201 com `Location: /v1/channels/{name}`. A leitura, a listagem e a
+auditoria trazem `{name, provider, address_label, settings, rate_limit,
+credentials_updated_at, created_at, updated_at}`: as `credentials` **nunca voltam**, nem
+como máscara. `name` fora de `^[a-z0-9-]{1,64}$`, `address_label` fora de
+`^[a-z][a-z0-9_]{0,63}$` ou `rate_limit` ≤ 0 respondem 400 `validation`; nome repetido no
+Project, 409 `already-exists` (o mesmo nome em outro Project é aceito); Provider fora do
+registro, campo que o Provider não declara, obrigatório ausente ou de tipo errado, 422
+`invalid-configuration` com `errors`, e a recusa do próprio Provider (um `from` inválido),
+422 com a mensagem no `detail`. Channel de outro Project responde 404. O cadastro não
+testa a credencial contra o Provider. **Não há fallback**: não existe Channel padrão da
+instância, e um Project sem Channels não entrega nada.
+
+As `credentials` ficam cifradas no banco (AES-256-GCM, [ADR 0006](docs/adr/0006-channel-credentials-encryption.md))
+com a `CREDENTIALS_KEY`, 32 bytes em base64 que o `serve` exige para subir:
+
+```bash
+openssl rand -base64 32   # vai no CREDENTIALS_KEY do .env do prod
+```
+
+O `make up` usa uma chave fixa de dev, pública no `Makefile`: nunca a use em prod. **Perder
+ou trocar a `CREDENTIALS_KEY` invalida as credenciais já gravadas**, sem barrar o boot:
+guarde-a junto com o backup do banco, que sem ela não serve para as credenciais. Nem as
+credenciais, nem as chaves, nem os `settings` entram em log.
+
 **A credencial do broker equivale a acesso total** ([ADR 0001](docs/adr/0001-multi-project-tenancy.md)):
 publicar direto na fila não passa pela API nem por chave, e o payload pode afirmar qualquer
 `project`. Guarde-a como a do Postgres.
@@ -294,11 +338,12 @@ O prod usa só o `compose.yml`, com a imagem publicada no GHCR. Ele é seguro po
 padrão:
 
 - não há senha padrão: o Compose recusa subir sem `POSTGRES_PASSWORD`,
-  `RABBITMQ_PASSWORD` e `DISPATCHER_VERSION`, que fixa a versão e impede que um
+  `RABBITMQ_PASSWORD`, `CREDENTIALS_KEY` e `DISPATCHER_VERSION`, que fixa a versão e impede que um
   `pull` traga uma migration nova sem querer;
 - Postgres e management nunca são publicados no host;
 - cada serviço do dispatcher recebe só as variáveis que lê, declaradas no `compose.yml`:
-  as senhas da infra ficam no Postgres e no RabbitMQ, e a `RESEND_API_KEY` só no `worker`;
+  as senhas da infra ficam no Postgres e no RabbitMQ, a `RESEND_API_KEY` só no `worker` e a
+  `CREDENTIALS_KEY` só na `api`;
 - a API é publicada só em `API_BIND`, `127.0.0.1` por padrão, para o proxy reverso
   com TLS no mesmo host. Com o proxy em outra máquina, use `API_BIND=0.0.0.0`, por
   decisão de quem opera: a API fica aberta sem TLS para a rede;
@@ -308,7 +353,7 @@ padrão:
 ```bash
 curl -O https://raw.githubusercontent.com/felipemaejima/message-dispatcher/main/compose.yml
 curl -o .env https://raw.githubusercontent.com/felipemaejima/message-dispatcher/main/.env.example
-# preencha DISPATCHER_VERSION e as senhas (openssl rand -hex 32)
+# preencha DISPATCHER_VERSION, as senhas (openssl rand -hex 32) e a CREDENTIALS_KEY (openssl rand -base64 32)
 docker compose pull && docker compose up -d
 ```
 
@@ -450,6 +495,8 @@ Crie uma pasta em `internal/providers/consumers/<nome>/` implementando a interfa
 | `RABBITMQ_BROKER_URL` | Opcional: sobrescreve a URL do RabbitMQ que o `compose.yml` monta (`amqp://app:<senha>@rabbitmq:5672/`). Obrigatória no `work` fora do Compose |
 | `MESSAGES_QUEUE` | Nome da fila a ser consumida (padrão `messages`) |
 | `LOG_LEVEL` | Nível do log: `debug`, `info`, `warn` ou `error` (padrão `info`) |
+| `CREDENTIALS_KEY` | Chave de cifragem das credenciais de Channel, 32 bytes em base64 (`openssl rand -base64 32`). Obrigatória no `serve` e no `compose.yml`; o `make up` usa a de dev. Perdê-la invalida as credenciais gravadas |
+| `CREDENTIALS_KEY_PREVIOUS` | Opcional, só durante a rotação: a chave anterior, tentada quando a atual não decifra. Vazia conta como ausente |
 | `RESEND_API_KEY` | Chave de API do Resend. Só do v1; sem ela o `work` sobe e o Resend recusa o envio |
 | `EMAIL_FROM` | Domínio verificado para envio de e-mails (ex: `email@seudominio.com`). Só do v1, opcional como a anterior |
 

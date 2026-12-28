@@ -31,7 +31,7 @@ Cada spec acrescenta aqui os `type`s que usa.
 }
 ```
 
-JSON malformado (sintaxe, tipo errado, corpo vazio, algo depois do valor) vem como um erro só, sem `field`: `{"rule": "json"}`. Campo desconhecido também, com `rule` `unknown`. Um valor fora do formato exigido (o slug de um Project) vem com `rule` `pattern`, e um valor fora da lista permitida (o `scope` de uma Project key) com `rule` `oneof`.
+JSON malformado (sintaxe, tipo errado, corpo vazio, algo depois do valor) vem como um erro só, sem `field`: `{"rule": "json"}`. Campo desconhecido também, com `rule` `unknown`. Um valor fora do formato exigido (o slug de um Project, o `name` e o `address_label` de um Channel) vem com `rule` `pattern`, um valor fora da lista permitida (o `scope` de uma Project key) com `rule` `oneof`, e um número que precisa ser maior que zero (o `rate_limit` de um Channel) com `rule` `gt`.
 
 ## unauthorized
 
@@ -39,7 +39,7 @@ JSON malformado (sintaxe, tipo errado, corpo vazio, algo depois do valor) vem co
 
 ## forbidden
 
-**403.** A chave autentica, mas não serve para a rota: Project key numa rota da Instance key (`/projects`), Instance key numa rota de Project (`/audit-log`), ou Project key de escopo que não cobre o exigido (`admin` cobre `publish` e `manage`). O `detail` diz o que a rota aceita.
+**403.** A chave autentica, mas não serve para a rota: Project key numa rota da Instance key (`/projects`), Instance key numa rota de Project (`/audit-log`, `/channels`), ou Project key de escopo que não cobre o exigido (`admin` cobre `publish` e `manage`). O `detail` diz o que a rota aceita.
 
 ## not-found
 
@@ -47,7 +47,17 @@ JSON malformado (sintaxe, tipo errado, corpo vazio, algo depois do valor) vem co
 
 ## already-exists
 
-**409.** A chave natural do que o request cria já existe (em `POST /v1/projects`, o slug). Nada é gravado. As criações das specs seguintes reaproveitam este `type`.
+**409.** A chave natural do que o request cria já existe (em `POST /v1/projects`, o slug; em `POST /v1/channels`, o `name` no Project da chave). Nada é gravado. As criações das specs seguintes reaproveitam este `type`.
+
+## invalid-configuration
+
+**422.** O JSON está bem formado, mas a configuração atual o recusa. Nada é gravado. Em `POST /v1/channels`:
+
+- o `provider` fora do registro do processo (ou ausente), a mesma resposta de um nome que nunca existiu: `errors` com `{"field": "provider", "rule": "unknown"}`;
+- `settings` ou `credentials` contra a declaração do Provider: `errors` com o caminho JSON no `field` (`settings.from`, `credentials.api_key`) e a regra, `unknown` (campo não declarado), `required` (obrigatório ausente, ou `string` vazia) ou `kind` (outro tipo JSON);
+- a validação do próprio Provider (um `from` que não é e-mail): a mensagem no `detail`, sem `errors`. Ela nunca ecoa o valor de uma credencial.
+
+`templates` e `flows` reaproveitam este `type`.
 
 ## payload-too-large
 

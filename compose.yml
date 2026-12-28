@@ -63,6 +63,8 @@ services:
     environment:
       DATABASE_URL: postgres://app:${POSTGRES_PASSWORD}@postgres:5432/app
       LOG_LEVEL: ${LOG_LEVEL:-}
+      CREDENTIALS_KEY: ${CREDENTIALS_KEY:?defina CREDENTIALS_KEY}
+      CREDENTIALS_KEY_PREVIOUS: ${CREDENTIALS_KEY_PREVIOUS:-}
     ports:
       - "${API_BIND:-127.0.0.1}:${API_PORT:-8080}:8080"
     depends_on:

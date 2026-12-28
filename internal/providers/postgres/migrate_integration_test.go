@@ -39,7 +39,7 @@ func freshDatabase(t *testing.T) string {
 	return u.String()
 }
 
-func TestOperatorsMigratingAnEmptyDatabaseAtOnceGetTheTenancyTablesAtVersionOne(t *testing.T) {
+func TestOperatorsMigratingAnEmptyDatabaseAtOnceGetEveryTableAtTheLastVersion(t *testing.T) {
 	databaseURL := freshDatabase(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -69,10 +69,10 @@ func TestOperatorsMigratingAnEmptyDatabaseAtOnceGetTheTenancyTablesAtVersionOne(
 	if err := db.QueryRow("SELECT max(version_id) FROM goose_db_version").Scan(&version); err != nil {
 		t.Fatalf("erro lendo a tabela de versão: %v", err)
 	}
-	if version != 1 {
-		t.Errorf("versão %d, quer 1", version)
+	if version != 2 {
+		t.Errorf("versão %d, quer 2", version)
 	}
-	for _, table := range []string{"projects", "keys", "audit_log"} {
+	for _, table := range []string{"projects", "keys", "audit_log", "channels"} {
 		if _, err := db.Exec("SELECT FROM " + table); err != nil {
 			t.Errorf("tabela %s: %v", table, err)
 		}

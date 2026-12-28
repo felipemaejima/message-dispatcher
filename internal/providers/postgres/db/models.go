@@ -21,6 +21,19 @@ type AuditLog struct {
 	After        []byte
 }
 
+type Channel struct {
+	Project              string
+	Name                 string
+	Provider             string
+	AddressLabel         string
+	Settings             []byte
+	Credentials          []byte
+	RateLimit            pgtype.Float8
+	CredentialsUpdatedAt pgtype.Timestamptz
+	CreatedAt            pgtype.Timestamptz
+	UpdatedAt            pgtype.Timestamptz
+}
+
 type Key struct {
 	ID        pgtype.UUID
 	Project   pgtype.Text
