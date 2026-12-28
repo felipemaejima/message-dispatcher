@@ -4,9 +4,14 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +20,7 @@ import (
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
 	"github.com/felipemaejima/message-dispatcher/internal/ports"
 	"github.com/felipemaejima/message-dispatcher/internal/ports/portstest"
+	httpapi "github.com/felipemaejima/message-dispatcher/internal/providers/http"
 )
 
 func noEnv(string) string { return "" }
@@ -327,5 +333,50 @@ func TestOperatorCreatingAnInstanceKeyOnAnUnreachableDatabaseGetsNoKeyAndNoPassw
 	}
 	if strings.Contains(stderr.String(), "s3cret") {
 		t.Errorf("stderr vaza a senha: %s", stderr.String())
+	}
+}
+
+// providerNames is the names GET /v1/providers lists on an API wired with notifiers(getenv).
+func providerNames(t *testing.T, getenv func(string) string) []string {
+	t.Helper()
+	const key = "mdk_manage00000000000000000000000000000000000"
+	keys := &portstest.Keys{Stored: []portstest.Key{{Key: domain.Key{ID: "00000000-0000-0000-0000-000000000001",
+		Project: "acme", Scope: domain.ScopeManage, Prefix: domain.KeyPrefix(key)}, Hash: domain.HashKey(key)}}}
+	req := httptest.NewRequest(http.MethodGet, "/v1/providers", nil)
+	req.Header.Set("Authorization", "Bearer "+key)
+	w := httptest.NewRecorder()
+
+	httpapi.New(slog.New(slog.NewJSONHandler(io.Discard, nil)), httpapi.Services{Keys: keys, Notifiers: notifiers(getenv)}).ServeHTTP(w, req)
+
+	var page struct {
+		Data []struct {
+			Name string `json:"name"`
+		} `json:"data"`
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &page) != nil {
+		t.Fatalf("status %d, body %s", w.Code, w.Body.String())
+	}
+	var names []string
+	for _, p := range page.Data {
+		names = append(names, p.Name)
+	}
+	return names
+}
+
+func TestOperatorWithoutFakeProviderEnabledTrueHasNoFakeProvider(t *testing.T) {
+	for _, value := range []string{"", "false", "1", "TRUE", "yes"} {
+		got := providerNames(t, env(map[string]string{"FAKE_PROVIDER_ENABLED": value}))
+
+		if !slices.Equal(got, []string{"resend"}) {
+			t.Errorf("FAKE_PROVIDER_ENABLED=%q: providers %v, want [resend]", value, got)
+		}
+	}
+}
+
+func TestOperatorWithFakeProviderEnabledTrueHasTheFakeProvider(t *testing.T) {
+	got := providerNames(t, env(map[string]string{"FAKE_PROVIDER_ENABLED": "true"}))
+
+	if !slices.Equal(got, []string{"fake", "resend"}) {
+		t.Errorf("providers %v, want [fake resend]", got)
 	}
 }
