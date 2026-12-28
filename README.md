@@ -48,7 +48,7 @@ message-dispatcher/
 ├── internal/
 │   ├── application/
 │   │   ├── channel_cache.go                # Cache de Channels do worker: 30 s por réplica, uma query por miss
-│   │   ├── channels.go                     # Cria (com a linha de auditoria), lê e lista os Channels
+│   │   ├── channels.go                     # Cria, altera e apaga (com a linha de auditoria), lê e lista os Channels
 │   │   ├── dispatcher.go                   # Orquestra o roteamento das mensagens
 │   │   ├── instance_keys.go                # Cria, lista e revoga Instance keys
 │   │   ├── project_keys.go                 # Emite, lista e revoga Project keys (com a linha de auditoria)
@@ -304,6 +304,9 @@ curl -H "Authorization: Bearer $project_key" -d '{"name": "email", "provider": "
   "settings": {"from": "noreply@acme.com"}, "credentials": {"api_key": "re_..."}}' localhost:8080/v1/channels
 curl -H "Authorization: Bearer $project_key" localhost:8080/v1/channels          # lista, por name
 curl -H "Authorization: Bearer $project_key" localhost:8080/v1/channels/email    # um
+curl -X PATCH -H "Authorization: Bearer $project_key" -d '{"credentials": {"api_key": "re_..."}}' \
+  localhost:8080/v1/channels/email                                                # troca a credencial
+curl -X DELETE -H "Authorization: Bearer $project_key" localhost:8080/v1/channels/email   # apaga
 ```
 
 A criação responde 201 com `Location: /v1/channels/{name}`. A leitura, a listagem e a
@@ -315,8 +318,22 @@ Project, 409 `already-exists` (o mesmo nome em outro Project é aceito); Provide
 registro, campo que o Provider não declara, obrigatório ausente ou de tipo errado, 422
 `invalid-configuration` com `errors`, e a recusa do próprio Provider (um `from` inválido),
 422 com a mensagem no `detail`. Channel de outro Project responde 404. O cadastro não
-testa a credencial contra o Provider. **Não há fallback**: não existe Channel padrão da
-instância, e um Project sem Channels não entrega nada.
+testa a credencial contra o Provider.
+
+O `PATCH` aceita `provider`, `address_label`, `settings`, `credentials` e `rate_limit`, e
+responde 200 com o Channel. Um campo enviado substitui o atual inteiro (`settings` e
+`credentials` também), um campo omitido mantém o atual e `rate_limit: null` volta a
+ilimitado. O `name` não muda: mandá-lo responde 400. Trocar o `provider` exige `settings` e
+`credentials` no mesmo pedido, senão 400. Quando o pedido mexe em `provider`, `settings` ou
+`credentials`, o Provider confere o resultado como na criação, com as credenciais atuais se
+o pedido não as traz; se nenhuma chave as decifra, 422 com `unreadable` em `credentials`, e
+mandar `credentials` novas resolve. Um Channel de um Provider que saiu do registro só aceita
+`PATCH` de `address_label` e `rate_limit`, e pode ser lido e apagado. Cada envio de
+`credentials` muda o `credentials_updated_at`, e um `PATCH` com `{}` não grava nada. O
+`DELETE` responde 204 e apaga de vez: o `name` fica livre na hora.
+
+**Não há fallback**: não existe Channel padrão da instância, e um Project sem Channels não
+entrega nada.
 
 **Propagação em até 30 s**: cada réplica do worker guarda em memória, por 30 s contados da
 leitura, cada Channel que uma Publication nomeia, inclusive o nome que o Project não tem.

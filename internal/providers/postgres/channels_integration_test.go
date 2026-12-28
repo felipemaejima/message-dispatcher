@@ -174,6 +174,148 @@ func TestChannelWithoutRateLimitReadsAsUnlimited(t *testing.T) {
 	}
 }
 
+// channelUpdate is ch changed as a PATCH of its settings would, with the audit entry of it.
+func channelUpdate(ch domain.Channel) (domain.Channel, domain.AuditEntry) {
+	at := ch.UpdatedAt.Add(time.Hour)
+	updated := ch
+	updated.Settings, updated.UpdatedAt = map[string]any{"from": "hello@acme.com"}, at
+	return updated, domain.AuditEntry{Project: ch.Project, Actor: domain.Actor{Type: "project_key", ID: "00000000-0000-0000-0000-000000000004"},
+		Action: "update", ResourceType: "channel", ResourceID: ch.Name, Before: ch, After: updated, OccurredAt: at}
+}
+
+func TestIntegratedSystemPatchingOnlySettingsAfterAKeySwapStillDecryptsByThePreviousKeyAndKeepsTheBlob(t *testing.T) {
+	_, pool := channelsOn(t)
+	ctx := context.Background()
+	old, current := newKey(), newKey()
+	before, err := NewChannels(pool, old, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, entry := channelCreation("acme", "email")
+	if err := before.CreateChannel(ctx, ch, entry); err != nil {
+		t.Fatalf("erro criando: %v", err)
+	}
+	blob := blobOf(t, pool, "acme", "email")
+	swapped, err := NewChannels(pool, current, old) // the current key is not the one that sealed
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	read, err := swapped.Channel(ctx, "acme", "email")
+	if err != nil || read.Unreadable || read.Credentials["api_key"] != "re_plain_secret" {
+		t.Fatalf("leu %+v (%v), quer as credenciais abertas pela chave anterior", read, err)
+	}
+	updated, audit := channelUpdate(read)
+	if err := swapped.UpdateChannel(ctx, updated, false, audit); err != nil {
+		t.Fatalf("erro alterando: %v", err)
+	}
+
+	got, err := swapped.Channel(ctx, "acme", "email")
+	if err != nil || got.Settings["from"] != "hello@acme.com" || !got.UpdatedAt.Equal(updated.UpdatedAt) || got.Credentials["api_key"] != "re_plain_secret" {
+		t.Errorf("leu %+v (%v), quer o from novo e as mesmas credenciais", got, err)
+	}
+	if !bytes.Equal(blobOf(t, pool, "acme", "email"), blob) {
+		t.Error("um PATCH sem credentials regravou o blob")
+	}
+	if rows := auditRows(t, pool); len(rows) != 2 {
+		t.Errorf("audit_log %q, quer a criação e a alteração", rows)
+	}
+}
+
+func TestPatchingAChannelWhoseCredentialsNoKeyDecryptsKeepsTheBlobForTheRightKey(t *testing.T) {
+	channels, pool := channelsOn(t)
+	ctx := context.Background()
+	ch, entry := channelCreation("acme", "email")
+	if err := channels.CreateChannel(ctx, ch, entry); err != nil {
+		t.Fatalf("erro criando: %v", err)
+	}
+	wrong, err := NewChannels(pool, newKey(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := wrong.Channel(ctx, "acme", "email")
+	if err != nil || !read.Unreadable {
+		t.Fatalf("leu %+v (%v), quer o Channel ilegível", read, err)
+	}
+
+	updated, audit := channelUpdate(read)
+	if err := wrong.UpdateChannel(ctx, updated, false, audit); err != nil {
+		t.Fatalf("erro alterando: %v", err)
+	}
+
+	if got, err := channels.Channel(ctx, "acme", "email"); err != nil || got.Unreadable || got.Credentials["api_key"] != "re_plain_secret" {
+		t.Errorf("leu com a chave certa %+v (%v), quer as credenciais intactas", got, err)
+	}
+}
+
+func TestIntegratedSystemSendingCredentialsRewritesTheBlob(t *testing.T) {
+	channels, pool := channelsOn(t)
+	ctx := context.Background()
+	ch, entry := channelCreation("acme", "email")
+	if err := channels.CreateChannel(ctx, ch, entry); err != nil {
+		t.Fatalf("erro criando: %v", err)
+	}
+	blob := blobOf(t, pool, "acme", "email")
+
+	updated, audit := channelUpdate(ch)
+	updated.Credentials, updated.CredentialsUpdatedAt = map[string]any{"api_key": "re_new_secret"}, updated.UpdatedAt
+	if err := channels.UpdateChannel(ctx, updated, true, audit); err != nil {
+		t.Fatalf("erro alterando: %v", err)
+	}
+
+	newBlob := blobOf(t, pool, "acme", "email")
+	if bytes.Equal(newBlob, blob) || bytes.Contains(newBlob, []byte("re_new_secret")) {
+		t.Errorf("coluna credentials %q, quer um blob novo e cifrado", newBlob)
+	}
+	got, err := channels.Channel(ctx, "acme", "email")
+	if err != nil || got.Credentials["api_key"] != "re_new_secret" || !got.CredentialsUpdatedAt.Equal(updated.UpdatedAt) {
+		t.Errorf("leu %+v (%v), quer as credenciais novas e o credentials_updated_at novo", got, err)
+	}
+}
+
+func TestIntegratedSystemDeletingAChannelFreesItsNameAndWritesItsAuditRow(t *testing.T) {
+	channels, pool := channelsOn(t)
+	ctx := context.Background()
+	ch, entry := channelCreation("acme", "email")
+	if err := channels.CreateChannel(ctx, ch, entry); err != nil {
+		t.Fatalf("erro criando: %v", err)
+	}
+
+	if err := channels.DeleteChannel(ctx, "acme", "email", domain.AuditEntry{Project: "acme", Actor: entry.Actor, Action: "delete",
+		ResourceType: "channel", ResourceID: "email", Before: ch, OccurredAt: ch.CreatedAt.Add(time.Hour)}); err != nil {
+		t.Fatalf("erro apagando: %v", err)
+	}
+
+	if _, err := channels.Channel(ctx, "acme", "email"); !errors.Is(err, ports.ErrNotFound) {
+		t.Errorf("leu depois de apagar (%v), quer ports.ErrNotFound", err)
+	}
+	var after *string
+	if err := pool.QueryRow(ctx, `SELECT after::text FROM audit_log WHERE action = 'delete' AND before->>'name' = 'email'`).Scan(&after); err != nil || after != nil {
+		t.Errorf("linha de auditoria do delete: after %v (%v), quer a linha com after NULL", after, err)
+	}
+	if err := channels.CreateChannel(ctx, ch, entry); err != nil {
+		t.Errorf("recriar o mesmo nome: %v, quer criado", err)
+	}
+}
+
+func TestWritingAChannelThatIsGoneIsNotFoundAndLeavesNoAuditRow(t *testing.T) {
+	channels, pool := channelsOn(t)
+	ctx := context.Background()
+	ch, _ := channelCreation("acme", "email")
+	updated, audit := channelUpdate(ch)
+
+	if err := channels.UpdateChannel(ctx, updated, true, audit); !errors.Is(err, ports.ErrNotFound) {
+		t.Errorf("alterar: erro %v, quer ports.ErrNotFound", err)
+	}
+	audit.Action, audit.After = "delete", nil
+	if err := channels.DeleteChannel(ctx, "acme", "email", audit); !errors.Is(err, ports.ErrNotFound) {
+		t.Errorf("apagar: erro %v, quer ports.ErrNotFound", err)
+	}
+	if rows := auditRows(t, pool); len(rows) != 0 {
+		t.Errorf("audit_log %q, quer vazio", rows)
+	}
+}
+
 func TestWorkerLoadsTheNamedChannelsOfAPublicationInOneQuery(t *testing.T) {
 	channels, pool := channelsOn(t)
 	ctx := context.Background()

@@ -7,7 +7,8 @@ import (
 	"github.com/felipemaejima/message-dispatcher/internal/ports"
 )
 
-// Channels creates and reads the Channels of a Project for its manage or admin key.
+// Channels creates, reads, updates and deletes the Channels of a Project for its
+// manage or admin key.
 type Channels struct {
 	channels  ports.Channels
 	notifiers map[string]ports.Notifier // the Provider registry, by Provider name
@@ -49,12 +50,7 @@ func (s *Channels) Create(ctx context.Context, actor domain.Key, channel domain.
 	if broken != nil {
 		return domain.Channel{}, broken
 	}
-	if channel.Settings == nil { // omitted is {}
-		channel.Settings = map[string]any{}
-	}
-	if channel.Credentials == nil {
-		channel.Credentials = map[string]any{}
-	}
+	channel.Settings, channel.Credentials = orEmpty(channel.Settings), orEmpty(channel.Credentials)
 	if err := s.validate(channel); err != nil {
 		return domain.Channel{}, err
 	}
@@ -69,11 +65,15 @@ func (s *Channels) Create(ctx context.Context, actor domain.Key, channel domain.
 }
 
 // validate holds the settings and credentials against the Provider: its
-// registry, its declaration, then its own validation.
+// registry, whether the credentials are readable, its declaration, then its own
+// validation.
 func (s *Channels) validate(channel domain.Channel) error {
 	notifier, ok := s.notifiers[channel.Provider]
 	if !ok {
 		return domain.InvalidConfiguration{Errors: domain.FieldErrors{{Field: "provider", Rule: "unknown"}}}
+	}
+	if channel.Unreadable {
+		return domain.InvalidConfiguration{Errors: domain.FieldErrors{{Field: "credentials", Rule: "unreadable"}}}
 	}
 	if errs := notifier.Fields().Check(channel.Settings, channel.Credentials); errs != nil {
 		return domain.InvalidConfiguration{Errors: errs}
@@ -82,4 +82,96 @@ func (s *Channels) validate(channel domain.Channel) error {
 		return domain.InvalidConfiguration{Detail: err.Error()}
 	}
 	return nil
+}
+
+// ChannelPatch is a PATCH of a Channel: a nil field keeps the current value. A
+// field sent as null points to the zero value: Settings or Credentials to a nil
+// map, which is {}, RateLimit to nil, which is unlimited.
+type ChannelPatch struct {
+	Provider, AddressLabel *string
+	Settings, Credentials  *map[string]any
+	RateLimit              **float64
+}
+
+// Update applies patch to the Channel name of project, with its audit entry,
+// made by actor, and returns the result. A patch without fields writes nothing.
+// It returns ports.ErrNotFound, domain.FieldErrors for address_label or
+// rate_limit out of the rule or a provider without settings and credentials, and
+// domain.InvalidConfiguration when patch touches provider, settings or
+// credentials and the Provider refuses the result or the current credentials,
+// needed and not sent, are unreadable.
+// ponytail: last write wins; two overlapping PATCHes may store a mix neither
+// validated. Write with UPDATE … WHERE updated_at is the one read if it bites.
+func (s *Channels) Update(ctx context.Context, actor domain.Key, project, name string, patch ChannelPatch) (domain.Channel, error) {
+	if !domain.ValidChannelName(name) {
+		return domain.Channel{}, ports.ErrNotFound
+	}
+	var broken domain.FieldErrors
+	if patch.AddressLabel != nil && !domain.ValidAddressLabel(*patch.AddressLabel) {
+		broken = append(broken, domain.FieldError{Field: "address_label", Rule: "pattern"})
+	}
+	if patch.RateLimit != nil && *patch.RateLimit != nil && !(**patch.RateLimit > 0) {
+		broken = append(broken, domain.FieldError{Field: "rate_limit", Rule: "gt"})
+	}
+	if patch.Provider != nil && patch.Settings == nil {
+		broken = append(broken, domain.FieldError{Field: "settings", Rule: "required"})
+	}
+	if patch.Provider != nil && patch.Credentials == nil {
+		broken = append(broken, domain.FieldError{Field: "credentials", Rule: "required"})
+	}
+	if broken != nil {
+		return domain.Channel{}, broken
+	}
+	current, err := s.channels.Channel(ctx, project, name)
+	if err != nil || patch == (ChannelPatch{}) {
+		return current, err
+	}
+	at := now()
+	channel := current
+	if patch.Provider != nil {
+		channel.Provider = *patch.Provider
+	}
+	if patch.AddressLabel != nil {
+		channel.AddressLabel = *patch.AddressLabel
+	}
+	if patch.RateLimit != nil {
+		channel.RateLimit = *patch.RateLimit
+	}
+	if patch.Settings != nil {
+		channel.Settings = orEmpty(*patch.Settings)
+	}
+	if patch.Credentials != nil {
+		channel.Credentials, channel.Unreadable, channel.CredentialsUpdatedAt = orEmpty(*patch.Credentials), false, at
+	}
+	if patch.Provider != nil || patch.Settings != nil || patch.Credentials != nil {
+		if err := s.validate(channel); err != nil {
+			return domain.Channel{}, err
+		}
+	}
+	channel.UpdatedAt = at
+	audit := domain.AuditEntry{Project: project, Actor: domain.ActorOf(actor), Action: domain.ActionUpdate,
+		ResourceType: domain.ResourceChannel, ResourceID: name, Before: current, After: channel, OccurredAt: at}
+	if err := s.channels.UpdateChannel(ctx, channel, patch.Credentials != nil, audit); err != nil {
+		return domain.Channel{}, err
+	}
+	return channel, nil
+}
+
+// Delete removes the Channel name of project, with its audit entry, made by
+// actor, or returns ports.ErrNotFound.
+func (s *Channels) Delete(ctx context.Context, actor domain.Key, project, name string) error {
+	current, err := s.Get(ctx, project, name)
+	if err != nil {
+		return err
+	}
+	return s.channels.DeleteChannel(ctx, project, name, domain.AuditEntry{Project: project, Actor: domain.ActorOf(actor),
+		Action: domain.ActionDelete, ResourceType: domain.ResourceChannel, ResourceID: name, Before: current, OccurredAt: now()})
+}
+
+// orEmpty is m, or {} for nil: an omitted or null object is empty.
+func orEmpty(m map[string]any) map[string]any {
+	if m == nil {
+		return map[string]any{}
+	}
+	return m
 }

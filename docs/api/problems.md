@@ -31,7 +31,7 @@ Cada spec acrescenta aqui os `type`s que usa.
 }
 ```
 
-JSON malformado (sintaxe, tipo errado, corpo vazio, algo depois do valor) vem como um erro só, sem `field`: `{"rule": "json"}`. Campo desconhecido também, com `rule` `unknown`. Um valor fora do formato exigido (o slug de um Project, o `name` e o `address_label` de um Channel) vem com `rule` `pattern`, um valor fora da lista permitida (o `scope` de uma Project key) com `rule` `oneof`, e um número que precisa ser maior que zero (o `rate_limit` de um Channel) com `rule` `gt`.
+JSON malformado (sintaxe, tipo errado, corpo vazio, algo depois do valor) vem como um erro só, sem `field`: `{"rule": "json"}`. Campo desconhecido também, com `rule` `unknown`. Um valor fora do formato exigido (o slug de um Project, o `name` e o `address_label` de um Channel) vem com `rule` `pattern`, um valor fora da lista permitida (o `scope` de uma Project key) com `rule` `oneof`, e um número que precisa ser maior que zero (o `rate_limit` de um Channel) com `rule` `gt`. Num `PATCH /v1/channels/{name}` com `provider`, os `settings` e as `credentials` que faltam vêm com `rule` `required`, e o `name` no corpo é um campo desconhecido.
 
 ## unauthorized
 
@@ -51,10 +51,11 @@ JSON malformado (sintaxe, tipo errado, corpo vazio, algo depois do valor) vem co
 
 ## invalid-configuration
 
-**422.** O JSON está bem formado, mas a configuração atual o recusa. Nada é gravado. Em `POST /v1/channels`:
+**422.** O JSON está bem formado, mas a configuração atual o recusa. Nada é gravado. Em `POST /v1/channels`, e em `PATCH /v1/channels/{name}` que mexe em `provider`, `settings` ou `credentials` (sobre o Channel resultante):
 
 - o `provider` fora do registro do processo (ou ausente), a mesma resposta de um nome que nunca existiu: `errors` com `{"field": "provider", "rule": "unknown"}`;
 - `settings` ou `credentials` contra a declaração do Provider: `errors` com o caminho JSON no `field` (`settings.from`, `credentials.api_key`) e a regra, `unknown` (campo não declarado), `required` (obrigatório ausente, ou `string` vazia) ou `kind` (outro tipo JSON);
+- só no `PATCH`, as credenciais atuais, que o pedido não traz, ilegíveis com as chaves do processo: `errors` com `{"field": "credentials", "rule": "unreadable"}`. Mandar `credentials` novas resolve. No `PATCH`, o `provider` fora do registro também vale para o Provider atual do Channel;
 - a validação do próprio Provider (um `from` que não é e-mail): a mensagem no `detail`, sem `errors`. Ela nunca ecoa o valor de uma credencial.
 
 `templates` e `flows` reaproveitam este `type`.

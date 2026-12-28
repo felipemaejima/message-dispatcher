@@ -52,6 +52,8 @@ func router(logger *slog.Logger, s Services) *gin.Engine {
 	channels.POST("", createChannel(s.Channels))
 	channels.GET("", listChannels(s.Channels))
 	channels.GET("/:name", getChannel(s.Channels))
+	channels.PATCH("/:name", patchChannel(s.Channels))
+	channels.DELETE("/:name", deleteChannel(s.Channels))
 	v1.GET("/providers", authenticate(s.Keys), projectKeyCovering(domain.ScopeManage), listProviders(s.Notifiers))
 	r.NoRoute(handle(func(*gin.Context) error { return newProblem(http.StatusNotFound, slugNotFound, "") }))
 	return r
