@@ -8,7 +8,8 @@ import (
 	"github.com/resend/resend-go/v3"
 )
 
-// sendTimeout keeps an in-flight send inside the worker's 30 s shutdown grace.
+// sendTimeout keeps an in-flight send inside the worker's 30 s shutdown grace
+// (stop_grace_period in the spec foundation's Compose).
 const sendTimeout = 20 * time.Second
 
 type Notifier struct {

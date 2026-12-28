@@ -37,6 +37,13 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	return 2
 }
 
+var logLevels = map[string]slog.Level{
+	"debug": slog.LevelDebug,
+	"info":  slog.LevelInfo,
+	"warn":  slog.LevelWarn,
+	"error": slog.LevelError,
+}
+
 type workConfig struct {
 	brokerURL    string
 	queue        string
@@ -62,9 +69,11 @@ func loadWorkConfig(getenv func(string) string) (workConfig, error) {
 		cfg.queue = "messages"
 	}
 	if lvl := getenv("LOG_LEVEL"); lvl != "" {
-		if err := cfg.logLevel.UnmarshalText([]byte(lvl)); err != nil {
-			errs = append(errs, fmt.Errorf("LOG_LEVEL: %w", err))
+		level, ok := logLevels[lvl]
+		if !ok {
+			errs = append(errs, fmt.Errorf("LOG_LEVEL %q must be debug, info, warn or error", lvl))
 		}
+		cfg.logLevel = level
 	}
 	return cfg, errors.Join(errs...)
 }
@@ -92,6 +101,7 @@ func work(args []string, getenv func(string) string, stdout, stderr io.Writer) i
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
+	context.AfterFunc(ctx, stop) // a second signal kills the process
 
 	if err := consumer.Consume(ctx, handleV1(logger, dispatcher)); err != nil {
 		logger.Error("worker stopped", "error", err)

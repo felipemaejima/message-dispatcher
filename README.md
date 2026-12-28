@@ -35,7 +35,8 @@ message-dispatcher/
 ├── docker-compose.yml                      # Ambiente local (RabbitMQ)
 ├── Makefile                                # Comandos de desenvolvimento
 ├── cmd/
-│   └── main.go                             # Entrypoint: subcomandos, config e fiação
+│   ├── main.go                             # Entrypoint: subcomandos, config e fiação
+│   └── main_test.go
 ├── internal/
 │   ├── application/
 │   │   └── dispatcher.go                   # Orquestra o roteamento das mensagens
@@ -114,7 +115,9 @@ make run   # roda o subcomando work, com o .env
 ```
 
 O `work` declara a fila (quorum queue) ao subir e fica aguardando mensagens. Rode-o
-antes do `make publish`: sem a fila declarada, a mensagem publicada se perde.
+antes do `make publish`: sem a fila declarada, a mensagem publicada se perde. Um
+RabbitMQ de um `make up` antigo guarda a fila como clássica, e o `work` falha com
+`PRECONDITION_FAILED`: rode `make down` e `make up` de novo.
 
 O binário tem um subcomando por papel (`dispatcher work`); sem subcomando, imprime o
 uso e sai com 2. A config vem só do ambiente: faltando variável obrigatória, o boot
@@ -208,8 +211,8 @@ Crie uma pasta em `internal/providers/consumers/<nome>/` implementando a interfa
 | Variável | Descrição |
 |---|---|
 | `ENVIRONMENT` | Ambiente de execução (`development`, `production`) |
-| `RESEND_API_KEY` | Chave de API do Resend |
-| `EMAIL_FROM` | Domínio verificado para envio de e-mails (ex: `email@seudominio.com`) |
+| `RESEND_API_KEY` | Chave de API do Resend. Só do v1; sem ela o `work` sobe e o Resend recusa o envio |
+| `EMAIL_FROM` | Domínio verificado para envio de e-mails (ex: `email@seudominio.com`). Só do v1, opcional como a anterior |
 | `RABBITMQ_BROKER_URL` | URL de conexão com o RabbitMQ (formato AMQP), obrigatória |
 | `MESSAGES_QUEUE` | Nome da fila a ser consumida (padrão `messages`) |
 | `LOG_LEVEL` | Nível do log: `debug`, `info`, `warn` ou `error` (padrão `info`) |

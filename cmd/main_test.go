@@ -100,7 +100,7 @@ func handleWith(t *testing.T, notifierErr error, body string) (string, error) {
 	return out, err
 }
 
-func TestRecipientNotificationDeliveredIsLoggedWithChannelButNoContent(t *testing.T) {
+func TestOperatorSeesDeliveryLoggedWithChannelButNoAddressOrContent(t *testing.T) {
 	out, err := handleWith(t, nil, v1Payload)
 
 	if err != nil {
@@ -113,7 +113,7 @@ func TestRecipientNotificationDeliveredIsLoggedWithChannelButNoContent(t *testin
 	}
 }
 
-func TestRecipientNotificationRefusedByProviderIsLoggedWithChannelAndError(t *testing.T) {
+func TestOperatorSeesDeliveryRefusedByProviderLoggedWithChannelAndError(t *testing.T) {
 	out, err := handleWith(t, errors.New("provider said no"), v1Payload)
 
 	if err == nil {
@@ -125,7 +125,7 @@ func TestRecipientNotificationRefusedByProviderIsLoggedWithChannelAndError(t *te
 	}
 }
 
-func TestPublisherSendingMalformedPayloadSeesItRefused(t *testing.T) {
+func TestOperatorSeesMalformedPublicationLoggedAsRefused(t *testing.T) {
 	out, err := handleWith(t, nil, `{"channel":`)
 
 	if err == nil {
@@ -133,5 +133,15 @@ func TestPublisherSendingMalformedPayloadSeesItRefused(t *testing.T) {
 	}
 	if !strings.Contains(out, `"msg":"message refused"`) || !strings.Contains(out, `"error":`) {
 		t.Errorf("log %s lacks a refused line with error", out)
+	}
+}
+
+func TestOperatorBootingWorkWithLogLevelOutsideTheFourNamesIsRefused(t *testing.T) {
+	for _, lvl := range []string{"info+2", "WARN-4", "INFO"} {
+		_, err := loadWorkConfig(env(map[string]string{"RABBITMQ_BROKER_URL": "amqp://x", "LOG_LEVEL": lvl}))
+
+		if err == nil {
+			t.Errorf("LOG_LEVEL=%s accepted, want boot failure", lvl)
+		}
 	}
 }
