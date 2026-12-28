@@ -33,6 +33,7 @@ O projeto segue a **Arquitetura Hexagonal (Ports & Adapters)**: o domínio e a l
 ```
 message-dispatcher/
 ├── docker-compose.yml                      # Ambiente local (RabbitMQ)
+├── .github/                                # CI (job check) e Dependabot
 ├── Makefile                                # Comandos de desenvolvimento
 ├── cmd/
 │   └── main.go                             # Entrypoint da aplicação
@@ -140,6 +141,7 @@ make peek      # mostra quantas mensagens estão na fila
 | `make logs` | Logs do RabbitMQ |
 | `make test` | Testes unitários (sem rede) |
 | `make test-integration` | Testes de integração (envia e-mail real) |
+| `make ci` | Roda localmente o que o job `check` do CI roda |
 | `make build` | Compila o binário local |
 | `make shell` | Shell no container Go |
 

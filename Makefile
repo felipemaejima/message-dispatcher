@@ -53,6 +53,15 @@ vet: ## Analise estatica
 tidy: ## Arruma o go.mod
 	$(GO) mod tidy
 
+# Mesma ordem do job check (.github/workflows/ci.yml). go list pula o .cache/.
+.PHONY: ci
+ci: ## Roda localmente o que o job check do CI roda
+	$(DOCKER_GO) golang:1.26 sh -c 'dirs=$$(go list -f {{.Dir}} ./...) && out=$$(gofmt -l $$dirs) && test -z "$$out" || { echo "gofmt: $$out"; exit 1; }'
+	$(GO) mod tidy -diff
+	$(MAKE) vet
+	$(MAKE) test
+	$(GO) run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
 deps: ## Baixa as dependencias
 	$(GO) mod download
 
