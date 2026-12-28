@@ -9,7 +9,16 @@ Standing rules for every code change:
 - **Naming**: domain terms (`GLOSSARY.md`) and every identifier (code, tables, columns, routes, payload JSON, env vars) are English; prose (specs, issues, commits, and every reply to the user) is Portuguese.
 - **Toolchain**: Go runs in a container, so the host may have no `go`. Use the `Makefile`: `make test` (unit, no network), `make vet`, `make tidy`, `make build`. `make test-integration` needs `make up` and sends a real email: never run it unless the user asks.
 - **Scope**: build exactly what the ticket or spec asks. Report anything extra you spot to the user as a suggestion. A defect in code your change writes is part of the change: fix it.
-- **Docs current**: the change that alters behaviour also updates every doc it affects (`README.md`, `docs/`, `GLOSSARY.md`, ADRs, `.env.example`, `payload.json`). Older specs in `docs/specs/` count too: a spec describes today's behaviour.
+- **Docs current**: behaviour is answerable from the docs alone. An agent or operator learns what the application does (subcommands, config, routes, errors, queue payload, Compose, CI) without reading code. The change that alters behaviour updates, in the same change, every doc it affects, each owning its part:
+  - `README.md`: running and operating;
+  - `docs/specs/`: what each feature does today. Older specs count too;
+  - `docs/api/`: the HTTP contract;
+  - `GLOSSARY.md`: terms;
+  - `docs/adr/`: decisions and their reasons;
+  - `.env.example`: variables;
+  - `payload.json`: the queue example.
+
+  A decision taken mid-work (a premise, a contract rule) lands in its spec or an ADR before the change is done.
 
 Steps, in order:
 
