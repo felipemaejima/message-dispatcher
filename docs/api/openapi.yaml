@@ -420,10 +420,11 @@ paths:
         de credentials, mesmo com valores iguais. Grava a linha de auditoria (action update,
         before e after na forma de leitura) na mesma transacao.
         Ordem das recusas: name da rota fora do pattern, 404 sem consultar o banco; 400 validation
-        (address_label fora do pattern, rule pattern; rate_limit <= 0, rule gt; provider sem
-        settings e credentials no mesmo pedido, rule required em cada um que falta); 404 para
-        Channel inexistente no Project da chave; e, so quando o pedido mexe em provider, settings
-        ou credentials, 422 invalid-configuration: provider fora do registro (inclusive o atual,
+        (address_label fora do pattern, rule pattern; rate_limit <= 0, rule gt); 404 para Channel
+        inexistente no Project da chave; 400 validation para um provider diferente do guardado
+        sem settings e credentials no mesmo pedido, rule required em cada um que falta (um
+        provider igual ao guardado nao e troca e nao exige nada); e, so quando o pedido troca o
+        provider ou mexe em settings ou credentials, 422 invalid-configuration: provider fora do registro (inclusive o atual,
         num Channel de um Provider que saiu do registro), rule unknown no field provider;
         credentials atuais que nenhuma chave decifra e que o pedido nao traz, rule unreadable no
         field credentials (mandar credentials novas resolve); a checagem declarativa e a
@@ -440,7 +441,7 @@ paths:
               properties:
                 provider:
                   type: string
-                  description: Nome de um Provider registrado no processo. Exige settings e credentials no mesmo pedido
+                  description: Nome de um Provider registrado no processo. Diferente do guardado, exige settings e credentials no mesmo pedido; igual, nao e troca
                 address_label:
                   type: string
                   pattern: "^[a-z][a-z0-9_]{0,63}$"

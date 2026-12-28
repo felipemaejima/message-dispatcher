@@ -80,6 +80,20 @@ func TestOperatorRotatingTheCredentialsKeyKeepsTheChannelsReadableWithoutTheOldK
 	if got, err := after.Channel(ctx, "acme", "email"); err != nil || got.Credentials["api_key"] != "re_plain_secret" {
 		t.Errorf("de novo: leu %+v (%v), quer as credenciais em claro", got, err)
 	}
+
+	// a PATCH of only settings, without the old key, still decrypts the current credentials
+	read, err := after.Channel(ctx, "globex", "email")
+	if err != nil || read.Unreadable {
+		t.Fatalf("PATCH só de settings: leu %+v (%v), quer as credenciais legíveis", read, err)
+	}
+	updated, patch := channelUpdate(read)
+	if err := after.UpdateChannel(ctx, updated, false, patch); err != nil {
+		t.Fatalf("PATCH só de settings: erro alterando: %v", err)
+	}
+	if got, err := after.Channel(ctx, "globex", "email"); err != nil || got.Unreadable || got.Settings["from"] != "hello@acme.com" ||
+		got.Credentials["api_key"] != "re_plain_secret" {
+		t.Errorf("PATCH só de settings: leu %+v (%v), quer o from novo e as credenciais em claro", got, err)
+	}
 }
 
 func TestOperatorRotatingWhileAPatchChangesTheCredentialsSkipsThatChannel(t *testing.T) {

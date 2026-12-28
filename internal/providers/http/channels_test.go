@@ -419,13 +419,14 @@ func TestIntegratedSystemPatchingSettingsReplacesThemWholeAndNullRateLimitBrings
 
 func TestIntegratedSystemPatchingAChannelOutOfTheRulesGets400ListingEachFieldAndNothingStored(t *testing.T) {
 	for body, want := range map[string][]string{
-		`{"name": "other"}`:                                       {"<nil> unknown"},
-		`{"provider": "bare"}`:                                    {"settings required", "credentials required"},
-		`{"provider": "bare", "settings": {}}`:                    {"credentials required"},
-		`{"provider": "resend", "credentials": {"api_key": "x"}}`: {"settings required"},
-		`{"address_label": "E-mail", "rate_limit": 0}`:            {"address_label pattern", "rate_limit gt"},
-		`{"address_label": null}`:                                 {"address_label pattern"},
-		`{"rate_limit": "fast"}`:                                  {"<nil> json"},
+		`{"name": "other"}`:                                     {"<nil> unknown"},
+		`{"provider": "bare"}`:                                  {"settings required", "credentials required"},
+		`{"provider": "bare", "settings": {}}`:                  {"credentials required"},
+		`{"provider": "bare", "credentials": {"api_key": "x"}}`: {"settings required"},
+		`{"address_label": "E-mail", "rate_limit": 0}`:          {"address_label pattern", "rate_limit gt"},
+		`{"address_label": null}`:                               {"address_label pattern"},
+		`{"address_label": "E-mail", "provider": "bare"}`:       {"address_label pattern"},
+		`{"rate_limit": "fast"}`:                                {"<nil> json"},
 	} {
 		channels := &portstest.Channels{Stored: []domain.Channel{storedChannel("acme", "email")}}
 
@@ -441,6 +442,38 @@ func TestIntegratedSystemPatchingAChannelOutOfTheRulesGets400ListingEachFieldAnd
 		if len(channels.Audit) != 0 || channels.Stored[0].AddressLabel != "email" {
 			t.Errorf("%s: stored %v, want nothing changed", body, channels.Stored)
 		}
+	}
+}
+
+func TestIntegratedSystemResendingItsWholeFormWithTheSameProviderNeedsNoCredentials(t *testing.T) {
+	unreadable := storedChannel("acme", "lost")
+	unreadable.Credentials, unreadable.Unreadable = nil, true
+	gone := storedChannel("acme", "load")
+	gone.Provider, gone.Settings, gone.Credentials = "fake", map[string]any{}, map[string]any{}
+	channels := &portstest.Channels{Stored: []domain.Channel{storedChannel("acme", "email"), unreadable, gone}}
+	r := withChannels(channels)
+
+	for path, body := range map[string]string{
+		"/v1/channels/email": `{"provider": "resend", "address_label": "mail", "settings": {"from": "hello@acme.com"}, "rate_limit": 5}`,
+		"/v1/channels/lost":  `{"provider": "resend", "address_label": "mail", "rate_limit": 5}`,
+		"/v1/channels/load":  `{"provider": "fake", "address_label": "mail", "rate_limit": 5}`,
+	} {
+		w := patchAs(r, path, "Bearer "+manageKey, body)
+
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"address_label":"mail"`) {
+			t.Errorf("%s %s: status %d, body %s, want 200 with the new address_label", path, body, w.Code, w.Body.String())
+		}
+	}
+	if stored := channels.Stored[0]; stored.Settings["from"] != "hello@acme.com" || stored.Credentials["api_key"] != "re_secret" {
+		t.Errorf("stored %+v, want the new from and the credentials kept", stored)
+	}
+}
+
+func TestIntegratedSystemSwappingTheProviderOfAChannelThatDoesNotExistGets404(t *testing.T) {
+	w := patchAs(withChannels(&portstest.Channels{}), "/v1/channels/email", "Bearer "+manageKey, `{"provider": "bare"}`)
+
+	if w.Code != http.StatusNotFound {
+		t.Errorf("status %d, body %s, want 404", w.Code, w.Body.String())
 	}
 }
 

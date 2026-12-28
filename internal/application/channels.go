@@ -41,13 +41,7 @@ func (s *Channels) Create(ctx context.Context, actor domain.Key, channel domain.
 	if !domain.ValidChannelName(channel.Name) {
 		broken = append(broken, domain.FieldError{Field: "name", Rule: "pattern"})
 	}
-	if !domain.ValidAddressLabel(channel.AddressLabel) {
-		broken = append(broken, domain.FieldError{Field: "address_label", Rule: "pattern"})
-	}
-	if channel.RateLimit != nil && !(*channel.RateLimit > 0) {
-		broken = append(broken, domain.FieldError{Field: "rate_limit", Rule: "gt"})
-	}
-	if broken != nil {
+	if broken = append(broken, outOfRule(&channel.AddressLabel, channel.RateLimit)...); broken != nil {
 		return domain.Channel{}, broken
 	}
 	channel.Settings, channel.Credentials = orEmpty(channel.Settings), orEmpty(channel.Credentials)
@@ -84,58 +78,72 @@ func (s *Channels) validate(channel domain.Channel) error {
 	return nil
 }
 
+// outOfRule lists address_label, unless label is nil, and rate_limit out of the
+// rule, in that order.
+func outOfRule(label *string, rateLimit *float64) (broken domain.FieldErrors) {
+	if label != nil && !domain.ValidAddressLabel(*label) {
+		broken = append(broken, domain.FieldError{Field: "address_label", Rule: "pattern"})
+	}
+	if rateLimit != nil && !(*rateLimit > 0) {
+		broken = append(broken, domain.FieldError{Field: "rate_limit", Rule: "gt"})
+	}
+	return broken
+}
+
 // ChannelPatch is a PATCH of a Channel: a nil field keeps the current value. A
 // field sent as null points to the zero value: Settings or Credentials to a nil
-// map, which is {}, RateLimit to nil, which is unlimited.
+// map, which is {}. RateLimit counts only with RateLimitSent, and nil is
+// unlimited, null included.
 type ChannelPatch struct {
 	Provider, AddressLabel *string
 	Settings, Credentials  *map[string]any
-	RateLimit              **float64
+	RateLimit              *float64
+	RateLimitSent          bool
 }
 
 // Update applies patch to the Channel name of project, with its audit entry,
 // made by actor, and returns the result. A patch without fields writes nothing.
-// It returns ports.ErrNotFound, domain.FieldErrors for address_label or
-// rate_limit out of the rule or a provider without settings and credentials, and
-// domain.InvalidConfiguration when patch touches provider, settings or
-// credentials and the Provider refuses the result or the current credentials,
-// needed and not sent, are unreadable.
+// A provider equal to the stored one is no swap, so a form resent whole needs no
+// credentials. It returns ports.ErrNotFound, domain.FieldErrors for
+// address_label or rate_limit out of the rule or, after the read, a provider
+// swap without settings and credentials, and domain.InvalidConfiguration when
+// patch swaps provider or touches settings or credentials and the Provider
+// refuses the result or the current credentials, needed and not sent, are
+// unreadable.
 // ponytail: last write wins; two overlapping PATCHes may store a mix neither
 // validated. Write with UPDATE … WHERE updated_at is the one read if it bites.
 func (s *Channels) Update(ctx context.Context, actor domain.Key, project, name string, patch ChannelPatch) (domain.Channel, error) {
 	if !domain.ValidChannelName(name) {
 		return domain.Channel{}, ports.ErrNotFound
 	}
-	var broken domain.FieldErrors
-	if patch.AddressLabel != nil && !domain.ValidAddressLabel(*patch.AddressLabel) {
-		broken = append(broken, domain.FieldError{Field: "address_label", Rule: "pattern"})
-	}
-	if patch.RateLimit != nil && *patch.RateLimit != nil && !(**patch.RateLimit > 0) {
-		broken = append(broken, domain.FieldError{Field: "rate_limit", Rule: "gt"})
-	}
-	if patch.Provider != nil && patch.Settings == nil {
-		broken = append(broken, domain.FieldError{Field: "settings", Rule: "required"})
-	}
-	if patch.Provider != nil && patch.Credentials == nil {
-		broken = append(broken, domain.FieldError{Field: "credentials", Rule: "required"})
-	}
-	if broken != nil {
+	if broken := outOfRule(patch.AddressLabel, patch.RateLimit); broken != nil {
 		return domain.Channel{}, broken
 	}
 	current, err := s.channels.Channel(ctx, project, name)
 	if err != nil || patch == (ChannelPatch{}) {
 		return current, err
 	}
+	swap := patch.Provider != nil && *patch.Provider != current.Provider
+	var broken domain.FieldErrors
+	if swap && patch.Settings == nil {
+		broken = append(broken, domain.FieldError{Field: "settings", Rule: "required"})
+	}
+	if swap && patch.Credentials == nil {
+		broken = append(broken, domain.FieldError{Field: "credentials", Rule: "required"})
+	}
+	if broken != nil {
+		return domain.Channel{}, broken
+	}
 	at := now()
 	channel := current
-	if patch.Provider != nil {
+	if swap {
 		channel.Provider = *patch.Provider
 	}
 	if patch.AddressLabel != nil {
 		channel.AddressLabel = *patch.AddressLabel
 	}
-	if patch.RateLimit != nil {
-		channel.RateLimit = *patch.RateLimit
+	if patch.RateLimitSent {
+		channel.RateLimit = patch.RateLimit
 	}
 	if patch.Settings != nil {
 		channel.Settings = orEmpty(*patch.Settings)
@@ -143,7 +151,7 @@ func (s *Channels) Update(ctx context.Context, actor domain.Key, project, name s
 	if patch.Credentials != nil {
 		channel.Credentials, channel.Unreadable, channel.CredentialsUpdatedAt = orEmpty(*patch.Credentials), false, at
 	}
-	if patch.Provider != nil || patch.Settings != nil || patch.Credentials != nil {
+	if swap || patch.Settings != nil || patch.Credentials != nil {
 		if err := s.validate(channel); err != nil {
 			return domain.Channel{}, err
 		}

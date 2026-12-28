@@ -58,7 +58,8 @@ message-dispatcher/
 │   │   ├── channel.go                      # Channel e as regras de name e address_label
 │   │   ├── key.go                          # Formato, hash, prefix e escopo das chaves
 │   │   ├── notification.go                 # Entidade central do domínio
-│   │   └── project.go                      # Project e a regra do slug
+│   │   ├── project.go                      # Project e a regra do slug
+│   │   └── provider.go                     # Campos que um Provider declara e a checagem declarativa
 │   ├── ports/
 │   │   ├── audit_log.go                    # Interface: leitura da auditoria
 │   │   ├── channels.go                     # Interface: persistência dos Channels
@@ -254,7 +255,7 @@ credentials, content}], next_cursor: null}`. Cada lista traz os campos `{name, k
 required}` na ordem da declaração, e uma lista sem campos vem `[]`. A rota não pagina:
 `limit` e `cursor` são ignorados. Os Providers são o `resend` e, só com
 `FAKE_PROVIDER_ENABLED=true`, o `fake`: ele envia sem rede, esperando `latency_ms` ±
-`jitter_ms` (inteiros ≥ 0) e falhando com probabilidade `error_rate` (de 0 a 1), todos
+`jitter_ms` (inteiros de 0 a 60000) e falhando com probabilidade `error_rate` (de 0 a 1), todos
 `settings` opcionais com padrão 0, sem `credentials` e com o mesmo conteúdo do Resend. O
 `make up` o liga (`compose.dev.yml`), e o `compose.yml` de prod não repassa a variável.
 
@@ -324,8 +325,9 @@ O `PATCH` aceita `provider`, `address_label`, `settings`, `credentials` e `rate_
 responde 200 com o Channel. Um campo enviado substitui o atual inteiro (`settings` e
 `credentials` também), um campo omitido mantém o atual e `rate_limit: null` volta a
 ilimitado. O `name` não muda: mandá-lo responde 400. Trocar o `provider` exige `settings` e
-`credentials` no mesmo pedido, senão 400. Quando o pedido mexe em `provider`, `settings` ou
-`credentials`, o Provider confere o resultado como na criação, com as credenciais atuais se
+`credentials` no mesmo pedido, senão 400; um `provider` igual ao atual não é troca, então a UI
+pode reenviar o formulário inteiro sem as `credentials`. Quando o pedido troca o `provider` ou
+mexe em `settings` ou `credentials`, o Provider confere o resultado como na criação, com as credenciais atuais se
 o pedido não as traz; se nenhuma chave as decifra, 422 com `unreadable` em `credentials`, e
 mandar `credentials` novas resolve. Um Channel de um Provider que saiu do registro só aceita
 `PATCH` de `address_label` e `rate_limit`, e pode ser lido e apagado. Cada envio de

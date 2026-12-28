@@ -60,6 +60,7 @@ func TestIntegratedSystemConfiguringAFakeChannelHasLatencyJitterAndErrorRateChec
 		{"latency_ms": 0.0, "jitter_ms": 0.0, "error_rate": 0.0},
 		{"latency_ms": 120.0, "jitter_ms": 30.0, "error_rate": 1.0},
 		{"error_rate": 0.25},
+		{"latency_ms": 60000.0, "jitter_ms": 60000.0},
 	} {
 		if err := NewNotifier().ValidateChannel(settings, map[string]any{}); err != nil {
 			t.Errorf("settings %v: got %v, want accepted", settings, err)
@@ -70,6 +71,8 @@ func TestIntegratedSystemConfiguringAFakeChannelHasLatencyJitterAndErrorRateChec
 		{"latency_ms": -1.0},
 		{"jitter_ms": 0.5},
 		{"jitter_ms": -10.0},
+		{"latency_ms": 60001.0},
+		{"jitter_ms": 1e300}, // would overflow time.Duration in Send
 		{"error_rate": 1.01},
 		{"error_rate": -0.1},
 	} {
