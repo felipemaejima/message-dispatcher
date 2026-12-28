@@ -157,6 +157,7 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 			Keys:        postgres.NewKeys(pool),
 			Projects:    application.NewProjects(postgres.NewProjects(pool)),
 			ProjectKeys: application.NewProjectKeys(postgres.NewKeys(pool), postgres.NewProjects(pool)),
+			AuditLog:    postgres.NewAuditLog(pool),
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,

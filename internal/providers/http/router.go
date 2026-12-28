@@ -2,6 +2,8 @@
 package http
 
 import (
+	"crypto/rand"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"regexp"
@@ -21,6 +23,7 @@ type Services struct {
 	Keys        ports.Keys // authenticates every request outside the open routes
 	Projects    *application.Projects
 	ProjectKeys *application.ProjectKeys
+	AuditLog    ports.AuditLog
 }
 
 // New returns the API handler.
@@ -40,6 +43,7 @@ func router(logger *slog.Logger, s Services) *gin.Engine {
 	projects.POST("/:project/keys", createProjectKey(s.ProjectKeys))
 	projects.GET("/:project/keys", listProjectKeys(s.ProjectKeys))
 	projects.DELETE("/:project/keys/:key_id", revokeProjectKey(s.ProjectKeys))
+	v1.GET("/audit-log", authenticate(s.Keys), projectKeyCovering(domain.ScopeManage), listAuditLog(s.AuditLog))
 	r.NoRoute(handle(func(*gin.Context) error { return newProblem(http.StatusNotFound, slugNotFound, "") }))
 	return r
 }
@@ -52,10 +56,19 @@ var validRequestID = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 func requestID(c *gin.Context) {
 	id := c.GetHeader("X-Request-Id")
 	if !validRequestID.MatchString(id) {
-		id = domain.NewUUID()
+		id = newUUID()
 	}
 	c.Set(requestIDKey, id)
 	c.Header("X-Request-Id", id)
+}
+
+// newUUID returns a random (version 4) UUID.
+func newUUID() string {
+	b := make([]byte, 16)
+	rand.Read(b)
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
 }
 
 // logRequests writes one line per request, also when a panic passes through on
@@ -130,6 +143,39 @@ func createProject(projects *application.Projects) gin.HandlerFunc {
 			return err
 		}
 		c.JSON(http.StatusCreated, p)
+		return nil
+	})
+}
+
+// listAuditLog is GET /v1/audit-log: the page of the audit_log of the key's
+// Project, newest first. The Project is always the key's.
+func listAuditLog(audit ports.AuditLog) gin.HandlerFunc {
+	return handle(func(c *gin.Context) error {
+		var after ports.AuditPosition
+		limit, err := readPage(c, &after)
+		if err != nil {
+			return err
+		}
+		k, _ := principal(c)
+		f := ports.AuditFilter{Project: k.Project, To: time.Now(), After: after, ResourceType: c.Query("resource_type"),
+			ResourceID: c.Query("resource_id"), ActorID: c.Query("actor_id")}
+		if f.From, err = time.Parse(time.RFC3339, c.Query("from")); err != nil {
+			return newProblem(http.StatusBadRequest, slugValidation, "from is required, in RFC 3339")
+		}
+		if s := c.Query("to"); s != "" {
+			if f.To, err = time.Parse(time.RFC3339, s); err != nil {
+				return newProblem(http.StatusBadRequest, slugValidation, "to must be RFC 3339")
+			}
+		}
+		rows, err := audit.ListAuditEntries(c.Request.Context(), f, limit+1)
+		if err != nil {
+			return err
+		}
+		p, err := newPage(c, rows, limit, func(i domain.AuditItem) any { return ports.AuditPosition{OccurredAt: i.OccurredAt, ID: i.ID} })
+		if err != nil {
+			return err
+		}
+		c.JSON(http.StatusOK, p)
 		return nil
 	})
 }
