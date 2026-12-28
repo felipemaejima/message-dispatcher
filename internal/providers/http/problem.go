@@ -1,0 +1,103 @@
+package http
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"runtime/debug"
+
+	"github.com/felipemaejima/message-dispatcher/internal/domain"
+	"github.com/gin-gonic/gin"
+)
+
+const problemsDoc = "https://github.com/felipemaejima/message-dispatcher/blob/main/docs/api/problems.md#"
+
+// slug is an anchor of docs/api/problems.md; its own type keeps it from
+// swapping places with detail.
+type slug string
+
+const (
+	slugValidation      slug = "validation"
+	slugNotFound        slug = "not-found"
+	slugPayloadTooLarge slug = "payload-too-large"
+	slugInternal        slug = "internal"
+)
+
+// problem is an RFC 9457 error. A handler returns one to pick the status; slug is
+// its anchor in docs/api/problems.md. detail never carries an Address, data,
+// external_id or credential.
+type problem struct {
+	Type      string             `json:"type"`
+	Title     string             `json:"title"`
+	Status    int                `json:"status"`
+	Detail    string             `json:"detail,omitempty"`
+	RequestID string             `json:"request_id"`
+	Errors    domain.FieldErrors `json:"errors,omitempty"`
+}
+
+func newProblem(status int, s slug, detail string) problem {
+	return problem{Type: problemsDoc + string(s), Title: http.StatusText(status), Status: status, Detail: detail}
+}
+
+// invalid is the 400 validation that lists errs.
+func invalid(errs ...domain.FieldError) problem {
+	p := newProblem(http.StatusBadRequest, slugValidation, "")
+	p.Errors = errs
+	return p
+}
+
+func (p problem) Error() string { return p.Type + ": " + p.Detail }
+
+// handle is the only error path of a handler: a problem keeps its status,
+// domain.FieldErrors is a 400 validation, a body over the cap is a 413, any other
+// error is a 500 whose message reaches the log, never the body.
+func handle(h func(*gin.Context) error) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if err := h(c); err != nil {
+			abort(c, err)
+		}
+	}
+}
+
+// recovery, the outermost middleware, answers a panic like handle answers an
+// error: the value and the stack reach the log, never the body. It answers before
+// it logs, so a broken logger cannot cost the client its 500.
+func recovery(logger *slog.Logger) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		defer func() {
+			v := recover()
+			if v == nil {
+				return
+			}
+			if v == http.ErrAbortHandler { // net/http drops the connection and logs nothing
+				panic(v)
+			}
+			if !c.Writer.Written() { // else the client already has its status and part of the body
+				abort(c, newProblem(http.StatusInternalServerError, slugInternal, ""))
+			}
+			logger.Log(c.Request.Context(), slog.LevelError, "panic", "panic", fmt.Sprint(v),
+				"stack", string(debug.Stack()), requestIDKey, c.GetString(requestIDKey))
+		}()
+		c.Next()
+	}
+}
+
+func abort(c *gin.Context, err error) {
+	var p problem
+	var broken domain.FieldErrors
+	var tooLarge *http.MaxBytesError
+	switch {
+	case errors.As(err, &p):
+	case errors.As(err, &broken):
+		p = invalid(broken...)
+	case errors.As(err, &tooLarge): // the body passed limitBody's cap
+		p = newProblem(http.StatusRequestEntityTooLarge, slugPayloadTooLarge, "")
+	default:
+		_ = c.Error(err)
+		p = newProblem(http.StatusInternalServerError, slugInternal, "")
+	}
+	p.RequestID = c.GetString(requestIDKey)
+	c.Header("Content-Type", "application/problem+json")
+	c.AbortWithStatusJSON(p.Status, p)
+}

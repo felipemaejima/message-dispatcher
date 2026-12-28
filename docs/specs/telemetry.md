@@ -54,7 +54,7 @@ Um endpoint só, com semântica de readiness. O Compose tem um estado de health 
 ## Subcomando `healthcheck`
 
 - Lê `TELEMETRY_ADDR`, toma a porta e faz `GET http://127.0.0.1:<porta>/health`, com timeout de 3 s (as duas checagens de 1 s e folga). Sai com 0 no 200 e com 1 em qualquer outro caso, sem imprimir nada.
-- Só precisa de `TELEMETRY_ADDR`, que chega ao container pelo `env_file`. Não lê `DATABASE_URL` nem as outras obrigatórias de `serve`/`work`.
+- Só precisa de `TELEMETRY_ADDR`, que o `compose.yml` declara no `environment:` de `api` e `worker` (`TELEMETRY_ADDR: ${TELEMETRY_ADDR:-}`), os dois serviços que a leem. Vazia vale o padrão. Não lê `DATABASE_URL` nem as outras obrigatórias de `serve`/`work`.
 - Entra no `switch` de `cmd/main.go`, como [`foundation`](foundation.md#binário-e-subcomandos) previa.
 
 ## Compose
@@ -105,7 +105,7 @@ Um endpoint só, com semântica de readiness. O Compose tem um estado de health 
 
 Medidas no adapter Postgres do port `History` de [`direct-message`](direct-message.md#port-do-histórico), **depois do commit** do `Record`. Um `Record` que falha não conta nada.
 
-- **Só o que mudou de fato**: o `INSERT … ON CONFLICT DO UPDATE` das Deliveries devolve `RETURNING old.status, new.status, new.reason` (Postgres 18+). **Postgres 18 vira o mínimo**: a imagem de [`foundation`](foundation.md#composeyml-prod-seguro-por-padrão), o estável mais recente, já atende, e quem usa um Postgres gerenciado pelo `DATABASE_URL` precisa estar nele. A guarda de estado final de `direct-message` descarta as linhas que não mudam, e elas não voltam no `RETURNING`. Assim, uma reentrega não conta duas vezes, e a métrica bate com o histórico por construção.
+- **Só o que mudou de fato**: o `INSERT … ON CONFLICT DO UPDATE` das Deliveries devolve `RETURNING old.status, new.status, new.reason` (Postgres 18+). **Postgres 18 vira o mínimo**: a imagem de [`foundation`](foundation.md#composeyml-prod-seguro-por-padrão), o estável mais recente, já atende, e o Postgres é sempre o interno. A guarda de estado final de `direct-message` descarta as linhas que não mudam, e elas não voltam no `RETURNING`. Assim, uma reentrega não conta duas vezes, e a métrica bate com o histórico por construção.
 - **`deliveries_total`**: uma unidade por linha que nasceu (`old.status` nulo) ou mudou de `status` (`old.status` ≠ `new.status`), com o `status` novo. Conta Deliveries que entraram em cada status, não Attempts:
   - `retrying` → `sending` numa volta conta um `sending`;
   - a Delivery em `sending` reenviada depois de um crash, que ganha uma Attempt e continua `sending`, não conta;
@@ -187,6 +187,7 @@ A profundidade das filas fica fora do app: o plugin `rabbitmq_prometheus` (porta
 - **De contexto, quando existem**: `project`, `publication_id`, `delivery_id`, `channel`, `provider`, `attempt` (o número), `reason`, `http_status` e `provider_code` (do erro do Provider) e `error`. O handler da Publication monta um `slog.With("project", …, "publication_id", …)` no começo e o estende por Delivery. O `publication_id` é a chave de correlação entre a API e o worker. `flows` acrescenta `flow_run_id`.
 - **Request da API**: uma linha por request, emitida pelo middleware de log de [`foundation`](foundation.md#api-regras-gerais) depois do handler, com `request_id` (o `X-Request-Id` de `foundation`), `method`, `route` (o mesmo template das métricas), `status`, `duration_ms` e, quando a chave autentica, `project` e `key_id` ([`tenancy`](tenancy.md#middleware-de-autenticação)). Nunca o caminho cru nem a query string: o `external_id` e os filtros de `GET /v1/deliveries` viajam neles.
 - **5xx**: o adaptador de erro de `foundation` guarda o erro interno no contexto do Gin (`c.Error`), e a linha do request o leva em `error`.
+- **Panic**: o recovery de `foundation` escreve uma linha `panic`, nível `error`, com `request_id`, o valor em `panic` e a `stack`. A linha do request desse request sai com status 500 (ou o já enviado), sem `error`: o `request_id` liga as duas.
 
 ### `error` e o erro do Provider
 
@@ -227,7 +228,7 @@ Em nenhum nível:
 
 - **`README.md`**:
   - a porta interna `TELEMETRY_ADDR`, `/metrics` e `/health` (o 503 e os nomes em `failing`), e o `healthcheck` no Compose, com o Docker Engine 25 como mínimo;
-  - o Postgres 18 como mínimo, para quem usa um gerenciado;
+  - o Postgres 18 como mínimo da imagem do `compose.yml`;
   - a lista de métricas e rótulos, e como ver a porta do `worker` em dev (`docker compose port worker 9090`);
   - o backlog e o poison pelo `rabbitmq_prometheus`, com as métricas que [Poison](#poison) e [Backlog](#backlog) citam;
   - os níveis de log e o que nunca entra em log.
@@ -272,7 +273,7 @@ Fora do v2: tracing distribuído (OTel, com o `traceparent` num header do broker
   - o `Consumer`, com um canal falso: cada desfecho incrementa o seu `outcome`, o `dead_letter` incrementa `rejected_publications_total` com o `reason`, e o `dead_letter` cujo publish falha conta `requeued` e não conta rejeição;
   - o HTTP: `route` é o template do Gin, e uma rota inexistente vira `unmatched`;
   - o log, com um handler `slog` sobre um buffer em `debug`: uma Direct message com Address, `external_id`, `content` e um erro do Provider com texto conhecidos, e um request com `Authorization`, `Idempotency-Key` e `external_id` no caminho, não deixam nenhum desses valores na saída, e toda linha leva `cmd` e `version`;
-  - o nível da linha do request: 2xx em `debug`, 4xx em `info`, 5xx em `error` com o `error`.
+  - o nível da linha do request: 2xx em `debug`, 4xx em `info`, 5xx em `error` com o `error`, salvo num panic, que tem a linha `panic` ao lado.
 - O teste de integração do adapter Postgres do histórico prova que:
   - um `Record` repetido com o mesmo lote não incrementa `deliveries_total` nem `attempts_total` de novo;
   - um `Record` com `failed` sobre uma Delivery já `sent` não conta;

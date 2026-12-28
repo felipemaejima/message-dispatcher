@@ -32,10 +32,18 @@ O projeto segue a **Arquitetura Hexagonal (Ports & Adapters)**: o domínio e a l
 
 ```
 message-dispatcher/
-├── docker-compose.yml                      # Ambiente local (RabbitMQ)
+├── compose.yml                             # Prod: infra, migrate, api e worker pela imagem publicada
+├── compose.dev.yml                         # Overlay de dev: build do fonte, portas no localhost
+├── Dockerfile                              # Imagem distroless do binário
+├── .github/                                # CI (jobs check e integration), release e Dependabot
 ├── Makefile                                # Comandos de desenvolvimento
 ├── cmd/
-│   └── main.go                             # Entrypoint da aplicação
+│   ├── main.go                             # Entrypoint: subcomandos, config e fiação
+│   └── main_test.go
+├── docs/
+│   └── api/
+│       ├── openapi.yaml                    # Contrato da API, escrito à mão e embutido no binário
+│       └── problems.md                     # Os type dos erros (Problem Details)
 ├── internal/
 │   ├── application/
 │   │   └── dispatcher.go                   # Orquestra o roteamento das mensagens
@@ -45,18 +53,19 @@ message-dispatcher/
 │   │   ├── consumer.go                     # Interface: broker de filas
 │   │   └── notifier.go                     # Interface: serviço de disparo
 │   └── providers/
+│       ├── http/                           # A API (Gin), subcomando serve
 │       ├── consumers/
 │       │   └── rabbitmq/
 │       │       ├── consumer.go             # Implementação: RabbitMQ
 │       │       └── consumer_integration_test.go
-│       ├── logger/
-│       │   └── logger.go                   # Logger da aplicação
-│       └── notifiers/
-│           └── resend/
-│               ├── notifier.go             # Implementação: Resend (e-mail)
-│               └── notifier_integration_test.go
-├── storage/
-│   └── logs/                               # Logs gerados pela aplicação
+│       ├── notifiers/
+│       │   └── resend/
+│       │       ├── notifier.go             # Implementação: Resend (e-mail)
+│       │       └── notifier_integration_test.go
+│       └── postgres/
+│           ├── migrate.go                  # Subcomando migrate (goose)
+│           ├── migrate_integration_test.go
+│           └── migrations/                 # Migrations SQL embutidas no binário
 ├── .env.example
 ├── payload.json                            # Exemplo de payload para testes
 ├── go.mod
@@ -70,7 +79,7 @@ message-dispatcher/
 | `domain` | Entidades e regras de negócio puras, sem dependências externas |
 | `ports` | Interfaces (contratos) que definem o que consumers e notifiers devem implementar |
 | `application` | Orquestra o fluxo: recebe a notificação e despacha para o notifier correto |
-| `providers` | Implementações concretas dos ports (RabbitMQ, Resend, etc.) |
+| `providers` | Implementações concretas dos ports (RabbitMQ, Resend, etc.) e a API HTTP |
 
 ---
 
@@ -81,7 +90,8 @@ message-dispatcher/
 | [Go](https://golang.org) | Linguagem principal |
 | [RabbitMQ (amqp091-go)](https://github.com/rabbitmq/amqp091-go) | Consumer provider (implementação atual) |
 | [Resend](https://github.com/resend/resend-go) | Notifier provider de e-mail (implementação atual) |
-| [godotenv](https://github.com/joho/godotenv) | Carregamento de variáveis de ambiente |
+| [pgx](https://github.com/jackc/pgx) e [goose](https://github.com/pressly/goose) | Driver do Postgres e migrations |
+| [Gin](https://github.com/gin-gonic/gin) | API HTTP |
 
 ---
 
@@ -108,24 +118,130 @@ cd message-dispatcher
 cp .env.example .env
 ```
 
-Preencha `RESEND_API_KEY` e `EMAIL_FROM`. Os valores de RabbitMQ já vêm apontando
-para o `docker-compose.yml`.
+Para entregar de verdade, preencha `RESEND_API_KEY` e `EMAIL_FROM`, sem aspas: o
+`--env-file` do Docker as manteria no valor. O resto já serve para o dev: o `make up`
+usa as senhas `app` e a imagem `dev` quando o `.env` as deixa vazias.
 
-### 3. Suba o ambiente e rode
-
-```bash
-make up    # sobe o RabbitMQ e declara a fila
-make run   # roda o dispatcher
-```
-
-O dispatcher ficará aguardando mensagens na fila configurada.
-
-Em outro terminal:
+### 3. Suba o ambiente
 
 ```bash
-make publish   # publica o payload.json na fila
-make peek      # mostra quantas mensagens estão na fila
+make up
 ```
+
+O `make up` empilha `compose.yml` e `compose.dev.yml`, constrói a imagem do fonte e
+espera o Postgres e o RabbitMQ `healthy`, o `migrate` concluído e a `api` e o `worker` de pé.
+Mudou código, rode de novo: não há hot reload.
+
+O `work` declara a fila (quorum queue) ao subir e fica aguardando mensagens. Para
+publicar uma mensagem v1, use o management em http://localhost:15672 (`app` / `app`):
+**Queues and Streams** → `messages` → **Publish message**, com o conteúdo do
+`payload.json` (troque o `channel` por `resend`). `make logs` mostra o `worker`
+recebendo e entregando.
+
+O binário tem um subcomando por papel (`dispatcher serve`, `dispatcher work`,
+`dispatcher migrate`); sem subcomando, imprime o uso e sai com 2. A config vem só do ambiente: faltando variável
+obrigatória, o boot falha listando todas. O log sai em JSON no stdout (`slog`), sem o corpo da mensagem.
+No SIGTERM, o `work` termina a mensagem em andamento e sai.
+
+### API
+
+O `serve` escuta em `:8080` no container, publicado no host em `API_BIND:API_PORT`
+(padrão `127.0.0.1:8080`). Toda rota fica sob `/v1`, e o contrato sai da própria API:
+
+```bash
+curl localhost:8080/v1/openapi.yaml
+```
+
+Todo erro responde `application/problem+json` (RFC 9457), com um `type` de
+[`docs/api/problems.md`](docs/api/problems.md) e o `request_id`. O header
+`X-Request-Id` sempre volta na resposta: o enviado pelo cliente, se casar com
+`^[A-Za-z0-9._-]{1,128}$`, senão um UUID gerado. No SIGTERM, a API para de aceitar
+conexões e termina os requests em andamento antes dos 10 s do Compose.
+
+Todo corpo vai até 1 MiB (413 `payload-too-large` acima disso). JSON malformado,
+campo desconhecido ou regra quebrada respondem 400 `validation`, com a extensão
+`errors` trazendo o caminho JSON de cada campo (`to[3].external_id`) e a regra.
+
+Quem contribui escreve o `docs/api/openapi.yaml` à mão, junto com a rota: um teste
+unitário falha quando uma rota não tem path no arquivo, ou um path não tem rota.
+
+Toda listagem pagina por cursor opaco: `?limit=` (de 1 a 500, padrão 50) e a resposta
+`{"data": [...], "next_cursor": "…" | null}`, cujo `next_cursor` volta em `?cursor=`
+até vir `null`. O cursor vale só com os mesmos filtros: trocá-los responde 400.
+
+Os dados ficam em volumes nomeados e sobrevivem ao `make down`. Para zerar o
+ambiente (por exemplo, quando uma spec nova muda os argumentos da fila e o `work`
+falha com `PRECONDITION_FAILED`):
+
+```bash
+docker compose -f compose.yml -f compose.dev.yml down -v
+```
+
+### Em produção
+
+O prod usa só o `compose.yml`, com a imagem publicada no GHCR. Ele é seguro por
+padrão:
+
+- não há senha padrão: o Compose recusa subir sem `POSTGRES_PASSWORD`,
+  `RABBITMQ_PASSWORD` e `DISPATCHER_VERSION`, que fixa a versão e impede que um
+  `pull` traga uma migration nova sem querer;
+- Postgres e management nunca são publicados no host;
+- cada serviço do dispatcher recebe só as variáveis que lê, declaradas no `compose.yml`:
+  as senhas da infra ficam no Postgres e no RabbitMQ, e a `RESEND_API_KEY` só no `worker`;
+- a API é publicada só em `API_BIND`, `127.0.0.1` por padrão, para o proxy reverso
+  com TLS no mesmo host. Com o proxy em outra máquina, use `API_BIND=0.0.0.0`, por
+  decisão de quem opera: a API fica aberta sem TLS para a rede;
+- o AMQP (5672) é publicado só em `BROKER_BIND`, `127.0.0.1` por padrão. Com
+  `0.0.0.0`, a fila direta fica aberta para a rede, por decisão de quem opera.
+
+```bash
+curl -O https://raw.githubusercontent.com/felipemaejima/message-dispatcher/main/compose.yml
+curl -o .env https://raw.githubusercontent.com/felipemaejima/message-dispatcher/main/.env.example
+# preencha DISPATCHER_VERSION e as senhas (openssl rand -hex 32)
+docker compose pull && docker compose up -d
+```
+
+Para atualizar, troque o `DISPATCHER_VERSION` e repita o último comando: o `migrate`
+roda antes da `api` e do `worker` novos subirem, e a API fica alguns segundos fora enquanto
+o container troca. As senhas entram nas URLs que o `compose.yml` monta,
+sem escape: use as hexadecimais. O Postgres é sempre o serviço `postgres` do
+`compose.yml`: Postgres gerenciado não é suportado. Para um RabbitMQ gerenciado, defina
+`RABBITMQ_BROKER_URL` no `.env`, o que sobrescreve a URL montada, e não suba o serviço
+local: `docker compose up -d --scale rabbitmq=0`. O `RABBITMQ_PASSWORD` continua
+obrigatório no `.env`, mas não é usado.
+
+O TLS fica fora do Compose: ponha um proxy reverso (Caddy, nginx, Traefik) na frente
+da API, apontando para `127.0.0.1:8080` (o `API_PORT`). Um proxy em outra máquina
+precisa de `API_BIND=0.0.0.0`. O TLS do broker é de quem opera.
+
+**Backup** do Postgres, com a instância no ar:
+
+```bash
+docker compose exec -T postgres pg_dump -U app app > backup.sql
+```
+
+Ou, com a instância parada, um snapshot do volume `postgres`.
+
+### Migrations
+
+`dispatcher migrate` aplica as migrations pendentes no `DATABASE_URL` e sai: rode-o
+antes de subir a versão nova. Nenhum outro subcomando migra no boot. Dois `migrate`
+ao mesmo tempo se revezam por um lock de sessão no Postgres. Ainda não há migration
+(a primeira chega com os Projects): o `migrate` só cria a tabela de versão do goose
+(`goose_db_version`) e sai com 0.
+
+Para quem contribui, as migrations ficam em `internal/providers/postgres/migrations/`,
+em SQL, só para frente (`-- +goose Up`), com prefixo de zeros à esquerda
+(`001_create_projects.sql`). Valem as regras de **expand/contract**:
+
+- toda migration é compatível com o binário anterior, porque o `migrate` roda com a
+  versão antiga ainda de pé;
+- o que é destrutivo (apagar ou renomear coluna, tabela, restrição nova sobre dado
+  antigo) só entra no release seguinte, depois que nenhum binário em uso depende do
+  que sai.
+
+O teste de integração do `migrate` cria e apaga um banco próprio no servidor do
+`DATABASE_URL`, o Postgres do `make up`.
 
 ### Comandos disponíveis
 
@@ -133,17 +249,19 @@ make peek      # mostra quantas mensagens estão na fila
 
 | Comando | Descrição |
 |---|---|
-| `make up` / `make down` | Sobe / derruba o RabbitMQ |
-| `make run` | Roda o dispatcher |
-| `make publish` | Publica `payload.json` na fila |
-| `make peek` | Conta mensagens na fila |
-| `make logs` | Logs do RabbitMQ |
+| `make up` | Sobe infra, `migrate`, `api` e `worker`, construídos do fonte |
+| `make down` | Derruba o ambiente (os volumes ficam) |
+| `make logs` | Acompanha os logs dos serviços |
+| `make migrate` | Roda o `migrate` |
 | `make test` | Testes unitários (sem rede) |
-| `make test-integration` | Testes de integração (envia e-mail real) |
+| `make test-integration` | Testes de integração na rede do Compose (exige `make up`; com `RESEND_API_KEY`, envia e-mail real) |
+| `make ci` | Roda localmente o que o job `check` do CI roda |
 | `make build` | Compila o binário local |
 | `make shell` | Shell no container Go |
 
-A UI de gerenciamento do RabbitMQ fica em http://localhost:15672 (`app` / `app`).
+O Go do `Makefile` roda em container `golang:1.26`, fora da rede do host. Só o
+`make test-integration` entra na rede do Compose, com o `.env` (se existir) e as
+URLs que o `compose.yml` monta (ou as do `.env`, se definidas).
 
 ---
 
@@ -206,11 +324,17 @@ Crie uma pasta em `internal/providers/consumers/<nome>/` implementando a interfa
 
 | Variável | Descrição |
 |---|---|
-| `ENVIRONMENT` | Ambiente de execução (`development`, `production`) |
-| `RESEND_API_KEY` | Chave de API do Resend |
-| `EMAIL_FROM` | Domínio verificado para envio de e-mails (ex: `email@seudominio.com`) |
-| `RABBITMQ_BROKER_URL` | URL de conexão com o RabbitMQ (formato AMQP) |
-| `MESSAGES_QUEUE` | Nome da fila a ser consumida |
+| `DISPATCHER_VERSION` | Tag da imagem no `compose.yml`, obrigatória. Vazia até a `v2.0.0`, sem imagem publicada: o `make up` usa `dev` |
+| `API_PORT` | Porta da API no host (padrão `8080`) |
+| `API_BIND` | Interface em que a API é publicada (padrão `127.0.0.1`; `0.0.0.0` abre para a rede, sem TLS) |
+| `BROKER_BIND` | Interface em que o AMQP é publicado (padrão `127.0.0.1`) |
+| `POSTGRES_PASSWORD`, `RABBITMQ_PASSWORD` | Senhas da infra, obrigatórias no `compose.yml`; o `make up` usa `app` |
+| `DATABASE_URL` | Montada pelo `compose.yml` (`postgres://app:<senha>@postgres:5432/app`), sem sobrescrita: o Postgres é sempre o interno. Não vai no `.env`. Obrigatória no `migrate` fora do Compose |
+| `RABBITMQ_BROKER_URL` | Opcional: sobrescreve a URL do RabbitMQ que o `compose.yml` monta (`amqp://app:<senha>@rabbitmq:5672/`). Obrigatória no `work` fora do Compose |
+| `MESSAGES_QUEUE` | Nome da fila a ser consumida (padrão `messages`) |
+| `LOG_LEVEL` | Nível do log: `debug`, `info`, `warn` ou `error` (padrão `info`) |
+| `RESEND_API_KEY` | Chave de API do Resend. Só do v1; sem ela o `work` sobe e o Resend recusa o envio |
+| `EMAIL_FROM` | Domínio verificado para envio de e-mails (ex: `email@seudominio.com`). Só do v1, opcional como a anterior |
 
 ---
 

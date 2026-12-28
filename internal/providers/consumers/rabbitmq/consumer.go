@@ -1,82 +1,66 @@
 package rabbitmq
 
 import (
-	"os"
+	"context"
+	"errors"
+	"time"
 
 	amqp "github.com/rabbitmq/amqp091-go"
 )
 
 type Consumer struct {
+	url   string
 	queue string
 }
 
-func NewConsumer(
-	queue string,
-) *Consumer {
-
-	return &Consumer{
-		queue: queue,
-	}
+func NewConsumer(url, queue string) *Consumer {
+	return &Consumer{url: url, queue: queue}
 }
 
-func (c *Consumer) Consume(
-	handler func([]byte) error,
-) error {
-
-	conn, ch, err := connect()
-
+// Consume declares the queue (idempotent, quorum) and consumes it until ctx is
+// cancelled. Closing the channel on return requeues the unacked prefetched messages.
+func (c *Consumer) Consume(ctx context.Context, handler func([]byte) error) error {
+	// 10 s for dial and handshake, so a SIGTERM during boot still exits within the 30 s grace.
+	conn, err := amqp.DialConfig(c.url, amqp.Config{Locale: "en_US", Dial: amqp.DefaultDial(10 * time.Second)})
 	if err != nil {
 		return err
 	}
-
-	defer ch.Close()
 	defer conn.Close()
 
-	msgs, err := ch.Consume(
-		c.queue,
-		"",
-		false,
-		false,
-		false,
-		false,
-		nil,
-	)
+	ch, err := conn.Channel()
+	if err != nil {
+		return err
+	}
+	defer ch.Close()
 
+	_, err = ch.QueueDeclare(c.queue, true, false, false, false, amqp.Table{"x-queue-type": "quorum"})
 	if err != nil {
 		return err
 	}
 
-	for msg := range msgs {
+	msgs, err := ch.Consume(c.queue, "", false, false, false, false, nil)
+	if err != nil {
+		return err
+	}
 
-		err := handler(msg.Body)
-
-		if err != nil {
-      // todo jogar para fila dlq
-			msg.Nack(false, false)
-			continue
+	for {
+		// Checked first: select picks at random when a message is also ready.
+		if ctx.Err() != nil {
+			return nil
 		}
-
-		msg.Ack(false)
+		select {
+		case <-ctx.Done():
+			return nil
+		case msg, ok := <-msgs:
+			if !ok {
+				return errors.New("rabbitmq: delivery channel closed")
+			}
+			if handler(msg.Body) != nil {
+				// todo jogar para fila dlq
+				msg.Nack(false, false)
+				continue
+			}
+			msg.Ack(false)
+		}
 	}
-
-	return nil
-}
-
-func connect() (*amqp.Connection, *amqp.Channel, error) {
-	brokerUrl := os.Getenv("RABBITMQ_BROKER_URL")
-
-	conn, err := amqp.Dial(brokerUrl)
-
-	if err != nil {
-		return nil, nil, err
-	}
-
-	ch, err := conn.Channel()
-
-	if err != nil {
-		conn.Close()
-		return nil, nil, err
-	}
-
-	return conn, ch, nil
 }

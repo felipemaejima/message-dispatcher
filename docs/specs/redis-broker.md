@@ -46,7 +46,7 @@ Entre o 2 e o 3, uma réplica que cai deixa as mensagens que tinha em mãos pres
 
 | Arquivo | O quê |
 |---|---|
-| `compose.yml` | `postgres`, `migrate`, `api` e `worker`, sem nada de broker |
+| `compose.yml` | `postgres`, `migrate`, `api` e `worker`, sem serviço nem senha de broker (só as variáveis vazias do broker gerenciado) |
 | `compose.rabbitmq.yml` | o serviço `rabbitmq`, que sai do `compose.yml`, e em `api`/`worker` `BROKER: rabbitmq` e `RABBITMQ_BROKER_URL: ${RABBITMQ_BROKER_URL:-amqp://app:${RABBITMQ_PASSWORD:?}@rabbitmq:5672/}` |
 | `compose.redis.yml` | o serviço `redis`, e em `api`/`worker` `BROKER: redis` e `REDIS_URL: ${REDIS_URL:-redis://:${REDIS_PASSWORD:?}@redis:6379/0}` |
 | `compose.rabbitmq.dev.yml` | o management (15672) no localhost, que sai do `compose.dev.yml` |
@@ -54,7 +54,7 @@ Entre o 2 e o 3, uma réplica que cai deixa as mensagens que tinha em mãos pres
 - **A escolha**: o `.env` traz `BROKER` e a linha `COMPOSE_FILE=compose.yml:compose.${BROKER}.yml`, que o `.env.example` já traz pronta. O Compose lê o `COMPOSE_FILE` do `.env` e resolve o `${BROKER}` dentro dele. Então, em prod, `docker compose up -d` carrega só o arquivo do broker escolhido, e quem opera só mexe no `BROKER`.
 - **Só a senha do broker escolhido é cobrada**: o `${RABBITMQ_PASSWORD:?}` e o `${REDIS_PASSWORD:?}` moram cada um no arquivo do seu broker, e o arquivo do outro nem é lido. Quem usa Redis não preenche nada de RabbitMQ, e vice-versa. O "sem senha padrão" do [Deploy](https://github.com/felipemaejima/message-dispatcher/issues/18#issuecomment-8123900185) continua valendo para o broker que sobe.
 - **O `BROKER` do container vem do arquivo**: cada arquivo de broker fixa o `BROKER` de `api` e `worker`. O binário nunca roda com um broker diferente do serviço que subiu, e não há combinação errada possível.
-- **Broker gerenciado**: quem usa um RabbitMQ ou um Redis de fora troca a linha para `COMPOSE_FILE=compose.yml` e define no `.env` o `BROKER` e a URL, que chegam a `api` e `worker` pelo `env_file`. Nenhum arquivo de broker é lido, então nenhuma senha de broker é cobrada.
+- **Broker gerenciado**: quem usa um RabbitMQ ou um Redis de fora troca a linha para `COMPOSE_FILE=compose.yml` e define no `.env` o `BROKER` e a URL. O `compose.yml` declara no `environment:` de `api` e `worker` `BROKER: ${BROKER:-}`, `RABBITMQ_BROKER_URL: ${RABBITMQ_BROKER_URL:-}` e `REDIS_URL: ${REDIS_URL:-}`, sem senha (o `BROKER` vazio vale o padrão), e o arquivo do broker, quando lido, sobrescreve essas chaves. Nenhum arquivo de broker é lido, então nenhuma senha de broker é cobrada.
 - **Desvio aceito: arquivo por broker no lugar de profile.** O [Deploy](https://github.com/felipemaejima/message-dispatcher/issues/18#issuecomment-8123900185) punha os dois brokers no `compose.yml`, cada um num profile do Compose. Mas o Compose interpola o arquivo inteiro antes de aplicar os profiles, e um `${VAR:?}` de um serviço desligado também barra o `up`. Com profile, quem usa um broker teria de preencher a senha do outro. Com um arquivo por broker, o arquivo do outro não é lido. Sai o `COMPOSE_PROFILES`.
 - **Serviço `redis`**:
   - imagem `redis:8.4` ou mais nova, fixada por minor. O `XREADGROUP … CLAIM` pede a 8.4 e o `XACKDEL`, a 8.2;

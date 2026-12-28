@@ -112,7 +112,7 @@ type Notifier interface {
 `POST /v1/webhooks/{project}/{channel}`, com as regras gerais de [`foundation`](foundation.md#api-regras-gerais), exceto o Bearer e o `DisallowUnknownFields`.
 
 - **Fora do Bearer**: fica fora do grupo de rotas do middleware de [`tenancy`](tenancy.md#middleware-de-autenticação). Um header `Authorization` é ignorado. A única autenticação é a assinatura do Provider.
-- **Corpo cru**: o handler lê os bytes (`http.MaxBytesReader` de 1 MiB, 413 acima disso) e os passa ao `ParseReports` como vieram. Não há binding nem decodificação JSON antes da assinatura.
+- **Corpo cru**: o handler lê os bytes (o teto de 1 MiB de [`foundation`](foundation.md#api-regras-gerais) já vale, com 413 acima disso) e os passa ao `ParseReports` como vieram. Não há binding nem decodificação JSON antes da assinatura.
 
 ### Ordem
 

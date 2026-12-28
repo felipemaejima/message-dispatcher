@@ -1,0 +1,89 @@
+# Prod, seguro por padrao: sem senha padrao, sem Postgres nem management publicados,
+# API e AMQP so no localhost.
+# Dev: o Makefile empilha o compose.dev.yml por cima.
+# Sem env_file: cada servico recebe so as variaveis que le, e as senhas ficam na infra.
+
+x-logging: &logging
+  driver: local # o json-file padrao nao rotaciona
+
+x-dispatcher: &dispatcher
+  image: ghcr.io/felipemaejima/message-dispatcher:${DISPATCHER_VERSION:?defina DISPATCHER_VERSION}
+  logging: *logging
+
+services:
+  postgres:
+    image: postgres:19
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_DB: app
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD}
+    volumes:
+      - postgres:/var/lib/postgresql
+    healthcheck:
+      # -h: o servidor temporario do init so escuta no socket, nao conta como pronto
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "app", "-d", "app"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+    logging: *logging
+
+  rabbitmq:
+    image: rabbitmq:4.3-management
+    hostname: rabbitmq # o diretorio de dados leva o nome do no
+    environment:
+      RABBITMQ_DEFAULT_USER: app
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?defina RABBITMQ_PASSWORD}
+    ports:
+      - "${BROKER_BIND:-127.0.0.1}:5672:5672"
+    volumes:
+      - rabbitmq:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+    logging: *logging
+
+  migrate:
+    <<: *dispatcher
+    command: migrate
+    environment:
+      DATABASE_URL: postgres://app:${POSTGRES_PASSWORD}@postgres:5432/app
+      LOG_LEVEL: ${LOG_LEVEL:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    <<: *dispatcher
+    command: serve
+    environment:
+      LOG_LEVEL: ${LOG_LEVEL:-}
+    ports:
+      - "${API_BIND:-127.0.0.1}:${API_PORT:-8080}:8080"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  worker:
+    <<: *dispatcher
+    command: work
+    environment:
+      RABBITMQ_BROKER_URL: ${RABBITMQ_BROKER_URL:-amqp://app:${RABBITMQ_PASSWORD}@rabbitmq:5672/}
+      MESSAGES_QUEUE: ${MESSAGES_QUEUE:-}
+      LOG_LEVEL: ${LOG_LEVEL:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      EMAIL_FROM: ${EMAIL_FROM:-}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    stop_grace_period: 30s
+    restart: unless-stopped
+
+volumes:
+  postgres:
+  rabbitmq:
