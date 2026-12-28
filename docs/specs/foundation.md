@@ -45,7 +45,7 @@ Valem para toda rota pública que as specs seguintes criarem. Nesta spec, a úni
 - **JSON**: `snake_case`, timestamps em RFC 3339.
 - **Corpo**:
   - até 1 MiB em toda rota (`http.MaxBytesReader`), com 413 acima disso, também no handler que lê o corpo cru e devolve o erro da leitura;
-  - campo desconhecido responde 400 (`DisallowUnknownFields`), em toda rota;
+  - campo desconhecido responde 400 (`DisallowUnknownFields`), em toda rota: todo corpo JSON é lido pelo `bind` de `internal/providers/http/body.go`, nunca pelo `ShouldBindJSON` do Gin, que aceita campo desconhecido e algo depois do valor;
   - a fila continua tolerante a campo desconhecido, porque isso é do `Consumer`, não da API.
 - **`X-Request-Id`**:
   - o valor do cliente é aceito se casar com `^[A-Za-z0-9._-]{1,128}$`, senão a API gera um UUID;
