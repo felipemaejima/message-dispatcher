@@ -3,6 +3,7 @@ package ports
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
 )
@@ -24,4 +25,17 @@ type Keys interface {
 	// KeyByHash returns the Instance or Project key stored under hash, revoked
 	// ones included, or ErrNotFound.
 	KeyByHash(ctx context.Context, hash []byte) (domain.Key, error)
+	// CreateProjectKey stores key, whose Project exists, under hash with its
+	// audit entry, together or neither.
+	CreateProjectKey(ctx context.Context, key domain.Key, hash []byte, audit domain.AuditEntry) error
+	// ListProjectKeys returns up to limit Project keys of project, revoked ones
+	// included, after the position (afterCreatedAt, afterID), by created_at then
+	// id; afterID "" starts at the first key.
+	ListProjectKeys(ctx context.Context, project string, afterCreatedAt time.Time, afterID string, limit int) ([]domain.Key, error)
+	// ProjectKey returns the Project key id of project, revoked or not, or
+	// ErrNotFound, also for a malformed id.
+	ProjectKey(ctx context.Context, project, id string) (domain.Key, error)
+	// RevokeProjectKey stores key.RevokedAt with its audit entry, together or
+	// neither; on a key already revoked it stores nothing and returns nil.
+	RevokeProjectKey(ctx context.Context, key domain.Key, audit domain.AuditEntry) error
 }

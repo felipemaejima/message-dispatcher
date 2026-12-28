@@ -2,8 +2,6 @@
 package http
 
 import (
-	"crypto/rand"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"regexp"
@@ -20,8 +18,9 @@ func init() { gin.SetMode(gin.ReleaseMode) } // no debug lines in the JSON log
 
 // Services is what the API calls.
 type Services struct {
-	Keys     ports.Keys // authenticates every request outside the open routes
-	Projects *application.Projects
+	Keys        ports.Keys // authenticates every request outside the open routes
+	Projects    *application.Projects
+	ProjectKeys *application.ProjectKeys
 }
 
 // New returns the API handler.
@@ -38,6 +37,9 @@ func router(logger *slog.Logger, s Services) *gin.Engine {
 	projects := v1.Group("/projects", authenticate(s.Keys), onlyInstanceKey)
 	projects.POST("", createProject(s.Projects))
 	projects.GET("", listProjects(s.Projects))
+	projects.POST("/:project/keys", createProjectKey(s.ProjectKeys))
+	projects.GET("/:project/keys", listProjectKeys(s.ProjectKeys))
+	projects.DELETE("/:project/keys/:key_id", revokeProjectKey(s.ProjectKeys))
 	r.NoRoute(handle(func(*gin.Context) error { return newProblem(http.StatusNotFound, slugNotFound, "") }))
 	return r
 }
@@ -50,19 +52,10 @@ var validRequestID = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 func requestID(c *gin.Context) {
 	id := c.GetHeader("X-Request-Id")
 	if !validRequestID.MatchString(id) {
-		id = newUUID()
+		id = domain.NewUUID()
 	}
 	c.Set(requestIDKey, id)
 	c.Header("X-Request-Id", id)
-}
-
-// newUUID returns a random (version 4) UUID.
-func newUUID() string {
-	b := make([]byte, 16)
-	rand.Read(b)
-	b[6] = b[6]&0x0f | 0x40
-	b[8] = b[8]&0x3f | 0x80
-	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
 }
 
 // logRequests writes one line per request, also when a panic passes through on
@@ -137,6 +130,70 @@ func createProject(projects *application.Projects) gin.HandlerFunc {
 			return err
 		}
 		c.JSON(http.StatusCreated, p)
+		return nil
+	})
+}
+
+// createProjectKey is POST /v1/projects/{project}/keys: 201 with the key, the only
+// time it is shown, and no Location, for a Project key has no item route.
+func createProjectKey(keys *application.ProjectKeys) gin.HandlerFunc {
+	return handle(func(c *gin.Context) error {
+		var body struct {
+			Scope domain.Scope `json:"scope"`
+		}
+		if err := bind(c, &body); err != nil {
+			return err
+		}
+		actor, _ := principal(c)
+		k, secret, err := keys.Create(c.Request.Context(), actor, c.Param("project"), body.Scope)
+		if err != nil {
+			return err
+		}
+		c.JSON(http.StatusCreated, gin.H{"id": k.ID, "prefix": k.Prefix, "scope": k.Scope, "key": secret, "created_at": k.CreatedAt})
+		return nil
+	})
+}
+
+var validUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// listProjectKeys is GET /v1/projects/{project}/keys: the page of the Project's
+// keys, revoked ones included, by created_at then id.
+func listProjectKeys(keys *application.ProjectKeys) gin.HandlerFunc {
+	type position struct {
+		CreatedAt time.Time `json:"created_at"`
+		ID        string    `json:"id"`
+	}
+	return handle(func(c *gin.Context) error {
+		var after position
+		limit, err := readPage(c, &after)
+		if err != nil {
+			return err
+		}
+		if after.ID != "" && !validUUID.MatchString(after.ID) { // the cursor is not signed
+			return newProblem(http.StatusBadRequest, slugValidation, "cursor does not decode")
+		}
+		rows, err := keys.List(c.Request.Context(), c.Param("project"), after.CreatedAt, after.ID, limit+1)
+		if err != nil {
+			return err
+		}
+		p, err := newPage(c, rows, limit, func(k domain.Key) any { return position{k.CreatedAt, k.ID} })
+		if err != nil {
+			return err
+		}
+		c.JSON(http.StatusOK, p)
+		return nil
+	})
+}
+
+// revokeProjectKey is DELETE /v1/projects/{project}/keys/{key_id}: 204, also for a
+// key already revoked.
+func revokeProjectKey(keys *application.ProjectKeys) gin.HandlerFunc {
+	return handle(func(c *gin.Context) error {
+		actor, _ := principal(c)
+		if err := keys.Revoke(c.Request.Context(), actor, c.Param("project"), c.Param("key_id")); err != nil {
+			return err
+		}
+		c.Status(http.StatusNoContent)
 		return nil
 	})
 }

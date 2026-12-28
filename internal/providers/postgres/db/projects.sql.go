@@ -59,3 +59,14 @@ func (q *Queries) ListProjects(ctx context.Context, arg ListProjectsParams) ([]P
 	}
 	return items, nil
 }
+
+const projectBySlug = `-- name: ProjectBySlug :one
+SELECT slug, created_at FROM projects WHERE slug = $1
+`
+
+func (q *Queries) ProjectBySlug(ctx context.Context, slug string) (Project, error) {
+	row := q.db.QueryRow(ctx, projectBySlug, slug)
+	var i Project
+	err := row.Scan(&i.Slug, &i.CreatedAt)
+	return i, err
+}

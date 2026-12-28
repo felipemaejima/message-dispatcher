@@ -3,8 +3,11 @@ package portstest
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
@@ -17,8 +20,12 @@ type Key struct {
 	Hash []byte
 }
 
-// Keys is an in-memory ports.Keys; not safe for concurrent use.
-type Keys struct{ Stored []Key }
+// Keys is an in-memory ports.Keys; not safe for concurrent use. Audit holds the
+// entries the Project key writes stored.
+type Keys struct {
+	Stored []Key
+	Audit  []domain.AuditEntry
+}
 
 var _ ports.Keys = (*Keys)(nil)
 
@@ -56,4 +63,46 @@ func (k *Keys) KeyByHash(_ context.Context, hash []byte) (domain.Key, error) {
 		}
 	}
 	return domain.Key{}, ports.ErrNotFound
+}
+
+func (k *Keys) CreateProjectKey(_ context.Context, key domain.Key, hash []byte, audit domain.AuditEntry) error {
+	k.Stored = append(k.Stored, Key{key, hash})
+	k.Audit = append(k.Audit, audit)
+	return nil
+}
+
+func (k *Keys) ProjectKey(_ context.Context, project, id string) (domain.Key, error) {
+	for _, s := range k.Stored {
+		if s.ID == id && s.Project == project && project != "" {
+			return s.Key, nil
+		}
+	}
+	return domain.Key{}, ports.ErrNotFound
+}
+
+func (k *Keys) RevokeProjectKey(_ context.Context, key domain.Key, audit domain.AuditEntry) error {
+	for i := range k.Stored {
+		if k.Stored[i].ID == key.ID && k.Stored[i].RevokedAt == nil {
+			k.Stored[i].RevokedAt = key.RevokedAt
+			k.Audit = append(k.Audit, audit)
+		}
+	}
+	return nil
+}
+
+func (k *Keys) ListProjectKeys(_ context.Context, project string, afterCreatedAt time.Time, afterID string, limit int) ([]domain.Key, error) {
+	var keys []domain.Key
+	for _, s := range k.Stored {
+		if s.Project == project && project != "" {
+			keys = append(keys, s.Key)
+		}
+	}
+	slices.SortFunc(keys, func(a, b domain.Key) int { return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), strings.Compare(a.ID, b.ID)) })
+	var out []domain.Key
+	for _, key := range keys {
+		if c := key.CreatedAt.Compare(afterCreatedAt); (c > 0 || c == 0 && key.ID > afterID) && len(out) < limit {
+			out = append(out, key)
+		}
+	}
+	return out, nil
 }

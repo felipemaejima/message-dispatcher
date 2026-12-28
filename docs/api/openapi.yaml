@@ -89,6 +89,116 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Problem"
+  /projects/{project}/keys:
+    parameters:
+      - $ref: "#/components/parameters/project"
+    post:
+      summary: Emite uma Project key
+      description: |
+        So a Instance key. A chave em claro (key) so aparece nesta resposta. Grava a linha
+        de auditoria (action create, resource_type project_key) na mesma transacao, com a
+        chave como ProjectKey, sem o segredo. Sem Location: a Project key nao tem rota de item.
+      security:
+        - bearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [scope]
+              properties:
+                scope:
+                  $ref: "#/components/schemas/Scope"
+      responses:
+        "201":
+          description: A Project key emitida, com o segredo
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, prefix, scope, key, created_at]
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  prefix:
+                    type: string
+                    description: Os 12 primeiros caracteres da chave (mdk_ e 8)
+                  scope:
+                    $ref: "#/components/schemas/Scope"
+                  key:
+                    type: string
+                    description: A chave em claro, mdk_ e 43 caracteres; nao volta a aparecer
+                  created_at:
+                    type: string
+                    format: date-time
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+    get:
+      summary: Lista as Project keys do Project
+      description: |
+        So a Instance key. Ordem por (created_at, id) asc, revogadas incluidas, sem o segredo.
+      security:
+        - bearer: []
+      parameters:
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/cursor"
+      responses:
+        "200":
+          description: Pagina de Project keys
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - properties:
+                      data:
+                        items:
+                          $ref: "#/components/schemas/ProjectKey"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+  /projects/{project}/keys/{key_id}:
+    parameters:
+      - $ref: "#/components/parameters/project"
+      - name: key_id
+        in: path
+        required: true
+        description: O id da Project key
+        schema:
+          type: string
+    delete:
+      summary: Revoga uma Project key
+      description: |
+        So a Instance key. Grava o revoked_at; a chave continua listada e responde 401 ja no
+        request seguinte. Chave ja revogada tambem responde 204, sem mudar o revoked_at
+        original e sem outra linha de auditoria. Senao grava a linha (action revoke,
+        resource_type project_key, before ativa e after revogada, como ProjectKey) na mesma
+        transacao. key_id inexistente, que nao e UUID ou de outro Project: 404.
+      security:
+        - bearer: []
+      responses:
+        "204":
+          description: Revogada
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
 components:
   securitySchemes:
     bearer:
@@ -96,6 +206,13 @@ components:
       scheme: bearer
       description: A Instance key (mdi_...) ou uma Project key (mdk_...)
   parameters:
+    project:
+      name: project
+      in: path
+      required: true
+      description: O slug do Project
+      schema:
+        type: string
     limit:
       name: limit
       in: query
@@ -129,6 +246,30 @@ components:
           schema:
             $ref: "#/components/schemas/Problem"
   schemas:
+    Scope:
+      type: string
+      enum: [publish, manage, admin]
+      description: publish publica e consulta o que publicou; manage gere o cadastro e consulta historico e auditoria; admin e os dois
+    ProjectKey:
+      type: object
+      description: A forma publica de uma Project key, nas listagens e no before/after da auditoria; nunca o segredo nem o hash
+      required: [id, prefix, scope, created_at, revoked_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        prefix:
+          type: string
+          description: Os 12 primeiros caracteres da chave (mdk_ e 8)
+        scope:
+          $ref: "#/components/schemas/Scope"
+        created_at:
+          type: string
+          format: date-time
+        revoked_at:
+          type: [string, "null"]
+          format: date-time
+          description: null enquanto ativa
     Project:
       type: object
       required: [slug, created_at]

@@ -54,9 +54,9 @@ func invalid(errs ...domain.FieldError) problem {
 func (p problem) Error() string { return p.Type + ": " + p.Detail }
 
 // handle is the only error path of a handler: a problem keeps its status,
-// domain.FieldErrors is a 400 validation, ports.ErrAlreadyExists a 409, a body
-// over the cap is a 413, any other error is a 500 whose message reaches the log,
-// never the body.
+// domain.FieldErrors is a 400 validation, ports.ErrNotFound a 404,
+// ports.ErrAlreadyExists a 409, a body over the cap is a 413, any other error is
+// a 500 whose message reaches the log, never the body.
 func handle(h func(*gin.Context) error) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if err := h(c); err != nil {
@@ -98,6 +98,8 @@ func abort(c *gin.Context, err error) {
 		p = invalid(broken...)
 	case errors.Is(err, ports.ErrAlreadyExists):
 		p = newProblem(http.StatusConflict, slugAlreadyExists, "")
+	case errors.Is(err, ports.ErrNotFound):
+		p = newProblem(http.StatusNotFound, slugNotFound, "")
 	case errors.As(err, &tooLarge): // the body passed limitBody's cap
 		p = newProblem(http.StatusRequestEntityTooLarge, slugPayloadTooLarge, "")
 	default:

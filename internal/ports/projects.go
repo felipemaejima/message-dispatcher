@@ -14,4 +14,6 @@ type Projects interface {
 	// ListProjects returns up to limit Projects whose slug sorts after after,
 	// by slug in byte order.
 	ListProjects(ctx context.Context, after string, limit int) ([]domain.Project, error)
+	// Project returns the Project slug, or ErrNotFound.
+	Project(ctx context.Context, slug string) (domain.Project, error)
 }

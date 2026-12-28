@@ -154,8 +154,9 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 	srv := &http.Server{
 		Addr: ":8080",
 		Handler: httpapi.New(logger, httpapi.Services{
-			Keys:     postgres.NewKeys(pool),
-			Projects: application.NewProjects(postgres.NewProjects(pool)),
+			Keys:        postgres.NewKeys(pool),
+			Projects:    application.NewProjects(postgres.NewProjects(pool)),
+			ProjectKeys: application.NewProjectKeys(postgres.NewKeys(pool), postgres.NewProjects(pool)),
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,

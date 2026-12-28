@@ -37,3 +37,10 @@ func (p *Projects) ListProjects(_ context.Context, after string, limit int) ([]d
 	}
 	return out, nil
 }
+
+func (p *Projects) Project(_ context.Context, slug string) (domain.Project, error) {
+	if i := slices.IndexFunc(p.Stored, func(s domain.Project) bool { return s.Slug == slug }); i >= 0 {
+		return p.Stored[i], nil
+	}
+	return domain.Project{}, ports.ErrNotFound
+}

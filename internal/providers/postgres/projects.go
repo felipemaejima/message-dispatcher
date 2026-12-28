@@ -2,10 +2,12 @@ package postgres
 
 import (
 	"context"
+	"errors"
 
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
 	"github.com/felipemaejima/message-dispatcher/internal/ports"
 	"github.com/felipemaejima/message-dispatcher/internal/providers/postgres/db"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -33,4 +35,12 @@ func (p *Projects) ListProjects(ctx context.Context, after string, limit int) ([
 		projects[i] = domain.Project{Slug: r.Slug, CreatedAt: r.CreatedAt.Time}
 	}
 	return projects, nil
+}
+
+func (p *Projects) Project(ctx context.Context, slug string) (domain.Project, error) {
+	r, err := db.New(p.pool).ProjectBySlug(ctx, slug)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.Project{}, ports.ErrNotFound
+	}
+	return domain.Project{Slug: r.Slug, CreatedAt: r.CreatedAt.Time}, err
 }

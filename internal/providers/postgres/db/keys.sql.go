@@ -25,6 +25,31 @@ func (q *Queries) CreateInstanceKey(ctx context.Context, arg CreateInstanceKeyPa
 	return err
 }
 
+const createProjectKey = `-- name: CreateProjectKey :exec
+INSERT INTO keys (id, project, scope, prefix, hash, created_at) VALUES ($1, $2, $3, $4, $5, $6)
+`
+
+type CreateProjectKeyParams struct {
+	ID        pgtype.UUID
+	Project   pgtype.Text
+	Scope     pgtype.Text
+	Prefix    string
+	Hash      []byte
+	CreatedAt pgtype.Timestamptz
+}
+
+func (q *Queries) CreateProjectKey(ctx context.Context, arg CreateProjectKeyParams) error {
+	_, err := q.db.Exec(ctx, createProjectKey,
+		arg.ID,
+		arg.Project,
+		arg.Scope,
+		arg.Prefix,
+		arg.Hash,
+		arg.CreatedAt,
+	)
+	return err
+}
+
 const keyByHash = `-- name: KeyByHash :one
 SELECT id, project, scope, prefix, created_at, revoked_at
 FROM keys
@@ -93,6 +118,97 @@ func (q *Queries) ListInstanceKeys(ctx context.Context) ([]ListInstanceKeysRow, 
 	return items, nil
 }
 
+const listProjectKeys = `-- name: ListProjectKeys :many
+SELECT id, project, scope, prefix, created_at, revoked_at
+FROM keys
+WHERE project = $1 AND (created_at, id) > ($2::timestamptz, $3::uuid)
+ORDER BY created_at, id
+LIMIT $4
+`
+
+type ListProjectKeysParams struct {
+	Project        pgtype.Text
+	AfterCreatedAt pgtype.Timestamptz
+	AfterID        pgtype.UUID
+	MaxRows        int32
+}
+
+type ListProjectKeysRow struct {
+	ID        pgtype.UUID
+	Project   pgtype.Text
+	Scope     pgtype.Text
+	Prefix    string
+	CreatedAt pgtype.Timestamptz
+	RevokedAt pgtype.Timestamptz
+}
+
+// ponytail: sorts the Project's keys without an index; one on (project, created_at, id) if a Project reaches thousands of keys.
+func (q *Queries) ListProjectKeys(ctx context.Context, arg ListProjectKeysParams) ([]ListProjectKeysRow, error) {
+	rows, err := q.db.Query(ctx, listProjectKeys,
+		arg.Project,
+		arg.AfterCreatedAt,
+		arg.AfterID,
+		arg.MaxRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListProjectKeysRow
+	for rows.Next() {
+		var i ListProjectKeysRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Project,
+			&i.Scope,
+			&i.Prefix,
+			&i.CreatedAt,
+			&i.RevokedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const projectKey = `-- name: ProjectKey :one
+SELECT id, project, scope, prefix, created_at, revoked_at
+FROM keys
+WHERE id = $1 AND project = $2
+`
+
+type ProjectKeyParams struct {
+	ID      pgtype.UUID
+	Project pgtype.Text
+}
+
+type ProjectKeyRow struct {
+	ID        pgtype.UUID
+	Project   pgtype.Text
+	Scope     pgtype.Text
+	Prefix    string
+	CreatedAt pgtype.Timestamptz
+	RevokedAt pgtype.Timestamptz
+}
+
+func (q *Queries) ProjectKey(ctx context.Context, arg ProjectKeyParams) (ProjectKeyRow, error) {
+	row := q.db.QueryRow(ctx, projectKey, arg.ID, arg.Project)
+	var i ProjectKeyRow
+	err := row.Scan(
+		&i.ID,
+		&i.Project,
+		&i.Scope,
+		&i.Prefix,
+		&i.CreatedAt,
+		&i.RevokedAt,
+	)
+	return i, err
+}
+
 const revokeInstanceKey = `-- name: RevokeInstanceKey :execrows
 UPDATE keys
 SET revoked_at = coalesce(revoked_at, now())
@@ -101,6 +217,26 @@ WHERE id = $1 AND project IS NULL
 
 func (q *Queries) RevokeInstanceKey(ctx context.Context, id pgtype.UUID) (int64, error) {
 	result, err := q.db.Exec(ctx, revokeInstanceKey, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const revokeProjectKey = `-- name: RevokeProjectKey :execrows
+UPDATE keys
+SET revoked_at = $3
+WHERE id = $1 AND project = $2 AND revoked_at IS NULL
+`
+
+type RevokeProjectKeyParams struct {
+	ID        pgtype.UUID
+	Project   pgtype.Text
+	RevokedAt pgtype.Timestamptz
+}
+
+func (q *Queries) RevokeProjectKey(ctx context.Context, arg RevokeProjectKeyParams) (int64, error) {
+	result, err := q.db.Exec(ctx, revokeProjectKey, arg.ID, arg.Project, arg.RevokedAt)
 	if err != nil {
 		return 0, err
 	}
