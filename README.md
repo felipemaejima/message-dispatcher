@@ -167,7 +167,9 @@ docker compose pull && docker compose up -d
 Para atualizar, troque o `DISPATCHER_VERSION` e repita o último comando: o `migrate`
 roda antes do `worker` novo subir. As senhas entram nas URLs que o `compose.yml` monta,
 sem escape: use as hexadecimais. Para Postgres ou RabbitMQ gerenciado, defina
-`DATABASE_URL` ou `RABBITMQ_BROKER_URL` no `.env`, o que sobrescreve a URL montada.
+`DATABASE_URL` ou `RABBITMQ_BROKER_URL` no `.env`, o que sobrescreve a URL montada, e
+não suba o serviço local: `docker compose up -d --scale postgres=0` (ou
+`--scale rabbitmq=0`). A senha dele continua obrigatória no `.env`, mas não é usada.
 
 O TLS fica fora do Compose: ponha um proxy reverso (Caddy, nginx, Traefik) na frente
 da API. O TLS do broker é de quem opera.

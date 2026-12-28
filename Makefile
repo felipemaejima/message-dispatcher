@@ -1,7 +1,7 @@
 COMPOSE := docker compose -f compose.yml -f compose.dev.yml
 
-# Valor do shell, senao o do .env, senao o padrao: vazio no .env conta como ausente.
-env = $(or $($(1)),$(shell sed -n 's/^$(1)=//p' .env 2>/dev/null),$(2))
+# Valor do shell, senao o do .env (ultima linha, sem CR), senao o padrao: vazio conta como ausente.
+env = $(or $($(1)),$(shell sed -n 's/^$(1)=//p' .env 2>/dev/null | tail -n1 | tr -d '\r'),$(2))
 
 # O ${...:?} do compose.yml e avaliado antes do overlay: o dev precisa dos padroes.
 export POSTGRES_PASSWORD  := $(call env,POSTGRES_PASSWORD,app)
@@ -46,7 +46,7 @@ test-integration: ## Testes de integracao (exige 'make up'; com RESEND_API_KEY, 
 	$(DOCKER_GO) --network $$($(COMPOSE) config | sed -n 's/^name: //p')_default --env-file .env \
 		-e DATABASE_URL='$(call env,DATABASE_URL,postgres://app:$(POSTGRES_PASSWORD)@postgres:5432/app)' \
 		-e RABBITMQ_BROKER_URL='$(call env,RABBITMQ_BROKER_URL,amqp://app:$(RABBITMQ_PASSWORD)@rabbitmq:5672/)' \
-		golang:1.26 go test ./...
+		golang:1.26 go test -count=1 ./...
 
 vet: ## Analise estatica
 	$(GO) vet ./...
