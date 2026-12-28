@@ -37,7 +37,11 @@ Termos em [`GLOSSARY.md`](../../GLOSSARY.md). Decisões de origem, no mapa [Mapa
 
 Valem para toda rota pública que as specs seguintes criarem. Nesta spec, a única rota é `GET /v1/openapi.yaml`, e cada regra é provada por teste unitário com rota registrada só no teste. Gin fica confinado em `internal/providers/http/`: nenhum `*gin.Context` entra em `internal/application`, e os handlers passam `c.Request.Context()` adiante.
 
-- **Montagem**: `gin.New()` com recovery e um middleware de log em `slog`. O recovery responde 500 `internal` em Problem Details, sem stack nem detalhe interno no corpo; o valor do panic e a stack vão para a linha desse log, nunca em texto solto no stderr. Os campos e níveis desse log são de `telemetry`.
+- **Montagem**: `gin.New()` com recovery e um middleware de log em `slog`, nessa ordem: o recovery é o mais externo, e um panic no próprio middleware de log, ou no do `X-Request-Id`, também cai nele. Os campos e níveis desse log são de `telemetry`.
+  - O recovery responde 500 `internal` em Problem Details, com o `request_id` e sem stack nem detalhe interno no corpo. O valor do panic e a stack vão para uma linha `panic` em `slog`, nível `error`, com o `request_id`, nunca em texto solto no stderr.
+  - A linha do request de um handler em panic sai com status 500, ou com o status já enviado, se a resposta já tinha sido escrita.
+  - Resposta já escrita: o recovery não escreve outro corpo, só registra o panic.
+  - `http.ErrAbortHandler` volta a subir com `panic`: é a convenção do `net/http` para abortar a resposta sem registrar o panic.
 - **Handler que devolve erro**: um adaptador de poucas linhas transforma `func(*gin.Context) error` em `gin.HandlerFunc` e converte o erro em Problem Details. É o único caminho de erro dos handlers.
 - **Prefixo `/v1`** em toda rota pública. A versão da API é independente do `version: 2` da Publication na fila.
 - **Porta**: o `serve` escuta em `:8080` no container. O host publica em `${API_BIND:-127.0.0.1}:${API_PORT:-8080}`.
@@ -57,7 +61,7 @@ Valem para toda rota pública que as specs seguintes criarem. Nesta spec, a úni
 - Toda resposta de erro é `application/problem+json`, com `type`, `title`, `status`, `detail` opcional e a extensão `request_id`.
 - O `type` é uma URL absoluta para uma âncora de `docs/api/problems.md` no `main` (`https://github.com/felipemaejima/message-dispatcher/blob/main/docs/api/problems.md#validation`). Esse arquivo lista cada `type`, com o status e o significado.
 - O `detail` nunca ecoa Address, `data`, `external_id` nem credencial.
-- **Validação**: os erros do validador do Gin (`validator.ValidationErrors`) e os de `internal/domain` caem no mesmo `errors: [{"field": "to[3].external_id", "rule": "required"}]`. O `field` é o caminho JSON (`RegisterTagNameFunc` com a tag `json`, na semântica do `encoding/json`), nunca o nome do struct Go, salvo onde ele é a própria chave (campo sem tag) ou o único nome (campo `json:"-"`, que não aparece no JSON). A `rule` é a tag do validador (`required`, `max`…).
+- **Validação**: os erros do validador do Gin (`validator.ValidationErrors`) e os de `internal/domain` caem no mesmo `errors: [{"field": "to[3].external_id", "rule": "required"}]`. O `field` é o caminho JSON (`RegisterTagNameFunc` com a tag `json`, na semântica do `encoding/json`), nunca o nome do struct Go, salvo onde ele é a própria chave (campo sem tag) ou o único nome (campo `json:"-"`, que não aparece no JSON). Os campos de uma struct embutida sem nome na tag `json` sobem para o nível de quem a embute, como no `encoding/json`. A `rule` é a tag do validador (`required`, `max`…).
   - O erro de `internal/domain` é o `domain.FieldErrors` (lista de `{Field, Rule}`), que o core devolve sem conhecer HTTP.
   - JSON malformado (sintaxe, tipo errado, corpo vazio, algo depois do valor) vira um erro só, sem `field`: `{"rule": "json"}`.
   - Campo desconhecido também vira um erro só, sem `field`, com `rule` `unknown`: o decodificador só dá o nome da chave, não o caminho.
@@ -306,9 +310,9 @@ Fora do v2: Kubernetes, AWS Lambda, rate limit da API (fica com o proxy do opera
 - Os testes unitários provam, com rota registrada no teste:
   - 413 acima de 1 MiB;
   - 400 em campo desconhecido e em JSON malformado;
-  - `errors[].field` com o caminho JSON;
+  - `errors[].field` com o caminho JSON, também no campo de struct embutida;
   - aceitação ou troca do `X-Request-Id` do cliente;
-  - 500 sem detalhe interno num panic;
+  - 500 sem detalhe interno num panic, inclusive no middleware de log; resposta já escrita sem segundo corpo; `http.ErrAbortHandler` repropagado;
   - cursor com filtro trocado respondendo 400;
   - o drift do OpenAPI nos dois sentidos.
 - `make ci` passa localmente. O PR roda `check` e `integration`, e a `main` exige os dois.

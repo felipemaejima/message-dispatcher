@@ -3,6 +3,7 @@ package http
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"runtime/debug"
 
@@ -59,15 +60,27 @@ func handle(h func(*gin.Context) error) gin.HandlerFunc {
 	}
 }
 
-// recovery answers a panic like handle answers an error: the value and the stack
-// reach the log, never the body.
-func recovery(c *gin.Context) {
-	defer func() {
-		if v := recover(); v != nil {
-			abort(c, fmt.Errorf("panic: %v\n%s", v, debug.Stack()))
-		}
-	}()
-	c.Next()
+// recovery, the outermost middleware, answers a panic like handle answers an
+// error: the value and the stack reach the log, never the body. It answers before
+// it logs, so a broken logger cannot cost the client its 500.
+func recovery(logger *slog.Logger) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		defer func() {
+			v := recover()
+			if v == nil {
+				return
+			}
+			if v == http.ErrAbortHandler { // net/http drops the connection and logs nothing
+				panic(v)
+			}
+			if !c.Writer.Written() { // else the client already has its status and part of the body
+				abort(c, newProblem(http.StatusInternalServerError, slugInternal, ""))
+			}
+			logger.Log(c.Request.Context(), slog.LevelError, "panic", "error", fmt.Sprint(v),
+				"stack", string(debug.Stack()), requestIDKey, c.GetString(requestIDKey))
+		}()
+		c.Next()
+	}
 }
 
 func abort(c *gin.Context, err error) {

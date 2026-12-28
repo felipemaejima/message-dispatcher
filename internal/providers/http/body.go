@@ -16,7 +16,9 @@ import (
 
 // errors[].field is the JSON path, not the Go one. "" makes the validator keep
 // the Go name: encoding/json's key for an untagged field, and the only name of a
-// json:"-" field, which never reaches the JSON.
+// json:"-" field, which never reaches the JSON. An embedded struct without a JSON
+// name lends its fields to its parent, so it gets the embedded mark, which bind
+// drops from the path.
 func init() {
 	binding.Validator.Engine().(*validator.Validate).RegisterTagNameFunc(func(f reflect.StructField) string {
 		tag := f.Tag.Get("json")
@@ -24,9 +26,19 @@ func init() {
 			return ""
 		}
 		name, _, _ := strings.Cut(tag, ",")
+		t := f.Type
+		if t.Kind() == reflect.Pointer {
+			t = t.Elem()
+		}
+		if name == "" && f.Anonymous && t.Kind() == reflect.Struct {
+			return embedded
+		}
 		return name
 	})
 }
+
+// embedded marks a path segment that encoding/json flattens; it rejects a NUL in a tag name.
+const embedded = "\x00"
 
 // maxBody caps every request body.
 const maxBody = 1 << 20
@@ -62,7 +74,7 @@ func bind(c *gin.Context, v any) error {
 	case errors.As(err, &broken):
 		errs := make([]domain.FieldError, len(broken))
 		for i, e := range broken {
-			_, path, _ := strings.Cut(e.Namespace(), ".") // drops the Go struct name
+			_, path, _ := strings.Cut(strings.ReplaceAll(e.Namespace(), "."+embedded, ""), ".") // drops the Go struct name
 			errs[i] = domain.FieldError{Field: path, Rule: e.Tag()}
 		}
 		return invalid(errs...)

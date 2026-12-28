@@ -141,3 +141,39 @@ func TestIntegratedSystemBreakingARuleOnAFieldKeptOutOfJSONGetsItsGoName(t *test
 		t.Errorf("errors %s, want Hidden by its Go name and the key \"-\"", got)
 	}
 }
+
+type paging struct {
+	Limit int `json:"limit" binding:"max=500"`
+}
+
+// Sorting is exported: encoding/json cannot allocate an embedded pointer to an unexported struct.
+type Sorting struct {
+	Order string `json:"order" binding:"required"`
+}
+
+type owner struct {
+	Name string `json:"name" binding:"required"`
+}
+
+// listRequest embeds structs the way encoding/json reads them: paging and Sorting
+// lend their fields to the top level, owner keeps its own key.
+type listRequest struct {
+	paging
+	*Sorting
+	owner `json:"owner"`
+}
+
+func TestIntegratedSystemBreakingARuleOnAnEmbeddedFieldGetsItsJSONPath(t *testing.T) {
+	r := newTestRouter()
+	r.POST("/v1/deliveries/search", handle(func(c *gin.Context) error {
+		var req listRequest
+		return bind(c, &req)
+	}))
+
+	w := do(r, httptest.NewRequest(http.MethodPost, "/v1/deliveries/search", strings.NewReader(`{"limit":501,"order":"","owner":{}}`)))
+
+	want := `[{"field":"limit","rule":"max"},{"field":"order","rule":"required"},{"field":"owner.name","rule":"required"}]`
+	if got := validationErrors(t, w); got != want {
+		t.Errorf("errors %s, want %s", got, want)
+	}
+}

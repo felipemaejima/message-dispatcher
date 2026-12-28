@@ -22,7 +22,7 @@ func router(logger *slog.Logger) *gin.Engine {
 	r := gin.New()
 	r.UseRawPath = true // a%2Fb is one segment (external_id), unescaped to a/b
 	r.UnescapePathValues = true
-	r.Use(requestID, logRequests(logger), recovery, limitBody)
+	r.Use(recovery(logger), requestID, logRequests(logger), limitBody)
 	v1 := r.Group("/v1")
 	v1.GET("/openapi.yaml", func(c *gin.Context) { c.Data(http.StatusOK, "application/yaml", api.OpenAPI) })
 	r.NoRoute(handle(func(*gin.Context) error { return newProblem(http.StatusNotFound, slugNotFound, "") }))
@@ -52,22 +52,30 @@ func newUUID() string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
 }
 
-// logRequests writes one line per request. It logs the route template, not the
-// path, which may carry an external_id; the fields and levels belong to telemetry.
+// logRequests writes one line per request, also when a panic passes through on
+// its way to recovery. It logs the route template, not the path, which may carry
+// an external_id; the fields and levels belong to telemetry.
 func logRequests(logger *slog.Logger) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		start := time.Now()
+		returned := false
+		defer func() {
+			status := c.Writer.Status()
+			if !returned && !c.Writer.Written() { // recovery answers this panic with a 500
+				status = http.StatusInternalServerError
+			}
+			attrs := []any{"method", c.Request.Method, "route", c.FullPath(), "status", status,
+				"duration_ms", time.Since(start).Milliseconds(), requestIDKey, c.GetString(requestIDKey)}
+			level := slog.LevelInfo
+			if status >= http.StatusInternalServerError {
+				level = slog.LevelError
+			}
+			if len(c.Errors) > 0 {
+				attrs = append(attrs, "error", c.Errors.Errors())
+			}
+			logger.Log(c.Request.Context(), level, "request", attrs...)
+		}()
 		c.Next()
-		status := c.Writer.Status()
-		attrs := []any{"method", c.Request.Method, "route", c.FullPath(), "status", status,
-			"duration_ms", time.Since(start).Milliseconds(), requestIDKey, c.GetString(requestIDKey)}
-		level := slog.LevelInfo
-		if status >= http.StatusInternalServerError {
-			level = slog.LevelError
-		}
-		if len(c.Errors) > 0 {
-			attrs = append(attrs, "error", c.Errors.Errors())
-		}
-		logger.Log(c.Request.Context(), level, "request", attrs...)
+		returned = true
 	}
 }

@@ -2,6 +2,7 @@ package http
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -143,6 +144,31 @@ func TestIntegratedSystemHittingAPanicGets500WithoutTheInternalDetail(t *testing
 	if !strings.Contains(logs.String(), "re_s3cret") || !strings.Contains(logs.String(), "router_test.go") {
 		t.Errorf("operator cannot find the panic and its stack in the log: %s", logs.String())
 	}
+	if line := requestLine(t, &logs); line["status"] != 500.0 || line["request_id"] != "req-panic" {
+		t.Errorf("request line %v, want status 500 and request_id req-panic", line)
+	}
+}
+
+// requestLine returns the one "request" line in a JSON log.
+func requestLine(t *testing.T, logs *bytes.Buffer) map[string]any {
+	t.Helper()
+	var found map[string]any
+	for _, raw := range bytes.Split(bytes.TrimSpace(logs.Bytes()), []byte("\n")) {
+		var line map[string]any
+		if err := json.Unmarshal(raw, &line); err != nil {
+			t.Fatalf("log line %q is not JSON: %v", raw, err)
+		}
+		if line["msg"] == "request" {
+			if found != nil {
+				t.Fatalf("two request lines in %s", logs.String())
+			}
+			found = line
+		}
+	}
+	if found == nil {
+		t.Fatalf("no request line in %s", logs.String())
+	}
+	return found
 }
 
 func TestIntegratedSystemGetsTheProblemAHandlerChose(t *testing.T) {
@@ -170,5 +196,76 @@ func TestIntegratedSystemAddressingAnIDWithASlashReachesTheHandlerUnescaped(t *t
 
 	if w.Code != http.StatusOK || got != "a/b" {
 		t.Errorf("status %d, param %q, want 200 and a/b", w.Code, got)
+	}
+}
+
+// panicsOnRequestLine is a log handler that breaks while writing the request line.
+type panicsOnRequestLine struct{ slog.Handler }
+
+func (h panicsOnRequestLine) Handle(ctx context.Context, r slog.Record) error {
+	if r.Message == "request" {
+		panic("log handler broke")
+	}
+	return h.Handler.Handle(ctx, r)
+}
+
+func TestIntegratedSystemGets500WhenTheRequestLogItselfPanics(t *testing.T) {
+	var logs bytes.Buffer
+	r := router(slog.New(panicsOnRequestLine{slog.NewJSONHandler(&logs, nil)}))
+	r.GET("/v1/silent", func(*gin.Context) {})
+	req := httptest.NewRequest(http.MethodGet, "/v1/silent", nil)
+	req.Header.Set("X-Request-Id", "req-log-panic")
+
+	w := do(r, req)
+
+	if w.Code != http.StatusInternalServerError {
+		t.Errorf("status %d, want 500", w.Code)
+	}
+	if body := problemBody(t, w); body["type"] != problemsURL+"internal" || body["request_id"] != "req-log-panic" {
+		t.Errorf("body %v, want internal with request_id req-log-panic", body)
+	}
+	if got := w.Header().Get("X-Request-Id"); got != "req-log-panic" {
+		t.Errorf("X-Request-Id %q, want req-log-panic", got)
+	}
+	if !strings.Contains(logs.String(), "log handler broke") || !strings.Contains(logs.String(), "req-log-panic") {
+		t.Errorf("operator cannot find the panic by its request_id in the log: %s", logs.String())
+	}
+}
+
+func TestIntegratedSystemWhoseHandlerAbortsGetsTheAbortPassedOnToNetHTTP(t *testing.T) {
+	var logs bytes.Buffer
+	r := router(slog.New(slog.NewJSONHandler(&logs, nil)))
+	r.GET("/v1/abort", func(*gin.Context) { panic(http.ErrAbortHandler) })
+	w := httptest.NewRecorder()
+
+	defer func() {
+		if v := recover(); v != http.ErrAbortHandler {
+			t.Errorf("panic %v, want http.ErrAbortHandler for net/http to drop the connection", v)
+		}
+		if w.Body.Len() != 0 || strings.Contains(logs.String(), "goroutine") {
+			t.Errorf("body %q, log %s: want neither a body nor a stack", w.Body.String(), logs.String())
+		}
+	}()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/abort", nil))
+}
+
+func TestIntegratedSystemWhoseHandlerPanicsAfterAnsweringGetsOnlyTheAnswer(t *testing.T) {
+	var logs bytes.Buffer
+	r := router(slog.New(slog.NewJSONHandler(&logs, nil)))
+	r.GET("/v1/partial", func(c *gin.Context) {
+		c.String(http.StatusOK, "partial")
+		panic("after the answer")
+	})
+
+	w := do(r, httptest.NewRequest(http.MethodGet, "/v1/partial", nil))
+
+	if w.Code != http.StatusOK || w.Body.String() != "partial" {
+		t.Errorf("status %d, body %q, want 200 and only partial", w.Code, w.Body.String())
+	}
+	if !strings.Contains(logs.String(), "after the answer") {
+		t.Errorf("operator cannot find the panic in the log: %s", logs.String())
+	}
+	if line := requestLine(t, &logs); line["status"] != 200.0 {
+		t.Errorf("request line %v, want the status already sent, 200", line)
 	}
 }
