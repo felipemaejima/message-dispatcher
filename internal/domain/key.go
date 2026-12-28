@@ -4,7 +4,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
-	"fmt"
 	"time"
 )
 
@@ -62,12 +61,3 @@ func HashKey(key string) []byte {
 // KeyPrefix is the visible start of a generated key (mdi_ or mdk_ and 8 characters)
 // that lets the operator recognise it in a listing.
 func KeyPrefix(key string) string { return key[:12] }
-
-// NewUUID returns a random (version 4) UUID.
-func NewUUID() string {
-	b := make([]byte, 16)
-	rand.Read(b)
-	b[6] = b[6]&0x0f | 0x40
-	b[8] = b[8]&0x3f | 0x80
-	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
-}

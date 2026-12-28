@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"time"
+	"uuid"
 
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
 	"github.com/felipemaejima/message-dispatcher/internal/ports"
@@ -31,7 +32,7 @@ func (s *ProjectKeys) Create(ctx context.Context, actor domain.Key, project stri
 	}
 	secret := domain.NewProjectKey()
 	// id stamped here, not by the database, because After carries it
-	key := domain.Key{ID: domain.NewUUID(), Project: project, Scope: scope, Prefix: domain.KeyPrefix(secret), CreatedAt: now()}
+	key := domain.Key{ID: uuid.New().String(), Project: project, Scope: scope, Prefix: domain.KeyPrefix(secret), CreatedAt: now()}
 	audit := domain.AuditEntry{Project: project, Actor: domain.ActorOf(actor), Action: domain.ActionCreate,
 		ResourceType: domain.ResourceProjectKey, ResourceID: key.ID, After: key, OccurredAt: key.CreatedAt}
 	if err := s.keys.CreateProjectKey(ctx, key, domain.HashKey(secret), audit); err != nil {
