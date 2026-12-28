@@ -121,3 +121,23 @@ func TestIntegratedSystemBreakingADomainInvariantGetsTheSameErrorsAsABindingRule
 		t.Errorf("errors %s, want the domain's field errors", got)
 	}
 }
+
+// hiddenRequest has a field encoding/json skips and one keyed "-".
+type hiddenRequest struct {
+	Hidden string `json:"-" binding:"required"`
+	Dash   string `json:"-," binding:"required"`
+}
+
+func TestIntegratedSystemBreakingARuleOnAFieldKeptOutOfJSONGetsItsGoName(t *testing.T) {
+	r := newTestRouter()
+	r.POST("/v1/recipients", handle(func(c *gin.Context) error {
+		var req hiddenRequest
+		return bind(c, &req)
+	}))
+
+	w := do(r, httptest.NewRequest(http.MethodPost, "/v1/recipients", strings.NewReader(`{}`)))
+
+	if got := validationErrors(t, w); got != `[{"field":"Hidden","rule":"required"},{"field":"-","rule":"required"}]` {
+		t.Errorf("errors %s, want Hidden by its Go name and the key \"-\"", got)
+	}
+}

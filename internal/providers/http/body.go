@@ -14,10 +14,16 @@ import (
 	"github.com/go-playground/validator/v10"
 )
 
-// errors[].field is the JSON path, not the Go one.
+// errors[].field is the JSON path, not the Go one. "" makes the validator keep
+// the Go name: encoding/json's key for an untagged field, and the only name of a
+// json:"-" field, which never reaches the JSON.
 func init() {
 	binding.Validator.Engine().(*validator.Validate).RegisterTagNameFunc(func(f reflect.StructField) string {
-		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		tag := f.Tag.Get("json")
+		if tag == "-" {
+			return ""
+		}
+		name, _, _ := strings.Cut(tag, ",")
 		return name
 	})
 }

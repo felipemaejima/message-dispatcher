@@ -57,7 +57,7 @@ Valem para toda rota pública que as specs seguintes criarem. Nesta spec, a úni
 - Toda resposta de erro é `application/problem+json`, com `type`, `title`, `status`, `detail` opcional e a extensão `request_id`.
 - O `type` é uma URL absoluta para uma âncora de `docs/api/problems.md` no `main` (`https://github.com/felipemaejima/message-dispatcher/blob/main/docs/api/problems.md#validation`). Esse arquivo lista cada `type`, com o status e o significado.
 - O `detail` nunca ecoa Address, `data`, `external_id` nem credencial.
-- **Validação**: os erros do validador do Gin (`validator.ValidationErrors`) e os de `internal/domain` caem no mesmo `errors: [{"field": "to[3].external_id", "rule": "required"}]`. O `field` é o caminho JSON (`RegisterTagNameFunc` com a tag `json`), nunca o nome do struct Go, e a `rule` é a tag do validador (`required`, `max`…).
+- **Validação**: os erros do validador do Gin (`validator.ValidationErrors`) e os de `internal/domain` caem no mesmo `errors: [{"field": "to[3].external_id", "rule": "required"}]`. O `field` é o caminho JSON (`RegisterTagNameFunc` com a tag `json`, na semântica do `encoding/json`), nunca o nome do struct Go, salvo onde ele é a própria chave (campo sem tag) ou o único nome (campo `json:"-"`, que não aparece no JSON). A `rule` é a tag do validador (`required`, `max`…).
   - O erro de `internal/domain` é o `domain.FieldErrors` (lista de `{Field, Rule}`), que o core devolve sem conhecer HTTP.
   - JSON malformado (sintaxe, tipo errado, corpo vazio, algo depois do valor) vira um erro só, sem `field`: `{"rule": "json"}`.
   - Campo desconhecido também vira um erro só, sem `field`, com `rule` `unknown`: o decodificador só dá o nome da chave, não o caminho.
