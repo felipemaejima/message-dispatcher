@@ -40,7 +40,7 @@ Valem para toda rota pública que as specs seguintes criarem. Nesta spec, a úni
 - **Montagem**: `gin.New()` com recovery e um middleware de log em `slog`. O recovery responde 500 `internal` em Problem Details, sem stack nem detalhe interno no corpo; o valor do panic e a stack vão para a linha desse log, nunca em texto solto no stderr. Os campos e níveis desse log são de `telemetry`.
 - **Handler que devolve erro**: um adaptador de poucas linhas transforma `func(*gin.Context) error` em `gin.HandlerFunc` e converte o erro em Problem Details. É o único caminho de erro dos handlers.
 - **Prefixo `/v1`** em toda rota pública. A versão da API é independente do `version: 2` da Publication na fila.
-- **Porta**: o `serve` escuta em `:8080` no container. O host publica em `${API_PORT:-8080}`.
+- **Porta**: o `serve` escuta em `:8080` no container. O host publica em `${API_BIND:-127.0.0.1}:${API_PORT:-8080}`.
 - **Caminho**: `UseRawPath` + `UnescapePathValues` ligados, para que um segmento URL-escaped (`a%2Fb`) chegue ao handler como `a/b`. Quem precisa disso é o `external_id`, de `recipients-groups`.
 - **JSON**: `snake_case`, timestamps em RFC 3339.
 - **Corpo**:
@@ -146,8 +146,8 @@ O `docker-compose.yml` vira dois arquivos. O projeto é open-source: o `compose.
   - `rabbitmq:4.3-management` ou mais nova, porque o delayed retry das quorum queues de `delivery-guarantees` depende da 4.3 ([ADR 0004](../adr/0004-application-owned-retry.md)).
 - **Volumes nomeados** para Postgres e RabbitMQ: a instância é autocontida.
 - **Portas**:
-  - a API em `${API_PORT:-8080}`;
-  - o AMQP 5672 em `${BROKER_BIND:-127.0.0.1}`. Com o padrão, quem está fora do host usa só a API. Com `0.0.0.0`, a fila direta fica aberta para a rede, por decisão explícita de quem opera;
+  - a API em `${API_BIND:-127.0.0.1}:${API_PORT:-8080}`. O padrão atende um proxy reverso com TLS no mesmo host. Um proxy em outra máquina usa `API_BIND=0.0.0.0`, que abre a API sem TLS para a rede, por decisão explícita de quem opera;
+  - o AMQP 5672 em `${BROKER_BIND:-127.0.0.1}`. Com os dois padrões, nada do dispatcher fica exposto fora do host, e quem está fora chega à API pelo proxy reverso. Com `0.0.0.0`, a fila direta fica aberta para a rede, por decisão explícita de quem opera;
   - Postgres e management (15672) nunca são publicados no prod.
 - **Ordem de subida**:
   - só o `migrate` faz `depends_on` do `postgres` com `condition: service_healthy`;
@@ -260,6 +260,7 @@ Depois desta spec:
 |---|---|
 | `DISPATCHER_VERSION` | tag da imagem no `compose.yml`, obrigatória. O exemplo traz a versão atual a partir da `v2.0.0`; antes dela não há imagem publicada, o exemplo fica vazio e o `make up` usa `dev` |
 | `API_PORT` | porta da API no host (padrão `8080`) |
+| `API_BIND` | interface em que a API é publicada (padrão `127.0.0.1`) |
 | `BROKER_BIND` | interface em que o AMQP é publicado (padrão `127.0.0.1`) |
 | `POSTGRES_PASSWORD`, `RABBITMQ_PASSWORD` | senhas da infra, vazias no exemplo: o prod recusa subir sem elas, e o `make up` usa `app` |
 | `DATABASE_URL`, `RABBITMQ_BROKER_URL` | opcionais: sobrescrevem as URLs que o `compose.yml` monta, para serviço gerenciado |
@@ -273,7 +274,7 @@ As specs seguintes acrescentam as suas: `TELEMETRY_ADDR` (`telemetry`), `HISTORY
 
 - **`README.md`**:
   - como subir em dev (`make up`) e em prod (`docker compose pull && docker compose up -d`, com segundos de API fora aceitos);
-  - os dois Compose, `BROKER_BIND` e o proxy reverso para TLS;
+  - os dois Compose, `API_BIND`, `BROKER_BIND` e o proxy reverso para TLS;
   - a receita de backup (`pg_dump` via `docker compose exec`, ou snapshot do volume);
   - a regra expand/contract;
   - a tabela de variáveis e a de comandos;
@@ -299,7 +300,7 @@ Fora do v2: Kubernetes, AWS Lambda, rate limit da API (fica com o proxy do opera
 ## Critérios de aceite
 
 - `make up` num clone limpo, só com `cp .env.example .env` e Docker no host, sobe tudo, e o `migrate` sai com 0.
-- `docker compose up` só com o `compose.yml` e sem `POSTGRES_PASSWORD` (ou sem `DISPATCHER_VERSION`) recusa subir. `docker compose -f compose.yml config` com as variáveis definidas não publica Postgres nem management, e publica o AMQP só em `127.0.0.1`.
+- `docker compose up` só com o `compose.yml` e sem `POSTGRES_PASSWORD` (ou sem `DISPATCHER_VERSION`) recusa subir. `docker compose -f compose.yml config` com as variáveis definidas não publica Postgres nem management, e publica a API e o AMQP só em `127.0.0.1`.
 - Uma mensagem v1 publicada pelo management é entregue pelo Resend, e a fila `messages` aparece como quorum.
 - `GET /v1/openapi.yaml` responde o arquivo. Rota inexistente responde 404 em `application/problem+json`, com `request_id` igual ao `X-Request-Id`.
 - Os testes unitários provam, com rota registrada no teste:

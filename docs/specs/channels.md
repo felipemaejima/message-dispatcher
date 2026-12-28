@@ -158,7 +158,7 @@ Como no [ADR 0006](../adr/0006-channel-credentials-encryption.md):
 - **AAD** = `project` + `/` + nome do Channel. Nenhum dos dois slugs aceita `/`, então a junção é inequívoca. Copiar o blob para outro Channel ou outro Project faz a decifragem falhar.
 - **Onde**: dentro do adapter Postgres de Channels. Ele cifra ao gravar e decifra ao ler, e o core só vê credenciais em claro. O adapter recebe as chaves já decodificadas na construção.
 - **`CREDENTIALS_KEY`**: 32 bytes em base64 padrão (a saída de `openssl rand -base64 32`). Ausente ou mal formada, o processo não sobe, e o erro lista a variável como as demais obrigatórias. Nesta spec, exigem a chave o `serve` e o `rotate-credentials`. O `work` passa a exigi-la em `direct-message`, quando ganha o pool e começa a ler Channels. O `migrate` e o `instance-key` não precisam dela.
-- **`CREDENTIALS_KEY_PREVIOUS`**: opcional, no mesmo formato e com a mesma regra de boot quando tem valor. Vazia conta como ausente, porque o `.env.example` a traz em branco e o `env_file` a repassa assim. A decifragem tenta a chave atual e, se a tag GCM falhar, a anterior. Não há id de chave por linha.
+- **`CREDENTIALS_KEY_PREVIOUS`**: opcional, no mesmo formato e com a mesma regra de boot quando tem valor. Vazia conta como ausente, porque o `.env.example` a traz em branco e o `compose.yml` a repassa assim (`${CREDENTIALS_KEY_PREVIOUS:-}`). A decifragem tenta a chave atual e, se a tag GCM falhar, a anterior. Não há id de chave por linha.
 - **Credencial que nenhuma chave decifra**: o processo sobe normalmente. O adapter devolve o Channel marcado como credencial ilegível, sem as `credentials`, e quem lê decide: a API responde o 422 do `PATCH` acima, e o cache do worker trata o Channel como não configurado.
 
 ### Subcomando `rotate-credentials`
@@ -207,7 +207,7 @@ A `main` continua entregando o payload v1, como em [`foundation`](foundation.md#
 
 ## Compose, `Makefile` e CI
 
-- **`compose.yml`**: `api` e `worker` recebem `CREDENTIALS_KEY: ${CREDENTIALS_KEY:?}`, e o Compose recusa subir sem ela, como as senhas. `CREDENTIALS_KEY_PREVIOUS` chega pelo `env_file`. O `FAKE_PROVIDER_ENABLED` fica desligado.
+- **`compose.yml`**: o `api` recebe `CREDENTIALS_KEY: ${CREDENTIALS_KEY:?}` e `CREDENTIALS_KEY_PREVIOUS: ${CREDENTIALS_KEY_PREVIOUS:-}`. Sem a primeira, o Compose recusa subir, como sem as senhas. O `worker` só as recebe em `direct-message`, quando passa a ler Channels. O `FAKE_PROVIDER_ENABLED` fica desligado.
 - **`compose.dev.yml`**: `FAKE_PROVIDER_ENABLED=true` em `api` e `worker`.
 - **`Makefile`**: exporta `CREDENTIALS_KEY` com um valor fixo de dev quando o `.env` não a define, como já faz com `POSTGRES_PASSWORD`. O valor fica num comentário que diz que é só de dev.
 - **Job `integration`**: o ambiente do `make up` já sobe com o `fake` ligado e com a chave de dev, sem segredo no CI. Os testes de integração do adapter Postgres de Channels rodam ali, com chaves geradas pelo próprio teste. A partir de `direct-message`, os testes ponta a ponta enviam pelo `fake`.

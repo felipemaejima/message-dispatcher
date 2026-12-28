@@ -1,4 +1,5 @@
-# Prod, seguro por padrao: sem senha padrao, sem Postgres nem management publicados.
+# Prod, seguro por padrao: sem senha padrao, sem Postgres nem management publicados,
+# API e AMQP so no localhost.
 # Dev: o Makefile empilha o compose.dev.yml por cima.
 # Sem env_file: cada servico recebe so as variaveis que le, e as senhas ficam na infra.
 
@@ -62,7 +63,7 @@ services:
     environment:
       LOG_LEVEL: ${LOG_LEVEL:-}
     ports:
-      - "${API_PORT:-8080}:8080"
+      - "${API_BIND:-127.0.0.1}:${API_PORT:-8080}:8080"
     depends_on:
       migrate:
         condition: service_completed_successfully

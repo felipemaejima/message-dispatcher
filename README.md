@@ -145,8 +145,8 @@ No SIGTERM, o `work` termina a mensagem em andamento e sai.
 
 ### API
 
-O `serve` escuta em `:8080` no container, publicado no host em `API_PORT` (padrão
-`8080`). Toda rota fica sob `/v1`, e o contrato sai da própria API:
+O `serve` escuta em `:8080` no container, publicado no host em `API_BIND:API_PORT`
+(padrão `127.0.0.1:8080`). Toda rota fica sob `/v1`, e o contrato sai da própria API:
 
 ```bash
 curl localhost:8080/v1/openapi.yaml
@@ -188,6 +188,9 @@ padrão:
 - Postgres e management nunca são publicados no host;
 - cada serviço do dispatcher recebe só as variáveis que lê, declaradas no `compose.yml`:
   as senhas da infra ficam no Postgres e no RabbitMQ, e a `RESEND_API_KEY` só no `worker`;
+- a API é publicada só em `API_BIND`, `127.0.0.1` por padrão, para o proxy reverso
+  com TLS no mesmo host. Com o proxy em outra máquina, use `API_BIND=0.0.0.0`, por
+  decisão de quem opera: a API fica aberta sem TLS para a rede;
 - o AMQP (5672) é publicado só em `BROKER_BIND`, `127.0.0.1` por padrão. Com
   `0.0.0.0`, a fila direta fica aberta para a rede, por decisão de quem opera.
 
@@ -207,7 +210,8 @@ não suba o serviço local: `docker compose up -d --scale postgres=0` (ou
 `--scale rabbitmq=0`). A senha dele continua obrigatória no `.env`, mas não é usada.
 
 O TLS fica fora do Compose: ponha um proxy reverso (Caddy, nginx, Traefik) na frente
-da API. O TLS do broker é de quem opera.
+da API, apontando para `127.0.0.1:8080` (o `API_PORT`). Um proxy em outra máquina
+precisa de `API_BIND=0.0.0.0`. O TLS do broker é de quem opera.
 
 **Backup** do Postgres, com a instância no ar:
 
@@ -321,6 +325,7 @@ Crie uma pasta em `internal/providers/consumers/<nome>/` implementando a interfa
 |---|---|
 | `DISPATCHER_VERSION` | Tag da imagem no `compose.yml`, obrigatória. Vazia até a `v2.0.0`, sem imagem publicada: o `make up` usa `dev` |
 | `API_PORT` | Porta da API no host (padrão `8080`) |
+| `API_BIND` | Interface em que a API é publicada (padrão `127.0.0.1`; `0.0.0.0` abre para a rede, sem TLS) |
 | `BROKER_BIND` | Interface em que o AMQP é publicado (padrão `127.0.0.1`) |
 | `POSTGRES_PASSWORD`, `RABBITMQ_PASSWORD` | Senhas da infra, obrigatórias no `compose.yml`; o `make up` usa `app` |
 | `DATABASE_URL` | Opcional: sobrescreve a URL do Postgres que o `compose.yml` monta (`postgres://app:<senha>@postgres:5432/app`), para serviço gerenciado. Obrigatória no `migrate` fora do Compose |
