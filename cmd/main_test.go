@@ -88,22 +88,34 @@ func TestOperatorBootingWorkGetsWhatTheEnvSays(t *testing.T) {
 	}
 }
 
-type fakeNotifier struct{ err error }
+// fakeNotifier records what the v1 dispatcher hands to Send.
+type fakeNotifier struct {
+	err     error
+	channel domain.ChannelConfig
+	message domain.Message
+}
 
-func (f fakeNotifier) Send(domain.Message) error { return f.err }
+func (f *fakeNotifier) Fields() domain.ProviderFields             { return domain.ProviderFields{} }
+func (f *fakeNotifier) ValidateChannel(_, _ map[string]any) error { return nil }
+func (f *fakeNotifier) Send(_ context.Context, channel domain.ChannelConfig, message domain.Message) error {
+	f.channel, f.message = channel, message
+	return f.err
+}
 
-const v1Payload = `{"channel":"fake","message":{"to":["alice@example.com"],"subject":"Secret subject","body":"<p>Secret body</p>"}}`
+const v1Payload = `{"channel":"resend","message":{"to":["alice@example.com"],"subject":"Secret subject","body":"<p>Secret body</p>"}}`
 
-func handleWith(t *testing.T, notifierErr error, body string) (string, error) {
+var v1Env = workConfig{resendAPIKey: "re_secret", emailFrom: "noreply@acme.com"}
+
+func handleWith(t *testing.T, notifier *fakeNotifier, body string) (string, error) {
 	t.Helper()
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logs, nil))
-	dispatcher := application.NewDispatcher(map[string]ports.Notifier{"fake": fakeNotifier{notifierErr}})
+	dispatcher := v1Dispatcher(v1Env, map[string]ports.Notifier{"resend": notifier, "fake": notifier})
 
-	err := handleV1(logger, dispatcher)([]byte(body))
+	err := handleV1(context.Background(), logger, dispatcher)([]byte(body))
 
 	out := logs.String()
-	for _, secret := range []string{"alice@example.com", "Secret subject", "Secret body"} {
+	for _, secret := range []string{"alice@example.com", "Secret subject", "Secret body", "re_secret", "noreply@acme.com"} {
 		if strings.Contains(out, secret) {
 			t.Errorf("log leaks %q: %s", secret, out)
 		}
@@ -111,13 +123,41 @@ func handleWith(t *testing.T, notifierErr error, body string) (string, error) {
 	return out, err
 }
 
+func TestSystemPublishingAV1MessageHasItSentByResendWithTheChannelBuiltFromTheEnv(t *testing.T) {
+	notifier := &fakeNotifier{}
+
+	if _, err := handleWith(t, notifier, v1Payload); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if notifier.channel.Settings["from"] != "noreply@acme.com" || notifier.channel.Credentials["api_key"] != "re_secret" {
+		t.Errorf("Send got channel %+v, want from and api_key from the env", notifier.channel)
+	}
+	if notifier.message.Subject != "Secret subject" || len(notifier.message.To) != 1 || notifier.message.To[0] != "alice@example.com" {
+		t.Errorf("Send got message %+v, want the published one", notifier.message)
+	}
+}
+
+func TestSystemPublishingAV1MessageToAProviderOtherThanResendHasItRefused(t *testing.T) {
+	notifier := &fakeNotifier{}
+
+	_, err := handleWith(t, notifier, `{"channel":"fake","message":{"to":["alice@example.com"]}}`)
+
+	if err == nil {
+		t.Fatal("want error so the message is nacked")
+	}
+	if notifier.message.To != nil {
+		t.Errorf("Send was called with %+v, want no send", notifier.message)
+	}
+}
+
 func TestOperatorSeesDeliveryLoggedWithChannelButNoAddressOrContent(t *testing.T) {
-	out, err := handleWith(t, nil, v1Payload)
+	out, err := handleWith(t, &fakeNotifier{}, v1Payload)
 
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	for _, want := range []string{`"msg":"message received","channel":"fake"`, `"msg":"message delivered","channel":"fake"`} {
+	for _, want := range []string{`"msg":"message received","channel":"resend"`, `"msg":"message delivered","channel":"resend"`} {
 		if !strings.Contains(out, want) {
 			t.Errorf("log %s lacks %s", out, want)
 		}
@@ -125,19 +165,19 @@ func TestOperatorSeesDeliveryLoggedWithChannelButNoAddressOrContent(t *testing.T
 }
 
 func TestOperatorSeesDeliveryRefusedByProviderLoggedWithChannelAndError(t *testing.T) {
-	out, err := handleWith(t, errors.New("provider said no"), v1Payload)
+	out, err := handleWith(t, &fakeNotifier{err: errors.New("provider said no")}, v1Payload)
 
 	if err == nil {
 		t.Fatal("want error so the message is nacked")
 	}
-	want := `"msg":"message refused","channel":"fake","error":"provider said no"`
+	want := `"msg":"message refused","channel":"resend","error":"provider said no"`
 	if !strings.Contains(out, want) {
 		t.Errorf("log %s lacks %s", out, want)
 	}
 }
 
 func TestOperatorSeesMalformedPublicationLoggedAsRefused(t *testing.T) {
-	out, err := handleWith(t, nil, `{"channel":`)
+	out, err := handleWith(t, &fakeNotifier{}, `{"channel":`)
 
 	if err == nil {
 		t.Fatal("want error so the message is nacked")

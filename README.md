@@ -418,7 +418,7 @@ Para adicionar uma nova implementação, basta criar um novo provider respeitand
 
 ### Novo notifier (serviço de disparo)
 
-Crie uma pasta em `internal/providers/notifiers/<nome>/` implementando a interface `ports/notifier.go`. Exemplos de notifiers que podem ser adicionados:
+Crie uma pasta em `internal/providers/notifiers/<nome>/` implementando a interface `ports/notifier.go` (`Fields`, `ValidateChannel` e `Send` com a configuração do Channel) e registre-o na função `notifiers` do `cmd/main.go`, pelo nome do Provider. Exemplos de notifiers que podem ser adicionados:
 
 - WhatsApp
 - SMS
