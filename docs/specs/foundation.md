@@ -195,7 +195,7 @@ O Go continua em container `golang:1.26`, sem nada além de Docker no host.
 
 GitHub Actions em `.github/workflows/`, runner `ubuntu-latest`.
 
-- **Gatilhos**: `pull_request` para qualquer branch base (o que inclui as branches de integração `spec/<slug>`) e `push` na `main`. Um `concurrency` por ref cancela a execução anterior quando chega commit novo.
+- **Gatilhos**: `pull_request` para qualquer branch base (o que inclui as branches de integração `spec/<slug>`) e `push` na `main`, além de `workflow_call`, pelo qual a [release](#release) o chama. Um `concurrency` por ref cancela a execução anterior quando chega commit novo. Chamado, o `github.workflow` é o da release, então o grupo vira um por tag, e a release não declara `concurrency`, para que o grupo do CI não a cancele.
 - **Toolchain**: os jobs chamam os alvos do `Makefile`, com o Go em container, sem `setup-go`. A versão do Go tem uma fonte só, e nenhum caminho existe só no CI. O `.cache/` (GOPATH e GOCACHE) vai para o `actions/cache`, com chave no hash do `go.sum`.
 - **Job `check`** = `make ci`, na ordem:
   1. `gofmt -l` sem saída;
@@ -238,6 +238,7 @@ Na tag `v*`:
 3. Publica no GHCR (`ghcr.io/felipemaejima/message-dispatcher`) em amd64 e arm64, com labels OCI (`source`, `licenses`, `version`) do `docker/metadata-action`. Só esse job tem `packages: write`.
    - A tag `v1.2.3` publica `1.2.3`, `1.2`, `1` e `latest`.
    - Uma tag com sufixo (`v1.0.0-rc.1`) publica só a tag exata, sem `latest`, e vira prerelease.
+   - O `VERSION` do build é a versão sem o `v` (`1.2.3`), a mesma tag da imagem e do `DISPATCHER_VERSION`. Sem QEMU: o `Dockerfile` faz cross-compile.
 4. Cria o GitHub Release com `gh release create --generate-notes`. Não há `CHANGELOG.md`: o aviso de migration de contract vai escrito à mão nas notas.
 
 Ficam fora, até alguém pedir: a assinatura com cosign e o SBOM.
