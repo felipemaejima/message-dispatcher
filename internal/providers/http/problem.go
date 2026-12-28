@@ -12,12 +12,15 @@ import (
 
 const problemsDoc = "https://github.com/felipemaejima/message-dispatcher/blob/main/docs/api/problems.md#"
 
-// The slugs: anchors of docs/api/problems.md.
+// slug is an anchor of docs/api/problems.md; its own type keeps it from
+// swapping places with detail.
+type slug string
+
 const (
-	slugValidation      = "validation"
-	slugNotFound        = "not-found"
-	slugPayloadTooLarge = "payload-too-large"
-	slugInternal        = "internal"
+	slugValidation      slug = "validation"
+	slugNotFound        slug = "not-found"
+	slugPayloadTooLarge slug = "payload-too-large"
+	slugInternal        slug = "internal"
 )
 
 // problem is an RFC 9457 error. A handler returns one to pick the status; slug is
@@ -32,8 +35,8 @@ type problem struct {
 	Errors    domain.FieldErrors `json:"errors,omitempty"`
 }
 
-func newProblem(status int, slug, detail string) problem {
-	return problem{Type: problemsDoc + slug, Title: http.StatusText(status), Status: status, Detail: detail}
+func newProblem(status int, s slug, detail string) problem {
+	return problem{Type: problemsDoc + string(s), Title: http.StatusText(status), Status: status, Detail: detail}
 }
 
 // invalid is the 400 validation that lists errs.
