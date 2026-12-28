@@ -14,7 +14,6 @@ func TestConsumeMessage(t *testing.T) {
 		t.Skip("integracao: exige RabbitMQ no ar")
 	}
 
-
 	err := godotenv.Load("../../../../.env")
 
 	if err != nil {

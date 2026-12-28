@@ -51,7 +51,7 @@ func (c *Consumer) Consume(
 		err := handler(msg.Body)
 
 		if err != nil {
-      // todo jogar para fila dlq
+			// todo jogar para fila dlq
 			msg.Nack(false, false)
 			continue
 		}
