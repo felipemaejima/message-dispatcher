@@ -77,7 +77,7 @@ func (c *ChannelCache) Channels(ctx context.Context, project string, names []str
 	}
 	for _, ch := range loaded {
 		if ch.Unreadable { // stays not configured, as when absent
-			c.logger.Error("Channel credentials unreadable by any credentials key", "project", project, "channel", ch.Name)
+			c.logger.Error("channel credentials unreadable", "project", project, "channel", ch.Name)
 			continue
 		}
 		fresh[channelKey{project, ch.Name}] = cachedChannel{channel: ch, configured: true, loadedAt: now}

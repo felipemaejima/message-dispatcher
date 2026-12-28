@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"maps"
@@ -20,10 +21,15 @@ import (
 type countedChannels struct {
 	*portstest.Channels
 	queries [][]string
+	fail    error // the next query fails with it
 }
 
 func (c *countedChannels) ChannelsByName(ctx context.Context, project string, names []string) ([]domain.Channel, error) {
 	c.queries = append(c.queries, slices.Sorted(slices.Values(names)))
+	if err := c.fail; err != nil {
+		c.fail = nil
+		return nil, err
+	}
 	return c.Channels.ChannelsByName(ctx, project, names)
 }
 
@@ -161,5 +167,20 @@ func TestWorkerTreatsANameOutOfTheRuleAsNotConfiguredWithoutAskingTheDatabase(t 
 	}
 	if want := [][]string{{"email"}}; !slices.EqualFunc(store.queries, want, slices.Equal) {
 		t.Errorf("queries %v, quer %v: o banco nem guarda um NUL", store.queries, want)
+	}
+}
+
+func TestWorkerRetriesTheQueryAfterTheDatabaseFails(t *testing.T) {
+	store := acmeChannels()
+	store.fail = errors.New("connection refused")
+	cache := NewChannelCache(store, discardLogger())
+
+	if _, err := cache.Channels(context.Background(), "acme", []string{"email"}); err == nil {
+		t.Fatal("resolveu sem erro com o banco fora")
+	}
+	got := resolve(t, cache, "acme", "email")
+
+	if want := []string{"email"}; !slices.Equal(got, want) || len(store.queries) != 2 {
+		t.Errorf("resolveu %v com queries %v, quer %v numa segunda query: a falha não fica guardada", got, store.queries, want)
 	}
 }
