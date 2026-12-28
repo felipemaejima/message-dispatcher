@@ -7,6 +7,10 @@ info:
     com os type listados em https://github.com/felipemaejima/message-dispatcher/blob/main/docs/api/problems.md.
     O header X-Request-Id sempre volta na resposta: o do cliente, se casar com
     ^[A-Za-z0-9._-]{1,128}$, senao um UUID gerado.
+    Toda rota com security bearer exige Authorization: Bearer <chave>, a Instance key
+    (mdi_...) ou uma Project key (mdk_...). Sem chave, ou com chave desconhecida ou
+    revogada: 401 unauthorized, com WWW-Authenticate: Bearer e o mesmo corpo. Com o
+    tipo de chave errado para a rota ou escopo insuficiente: 403 forbidden.
   license:
     name: MIT
     identifier: MIT
@@ -24,8 +28,83 @@ paths:
             application/yaml:
               schema:
                 type: string
+  /projects:
+    get:
+      summary: Lista os Projects, por slug
+      description: So a Instance key. Ordem por slug asc, byte a byte (a-b antes de a0).
+      security:
+        - bearer: []
+      parameters:
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/cursor"
+      responses:
+        "200":
+          description: Pagina de Projects
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - properties:
+                      data:
+                        items:
+                          $ref: "#/components/schemas/Project"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
 components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      description: A Instance key (mdi_...) ou uma Project key (mdk_...)
+  parameters:
+    limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 500
+        default: 50
+    cursor:
+      name: cursor
+      in: query
+      description: O next_cursor da pagina anterior, so com os mesmos filtros
+      schema:
+        type: string
+  responses:
+    Problem:
+      description: Erro; o type diz qual
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    Unauthorized:
+      description: Sem chave, ou chave desconhecida ou revogada
+      headers:
+        WWW-Authenticate:
+          schema:
+            type: string
+            const: Bearer
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
   schemas:
+    Project:
+      type: object
+      required: [slug, created_at]
+      properties:
+        slug:
+          type: string
+          pattern: "^[a-z0-9-]{1,64}$"
+        created_at:
+          type: string
+          format: date-time
     Problem:
       type: object
       required: [type, title, status, request_id]

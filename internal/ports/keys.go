@@ -18,4 +18,7 @@ type Keys interface {
 	// RevokeInstanceKey keeps the revoked_at of a key already revoked, and
 	// returns ErrNotFound when id names no Instance key.
 	RevokeInstanceKey(ctx context.Context, id string) error
+	// KeyByHash returns the Instance or Project key stored under hash, revoked
+	// ones included, or ErrNotFound.
+	KeyByHash(ctx context.Context, hash []byte) (domain.Key, error)
 }

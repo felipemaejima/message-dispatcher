@@ -10,9 +10,25 @@ import (
 // Key is an Instance key or Project key as listed: never the key itself nor its hash.
 type Key struct {
 	ID        string
+	Project   string // the Project's slug; empty on an Instance key
+	Scope     Scope  // empty on an Instance key
 	Prefix    string
 	CreatedAt time.Time
 	RevokedAt *time.Time // nil while active
+}
+
+// Scope is what a Project key may do.
+type Scope string
+
+const (
+	ScopePublish Scope = "publish"
+	ScopeManage  Scope = "manage"
+	ScopeAdmin   Scope = "admin" // publish and manage
+)
+
+// Covers says whether a key of scope s may use a route that requires the scope required.
+func (s Scope) Covers(required Scope) bool {
+	return s == required || s == ScopeAdmin
 }
 
 // NewInstanceKey returns a fresh Instance key: mdi_ and 32 random bytes in unpadded base64url.

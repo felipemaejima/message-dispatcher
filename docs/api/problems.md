@@ -33,6 +33,14 @@ Cada spec acrescenta aqui os `type`s que usa.
 
 JSON malformado (sintaxe, tipo errado, corpo vazio, algo depois do valor) vem como um erro só, sem `field`: `{"rule": "json"}`. Campo desconhecido também, com `rule` `unknown`.
 
+## unauthorized
+
+**401.** A rota exige `Authorization: Bearer <chave>` e o request veio sem header, com outro esquema, com a chave vazia, ou com uma chave desconhecida ou revogada. Todo 401 leva `WWW-Authenticate: Bearer` e o mesmo corpo, sem `detail`, para não dizer se a chave existiu.
+
+## forbidden
+
+**403.** A chave autentica, mas não serve para a rota: Project key numa rota da Instance key (`/projects`), Instance key numa rota de Project, ou Project key de escopo que não cobre o exigido (`admin` cobre `publish` e `manage`). O `detail` diz o que a rota aceita.
+
 ## not-found
 
 **404.** O recurso não existe, existe em outro Project, ou a rota não existe.

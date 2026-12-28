@@ -2,6 +2,7 @@
 package portstest
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"time"
@@ -46,4 +47,13 @@ func (k *Keys) RevokeInstanceKey(_ context.Context, id string) error {
 		}
 	}
 	return ports.ErrNotFound
+}
+
+func (k *Keys) KeyByHash(_ context.Context, hash []byte) (domain.Key, error) {
+	for _, s := range k.Stored {
+		if bytes.Equal(s.Hash, hash) {
+			return s.Key, nil
+		}
+	}
+	return domain.Key{}, ports.ErrNotFound
 }

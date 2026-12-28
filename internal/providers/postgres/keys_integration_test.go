@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/felipemaejima/message-dispatcher/internal/domain"
 	"github.com/felipemaejima/message-dispatcher/internal/ports"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -122,5 +123,30 @@ func TestDatabaseRefusesKeysAndProjectsOutsideTheSpec(t *testing.T) {
 		if _, err := pool.Exec(ctx, stmt); err == nil {
 			t.Errorf("%s: aceito, quer recusa", name)
 		}
+	}
+}
+
+func TestAPIFindsAPresentedKeyByItsHashWithItsProjectScopeAndRevocation(t *testing.T) {
+	pool := migratedPool(t)
+	keys := NewKeys(pool)
+	ctx := context.Background()
+	if err := keys.CreateInstanceKey(ctx, "mdi_eeeeeeee", []byte("instance")); err != nil {
+		t.Fatalf("erro criando a Instance key: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO projects (slug) VALUES ('acme');
+		INSERT INTO keys (project, scope, prefix, hash, revoked_at) VALUES ('acme', 'manage', 'mdk_ffffffff', 'project', now())`); err != nil {
+		t.Fatalf("erro criando a Project key: %v", err)
+	}
+
+	instance, err := keys.KeyByHash(ctx, []byte("instance"))
+	if err != nil || instance.ID == "" || instance.Project != "" || instance.Scope != "" || instance.Prefix != "mdi_eeeeeeee" || instance.RevokedAt != nil {
+		t.Errorf("Instance key %+v (erro %v), quer id, sem project nem scope, ativa", instance, err)
+	}
+	project, err := keys.KeyByHash(ctx, []byte("project"))
+	if err != nil || project.Project != "acme" || project.Scope != domain.ScopeManage || project.RevokedAt == nil {
+		t.Errorf("Project key %+v (erro %v), quer acme, manage e revogada", project, err)
+	}
+	if _, err := keys.KeyByHash(ctx, []byte("unknown")); !errors.Is(err, ports.ErrNotFound) {
+		t.Errorf("hash desconhecido: erro %v, quer ErrNotFound", err)
 	}
 }

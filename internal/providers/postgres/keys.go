@@ -2,10 +2,12 @@ package postgres
 
 import (
 	"context"
+	"errors"
 
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
 	"github.com/felipemaejima/message-dispatcher/internal/ports"
 	"github.com/felipemaejima/message-dispatcher/internal/providers/postgres/db"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -51,4 +53,19 @@ func (k *Keys) RevokeInstanceKey(ctx context.Context, id string) error {
 		err = ports.ErrNotFound
 	}
 	return err
+}
+
+func (k *Keys) KeyByHash(ctx context.Context, hash []byte) (domain.Key, error) {
+	r, err := k.q.KeyByHash(ctx, hash)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.Key{}, ports.ErrNotFound
+	}
+	if err != nil {
+		return domain.Key{}, err
+	}
+	key := domain.Key{ID: r.ID.String(), Project: r.Project.String, Scope: domain.Scope(r.Scope.String), Prefix: r.Prefix, CreatedAt: r.CreatedAt.Time}
+	if r.RevokedAt.Valid {
+		key.RevokedAt = &r.RevokedAt.Time
+	}
+	return key, nil
 }

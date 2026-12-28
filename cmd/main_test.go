@@ -40,7 +40,7 @@ func env(vars map[string]string) func(string) string {
 
 func TestOperatorBootingWithBadEnvSeesEveryProblemAtOnce(t *testing.T) {
 	for subcommand, wants := range map[string][]string{
-		"serve":   {"LOG_LEVEL"},
+		"serve":   {"DATABASE_URL is required", "LOG_LEVEL"},
 		"work":    {"RABBITMQ_BROKER_URL is required", "LOG_LEVEL"},
 		"migrate": {"DATABASE_URL is required", "LOG_LEVEL"},
 	} {

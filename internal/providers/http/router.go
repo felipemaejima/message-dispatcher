@@ -10,21 +10,33 @@ import (
 	"time"
 
 	"github.com/felipemaejima/message-dispatcher/docs/api"
+	"github.com/felipemaejima/message-dispatcher/internal/application"
+	"github.com/felipemaejima/message-dispatcher/internal/domain"
+	"github.com/felipemaejima/message-dispatcher/internal/ports"
 	"github.com/gin-gonic/gin"
 )
 
 func init() { gin.SetMode(gin.ReleaseMode) } // no debug lines in the JSON log
 
-// New returns the API handler.
-func New(logger *slog.Logger) http.Handler { return router(logger) }
+// Services is what the API calls.
+type Services struct {
+	Keys     ports.Keys // authenticates every request outside the open routes
+	Projects *application.Projects
+}
 
-func router(logger *slog.Logger) *gin.Engine {
+// New returns the API handler.
+func New(logger *slog.Logger, s Services) http.Handler { return router(logger, s) }
+
+// router applies the auth per route group: each group takes one kind of key.
+func router(logger *slog.Logger, s Services) *gin.Engine {
 	r := gin.New()
 	r.UseRawPath = true // a%2Fb is one segment (external_id), unescaped to a/b
 	r.UnescapePathValues = true
 	r.Use(recovery(logger), requestID, logRequests(logger), limitBody)
 	v1 := r.Group("/v1")
 	v1.GET("/openapi.yaml", func(c *gin.Context) { c.Data(http.StatusOK, "application/yaml", api.OpenAPI) })
+	projects := v1.Group("/projects", authenticate(s.Keys), onlyInstanceKey)
+	projects.GET("", listProjects(s.Projects))
 	r.NoRoute(handle(func(*gin.Context) error { return newProblem(http.StatusNotFound, slugNotFound, "") }))
 	return r
 }
@@ -54,7 +66,8 @@ func newUUID() string {
 
 // logRequests writes one line per request, also when a panic passes through on
 // its way to recovery. It logs the route template, not the path, which may carry
-// an external_id; the fields and levels belong to telemetry.
+// an external_id, and the key_id and project of an authenticated key; the fields
+// and levels belong to telemetry.
 func logRequests(logger *slog.Logger) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		start := time.Now()
@@ -66,6 +79,12 @@ func logRequests(logger *slog.Logger) gin.HandlerFunc {
 			}
 			attrs := []any{"method", c.Request.Method, "route", c.FullPath(), "status", status,
 				"duration_ms", time.Since(start).Milliseconds(), requestIDKey, c.GetString(requestIDKey)}
+			if k, ok := principal(c); ok {
+				attrs = append(attrs, "key_id", k.ID)
+				if k.Project != "" {
+					attrs = append(attrs, "project", k.Project)
+				}
+			}
 			level := slog.LevelInfo
 			if status >= http.StatusInternalServerError {
 				level = slog.LevelError
@@ -78,4 +97,25 @@ func logRequests(logger *slog.Logger) gin.HandlerFunc {
 		c.Next()
 		returned = true
 	}
+}
+
+// listProjects is GET /v1/projects: the page of Projects by slug.
+func listProjects(projects *application.Projects) gin.HandlerFunc {
+	return handle(func(c *gin.Context) error {
+		var after string
+		limit, err := readPage(c, &after)
+		if err != nil {
+			return err
+		}
+		rows, err := projects.List(c.Request.Context(), after, limit+1)
+		if err != nil {
+			return err
+		}
+		p, err := newPage(c, rows, limit, func(p domain.Project) any { return p.Slug })
+		if err != nil {
+			return err
+		}
+		c.JSON(http.StatusOK, p)
+		return nil
+	})
 }

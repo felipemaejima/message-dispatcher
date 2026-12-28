@@ -25,6 +25,35 @@ func (q *Queries) CreateInstanceKey(ctx context.Context, arg CreateInstanceKeyPa
 	return err
 }
 
+const keyByHash = `-- name: KeyByHash :one
+SELECT id, project, scope, prefix, created_at, revoked_at
+FROM keys
+WHERE hash = $1
+`
+
+type KeyByHashRow struct {
+	ID        pgtype.UUID
+	Project   pgtype.Text
+	Scope     pgtype.Text
+	Prefix    string
+	CreatedAt pgtype.Timestamptz
+	RevokedAt pgtype.Timestamptz
+}
+
+func (q *Queries) KeyByHash(ctx context.Context, hash []byte) (KeyByHashRow, error) {
+	row := q.db.QueryRow(ctx, keyByHash, hash)
+	var i KeyByHashRow
+	err := row.Scan(
+		&i.ID,
+		&i.Project,
+		&i.Scope,
+		&i.Prefix,
+		&i.CreatedAt,
+		&i.RevokedAt,
+	)
+	return i, err
+}
+
 const listInstanceKeys = `-- name: ListInstanceKeys :many
 SELECT id, prefix, created_at, revoked_at
 FROM keys

@@ -19,6 +19,8 @@ type slug string
 
 const (
 	slugValidation      slug = "validation"
+	slugUnauthorized    slug = "unauthorized"
+	slugForbidden       slug = "forbidden"
 	slugNotFound        slug = "not-found"
 	slugPayloadTooLarge slug = "payload-too-large"
 	slugInternal        slug = "internal"

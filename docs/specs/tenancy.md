@@ -78,7 +78,7 @@ Todas sob `/v1`, com as regras gerais de [`foundation`](foundation.md#api-regras
 | Rota | Chave | Resposta |
 |---|---|---|
 | `POST /projects` | Instance key | 201 com o Project; 409 se o slug já existe |
-| `GET /projects` | Instance key | página de Projects, por `slug` asc |
+| `GET /projects` | Instance key | página de Projects, por `slug` asc, byte a byte (`COLLATE "C"`: `a-b` antes de `a0`), a ordem do cursor qualquer que seja a collation do banco |
 | `POST /projects/{project}/keys` | Instance key | 201 com `{id, prefix, scope, key, created_at}`; o `key` só aparece aqui |
 | `GET /projects/{project}/keys` | Instance key | página de `{id, prefix, scope, created_at, revoked_at}`, por (`created_at`, `id`) asc, revogadas incluídas |
 | `DELETE /projects/{project}/keys/{key_id}` | Instance key | 204, inclusive para chave já revogada |
@@ -144,7 +144,7 @@ O que `foundation` deixou para cá:
 
 ## `.env.example`
 
-Nenhuma variável nova: o `instance-key` usa o `DATABASE_URL` que `foundation` já documenta.
+Nenhuma variável nova: o `serve` e o `instance-key` usam o `DATABASE_URL` que `foundation` já documenta. O `serve` passa a exigi-lo no boot, e o `compose.yml` o entrega também ao serviço `api`.
 
 ## Docs que mudam junto
 

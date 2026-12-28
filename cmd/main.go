@@ -101,16 +101,17 @@ func loadWorkConfig(getenv func(string) string) (workConfig, error) {
 	return cfg, errors.Join(missing, err)
 }
 
-type migrateConfig struct {
+// databaseConfig is what serve and migrate read.
+type databaseConfig struct {
 	databaseURL string
 	logLevel    slog.Level
 }
 
-// loadMigrateConfig reports every missing or invalid variable at once.
-func loadMigrateConfig(getenv func(string) string) (migrateConfig, error) {
+// loadDatabaseConfig reports every missing or invalid variable at once.
+func loadDatabaseConfig(getenv func(string) string) (databaseConfig, error) {
 	databaseURL, missing := required(getenv, "DATABASE_URL")
 	level, err := loadLogLevel(getenv)
-	return migrateConfig{databaseURL: databaseURL, logLevel: level}, errors.Join(missing, err)
+	return databaseConfig{databaseURL: databaseURL, logLevel: level}, errors.Join(missing, err)
 }
 
 // required reads a variable that must be set.
@@ -137,16 +138,25 @@ func loadLogLevel(getenv func(string) string) (slog.Level, error) {
 
 // serve runs the API on :8080 until ctx ends, then lets in-flight requests finish.
 func serve(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
-	level, err := loadLogLevel(getenv)
+	cfg, err := loadDatabaseConfig(getenv)
 	if code := boot("serve", args, stderr, err); code != 0 {
 		return code
 	}
 
-	logger := newLogger(stdout, level)
+	logger := newLogger(stdout, cfg.logLevel)
+	pool, err := postgres.Open(ctx, cfg.databaseURL)
+	if err != nil {
+		logger.Error("api stopped", "error", err)
+		return 1
+	}
+	defer pool.Close()
 	// Timeouts bound a slow or idle client: the body is at most 1 MiB, so 30 s to read it is ample.
 	srv := &http.Server{
-		Addr:              ":8080",
-		Handler:           httpapi.New(logger),
+		Addr: ":8080",
+		Handler: httpapi.New(logger, httpapi.Services{
+			Keys:     postgres.NewKeys(pool),
+			Projects: application.NewProjects(postgres.NewProjects(pool)),
+		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       120 * time.Second,
@@ -197,7 +207,7 @@ func work(ctx context.Context, args []string, getenv func(string) string, stdout
 
 // migrate applies the pending migrations and exits; no other subcommand migrates.
 func migrate(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
-	cfg, err := loadMigrateConfig(getenv)
+	cfg, err := loadDatabaseConfig(getenv)
 	if code := boot("migrate", args, stderr, err); code != 0 {
 		return code
 	}
