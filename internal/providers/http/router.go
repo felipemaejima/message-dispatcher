@@ -22,6 +22,7 @@ func init() { gin.SetMode(gin.ReleaseMode) } // no debug lines in the JSON log
 type Services struct {
 	Keys     ports.Keys // authenticates every request outside the open routes
 	Projects *application.Projects
+	AuditLog ports.AuditLog
 }
 
 // New returns the API handler.
@@ -38,6 +39,7 @@ func router(logger *slog.Logger, s Services) *gin.Engine {
 	projects := v1.Group("/projects", authenticate(s.Keys), onlyInstanceKey)
 	projects.POST("", createProject(s.Projects))
 	projects.GET("", listProjects(s.Projects))
+	v1.GET("/audit-log", authenticate(s.Keys), projectKeyCovering(domain.ScopeManage), listAuditLog(s.AuditLog))
 	r.NoRoute(handle(func(*gin.Context) error { return newProblem(http.StatusNotFound, slugNotFound, "") }))
 	return r
 }
@@ -137,6 +139,39 @@ func createProject(projects *application.Projects) gin.HandlerFunc {
 			return err
 		}
 		c.JSON(http.StatusCreated, p)
+		return nil
+	})
+}
+
+// listAuditLog is GET /v1/audit-log: the page of the audit_log of the key's
+// Project, newest first. The Project is always the key's.
+func listAuditLog(audit ports.AuditLog) gin.HandlerFunc {
+	return handle(func(c *gin.Context) error {
+		var after ports.AuditPosition
+		limit, err := readPage(c, &after)
+		if err != nil {
+			return err
+		}
+		k, _ := principal(c)
+		f := ports.AuditFilter{Project: k.Project, To: time.Now(), After: after, ResourceType: c.Query("resource_type"),
+			ResourceID: c.Query("resource_id"), ActorID: c.Query("actor_id")}
+		if f.From, err = time.Parse(time.RFC3339, c.Query("from")); err != nil {
+			return newProblem(http.StatusBadRequest, slugValidation, "from is required, in RFC 3339")
+		}
+		if s := c.Query("to"); s != "" {
+			if f.To, err = time.Parse(time.RFC3339, s); err != nil {
+				return newProblem(http.StatusBadRequest, slugValidation, "to must be RFC 3339")
+			}
+		}
+		rows, err := audit.ListAuditEntries(c.Request.Context(), f, limit+1)
+		if err != nil {
+			return err
+		}
+		p, err := newPage(c, rows, limit, func(i domain.AuditItem) any { return ports.AuditPosition{OccurredAt: i.OccurredAt, ID: i.ID} })
+		if err != nil {
+			return err
+		}
+		c.JSON(http.StatusOK, p)
 		return nil
 	})
 }

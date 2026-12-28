@@ -11,6 +11,7 @@ import (
 	"github.com/felipemaejima/message-dispatcher/internal/providers/postgres/db"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -49,4 +50,30 @@ func jsonb(v any) ([]byte, error) {
 		return nil, nil
 	}
 	return json.Marshal(v)
+}
+
+// AuditLog implements ports.AuditLog.
+type AuditLog struct{ pool *pgxpool.Pool }
+
+var _ ports.AuditLog = (*AuditLog)(nil)
+
+func NewAuditLog(pool *pgxpool.Pool) *AuditLog { return &AuditLog{pool} }
+
+func (a *AuditLog) ListAuditEntries(ctx context.Context, f ports.AuditFilter, limit int) ([]domain.AuditItem, error) {
+	params := db.ListAuditEntriesParams{Project: f.Project, ResourceType: f.ResourceType, ResourceID: f.ResourceID,
+		OccurredFrom: pgtype.Timestamptz{Time: f.From, Valid: true}, OccurredTo: pgtype.Timestamptz{Time: f.To, Valid: true},
+		AfterID: f.After.ID, AfterOccurredAt: pgtype.Timestamptz{Time: f.After.OccurredAt, Valid: true}, MaxRows: int32(limit)}
+	if f.ActorID != "" && params.ActorID.Scan(f.ActorID) != nil {
+		return nil, nil // no row has an actor_id that is not a UUID
+	}
+	rows, err := db.New(a.pool).ListAuditEntries(ctx, params)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]domain.AuditItem, len(rows))
+	for i, r := range rows {
+		items[i] = domain.AuditItem{ID: r.ID, OccurredAt: r.OccurredAt.Time, Actor: domain.Actor{Type: r.ActorType, ID: r.ActorID.String()},
+			Action: r.Action, ResourceType: r.ResourceType, ResourceID: r.ResourceID, Before: r.Before, After: r.After}
+	}
+	return items, nil
 }

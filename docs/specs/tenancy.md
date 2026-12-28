@@ -122,8 +122,11 @@ Uma linha por escrita da API de gestão, gravada **na mesma transação** da esc
 
 - Só `manage`/`admin`, sempre do Project da chave. A leitura pela Instance key fica para a UI.
 - Filtros: `from` (obrigatório, RFC 3339), `to` (padrão "agora"), `resource_type`, `resource_id` e `actor_id`. Sem `from`: 400.
+  - O intervalo é `from` ≤ `occurred_at` < `to`. Filtro vazio vale como ausente, como `limit` e `cursor`.
+  - `from` ausente ou vazio, ou `from`/`to` fora do RFC 3339, respondem 400 `validation` com o `detail` dizendo qual, sem `errors` (como `limit` e `cursor`).
+  - `resource_type`, `resource_id` e `actor_id` comparam por igualdade. Um `actor_id` que não é UUID não casa com linha nenhuma: página vazia, não 400.
 - Ordem por (`occurred_at`, `id`) desc, com o cursor de `foundation`. Índice (`project`, `occurred_at`, `id`).
-- Item: `{id, occurred_at, actor: {type, id}, action, resource_type, resource_id, before, after}`.
+- Item: `{id, occurred_at, actor: {type, id}, action, resource_type, resource_id, before, after}`. O `id` é o inteiro da linha; `before`/`after` vêm como o JSON gravado, `null` onde a coluna é `NULL`.
 
 ## Postgres
 

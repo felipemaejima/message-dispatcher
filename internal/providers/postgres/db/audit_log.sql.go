@@ -40,3 +40,82 @@ func (q *Queries) CreateAuditEntry(ctx context.Context, arg CreateAuditEntryPara
 	)
 	return err
 }
+
+const listAuditEntries = `-- name: ListAuditEntries :many
+SELECT id, occurred_at, actor_type, actor_id, action, resource_type, resource_id, before, after
+FROM audit_log
+WHERE project = $1
+  AND occurred_at >= $2 AND occurred_at < $3
+  AND ($4::text = '' OR resource_type = $4)
+  AND ($5::text = '' OR resource_id = $5)
+  AND ($6::uuid IS NULL OR actor_id = $6)
+  AND ($7::bigint = 0 OR (occurred_at, id) < ($8::timestamptz, $7))
+ORDER BY occurred_at DESC, id DESC
+LIMIT $9
+`
+
+type ListAuditEntriesParams struct {
+	Project         string
+	OccurredFrom    pgtype.Timestamptz
+	OccurredTo      pgtype.Timestamptz
+	ResourceType    string
+	ResourceID      string
+	ActorID         pgtype.UUID
+	AfterID         int64
+	AfterOccurredAt pgtype.Timestamptz
+	MaxRows         int32
+}
+
+type ListAuditEntriesRow struct {
+	ID           int64
+	OccurredAt   pgtype.Timestamptz
+	ActorType    string
+	ActorID      pgtype.UUID
+	Action       string
+	ResourceType string
+	ResourceID   string
+	Before       []byte
+	After        []byte
+}
+
+// Newest first, by the index (project, occurred_at, id). An empty text filter and
+// a NULL actor_id match any; after_id 0 is the first page.
+func (q *Queries) ListAuditEntries(ctx context.Context, arg ListAuditEntriesParams) ([]ListAuditEntriesRow, error) {
+	rows, err := q.db.Query(ctx, listAuditEntries,
+		arg.Project,
+		arg.OccurredFrom,
+		arg.OccurredTo,
+		arg.ResourceType,
+		arg.ResourceID,
+		arg.ActorID,
+		arg.AfterID,
+		arg.AfterOccurredAt,
+		arg.MaxRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAuditEntriesRow
+	for rows.Next() {
+		var i ListAuditEntriesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.OccurredAt,
+			&i.ActorType,
+			&i.ActorID,
+			&i.Action,
+			&i.ResourceType,
+			&i.ResourceID,
+			&i.Before,
+			&i.After,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

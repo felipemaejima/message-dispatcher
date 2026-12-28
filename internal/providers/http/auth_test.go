@@ -65,15 +65,13 @@ func testServices() Services {
 	for i := 119; i >= 0; i-- {
 		projects.Stored = append(projects.Stored, domain.Project{Slug: fmt.Sprintf("p%03d", i), CreatedAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)})
 	}
-	return Services{Keys: keys, Projects: application.NewProjects(projects)}
+	return Services{Keys: keys, Projects: application.NewProjects(projects), AuditLog: &portstest.AuditLog{}}
 }
 
-// withProjectRoutes adds, only in the test, a Project route per scope: the only
-// real one, GET /v1/audit-log, arrives with its own ticket.
-func withProjectRoutes(r *gin.Engine, s Services) *gin.Engine {
-	ok := func(c *gin.Context) { c.Status(http.StatusNoContent) }
-	r.GET("/v1/test/publish", authenticate(s.Keys), projectKeyCovering(domain.ScopePublish), ok)
-	r.GET("/v1/test/manage", authenticate(s.Keys), projectKeyCovering(domain.ScopeManage), ok)
+// withPublishRoute adds, only in the test, a publish route: the real ones arrive
+// with the specs that own them. GET /v1/audit-log is the real manage route.
+func withPublishRoute(r *gin.Engine, s Services) *gin.Engine {
+	r.GET("/v1/test/publish", authenticate(s.Keys), projectKeyCovering(domain.ScopePublish), func(c *gin.Context) { c.Status(http.StatusNoContent) })
 	return r
 }
 
@@ -132,20 +130,21 @@ func TestIntegratedSystemWithAProjectKeyCannotReachTheProjectsRoutes(t *testing.
 
 func TestCallerReachesAProjectRouteOnlyWithAProjectKeyWhoseScopeCoversIt(t *testing.T) {
 	s := testServices()
-	r := withProjectRoutes(router(newTestLogger(), s), s)
+	r := withPublishRoute(router(newTestLogger(), s), s)
+	const manage = "/v1/audit-log?from=2026-01-01T00:00:00Z"
 	for _, c := range []struct {
 		path, key string
 		want      int
 	}{
-		{"/v1/test/manage", instanceKey, http.StatusForbidden},
+		{manage, instanceKey, http.StatusForbidden},
 		{"/v1/test/publish", instanceKey, http.StatusForbidden},
-		{"/v1/test/manage", publishKey, http.StatusForbidden},
+		{manage, publishKey, http.StatusForbidden},
 		{"/v1/test/publish", manageKey, http.StatusForbidden},
-		{"/v1/test/manage", manageKey, http.StatusNoContent},
+		{manage, manageKey, http.StatusOK},
 		{"/v1/test/publish", publishKey, http.StatusNoContent},
-		{"/v1/test/manage", adminKey, http.StatusNoContent},
+		{manage, adminKey, http.StatusOK},
 		{"/v1/test/publish", adminKey, http.StatusNoContent},
-		{"/v1/test/manage", revokedProjectKey, http.StatusUnauthorized},
+		{manage, revokedProjectKey, http.StatusUnauthorized},
 	} {
 		w := get(r, c.path, "Bearer "+c.key)
 

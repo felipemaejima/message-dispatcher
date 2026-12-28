@@ -89,6 +89,64 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Problem"
+  /audit-log:
+    get:
+      summary: Lista a auditoria do Project da chave, da mais nova para a mais antiga
+      description: |
+        So Project key manage ou admin. O Project e sempre o da chave, nunca de header
+        ou query. Traz tambem o que a Instance key fez no Project. Ordem por
+        (occurred_at, id) desc. O intervalo e from <= occurred_at < to; filtro vazio
+        vale como ausente. from ausente, ou from/to fora do RFC 3339: 400 validation.
+      security:
+        - bearer: []
+      parameters:
+        - name: from
+          in: query
+          required: true
+          description: Inicio do intervalo, inclusivo
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          description: Fim do intervalo, exclusivo; padrao agora
+          schema:
+            type: string
+            format: date-time
+        - name: resource_type
+          in: query
+          description: project, project_key, ...
+          schema:
+            type: string
+        - name: resource_id
+          in: query
+          schema:
+            type: string
+        - name: actor_id
+          in: query
+          description: O id da chave que escreveu; um valor que nao e UUID nao casa com linha nenhuma
+          schema:
+            type: string
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/cursor"
+      responses:
+        "200":
+          description: Pagina da auditoria
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - properties:
+                      data:
+                        items:
+                          $ref: "#/components/schemas/AuditItem"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
 components:
   securitySchemes:
     bearer:
@@ -129,6 +187,36 @@ components:
           schema:
             $ref: "#/components/schemas/Problem"
   schemas:
+    AuditItem:
+      type: object
+      required: [id, occurred_at, actor, action, resource_type, resource_id, before, after]
+      properties:
+        id:
+          type: integer
+        occurred_at:
+          type: string
+          format: date-time
+        actor:
+          type: object
+          required: [type, id]
+          properties:
+            type:
+              type: string
+              enum: [instance_key, project_key]
+            id:
+              type: string
+              format: uuid
+        action:
+          type: string
+          description: create, revoke, update, delete
+        resource_type:
+          type: string
+        resource_id:
+          type: string
+        before:
+          description: O recurso antes da escrita, sem segredos; null numa criacao
+        after:
+          description: O recurso depois da escrita, sem segredos; null numa remocao
     Project:
       type: object
       required: [slug, created_at]

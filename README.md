@@ -51,11 +51,12 @@ message-dispatcher/
 │   │   ├── instance_keys.go                # Cria, lista e revoga Instance keys
 │   │   └── projects.go                     # Cria (com a linha de auditoria) e lista os Projects
 │   ├── domain/
-│   │   ├── audit.go                        # Entrada de auditoria e o ator de uma escrita
+│   │   ├── audit.go                        # Entrada e item da auditoria, e o ator de uma escrita
 │   │   ├── key.go                          # Formato, hash, prefix e escopo das chaves
 │   │   ├── notification.go                 # Entidade central do domínio
 │   │   └── project.go                      # Project e a regra do slug
 │   ├── ports/
+│   │   ├── audit_log.go                    # Interface: leitura da auditoria
 │   │   ├── consumer.go                     # Interface: broker de filas
 │   │   ├── keys.go                         # Interface: persistência das chaves
 │   │   ├── notifier.go                     # Interface: serviço de disparo
@@ -73,7 +74,7 @@ message-dispatcher/
 │       │       └── notifier_integration_test.go
 │       └── postgres/
 │           ├── migrate.go                  # Subcomando migrate (goose)
-│           ├── audit.go                    # Escrita + linha de audit_log numa transação
+│           ├── audit.go                    # Escrita + linha de audit_log numa transação; leitura da auditoria
 │           ├── keys.go                     # Pool (pgxpool) e implementação do port de chaves
 │           ├── projects.go                 # Implementação do port de Projects
 │           ├── migrations/                 # Migrations SQL embutidas no binário
@@ -221,6 +222,18 @@ curl -H "Authorization: Bearer $key" -d '{"slug": "acme"}' localhost:8080/v1/pro
 `^[a-z0-9-]{1,64}$` responde 400 `validation` e slug repetido, 409 `already-exists`. Toda
 escrita da API de gestão grava, na mesma transação, a sua linha no `audit_log`: quem
 escreveu (o tipo e o `id` da chave), a ação, o recurso e o antes e depois, sem segredos.
+
+```bash
+curl -H "Authorization: Bearer $project_key" "localhost:8080/v1/audit-log?from=2026-01-01T00:00:00Z"
+```
+
+`GET /v1/audit-log`, com uma Project key `manage` ou `admin`, pagina a auditoria do Project
+da chave (inclusive o que a Instance key fez nele), da mais nova para a mais antiga. O
+Project é sempre o da chave. `from` é obrigatório e, com `to` (padrão agora), dá o
+intervalo `from` ≤ `occurred_at` < `to`, em RFC 3339; sem `from`, ou com data fora do
+formato, a resposta é 400 `validation`. `resource_type`, `resource_id` e `actor_id`
+filtram por igualdade. Cada item é `{id, occurred_at, actor: {type, id}, action,
+resource_type, resource_id, before, after}`.
 
 Quem contribui escreve o `docs/api/openapi.yaml` à mão, junto com a rota: um teste
 unitário falha quando uma rota não tem path no arquivo, ou um path não tem rota.

@@ -19,7 +19,7 @@ Cada spec acrescenta aqui os `type`s que usa.
 
 ## validation
 
-**400.** O request não passa. Num `limit` fora de 1–500 ou num `cursor` que não decodifica ou veio de outros filtros, o `detail` diz qual, sem `errors`. Num corpo com JSON malformado, campo desconhecido, ou uma regra de forma ou de invariante quebrada, a extensão `errors` lista cada erro, com o caminho JSON do campo em `field` e a regra em `rule`:
+**400.** O request não passa. Num `limit` fora de 1–500, num `cursor` que não decodifica ou veio de outros filtros, ou num `from`/`to` ausente ou fora do RFC 3339 (`GET /v1/audit-log`), o `detail` diz qual, sem `errors`. Num corpo com JSON malformado, campo desconhecido, ou uma regra de forma ou de invariante quebrada, a extensão `errors` lista cada erro, com o caminho JSON do campo em `field` e a regra em `rule`:
 
 ```json
 {
@@ -39,7 +39,7 @@ JSON malformado (sintaxe, tipo errado, corpo vazio, algo depois do valor) vem co
 
 ## forbidden
 
-**403.** A chave autentica, mas não serve para a rota: Project key numa rota da Instance key (`/projects`), Instance key numa rota de Project, ou Project key de escopo que não cobre o exigido (`admin` cobre `publish` e `manage`). O `detail` diz o que a rota aceita.
+**403.** A chave autentica, mas não serve para a rota: Project key numa rota da Instance key (`/projects`), Instance key numa rota de Project (`/audit-log`), ou Project key de escopo que não cobre o exigido (`admin` cobre `publish` e `manage`). O `detail` diz o que a rota aceita.
 
 ## not-found
 
