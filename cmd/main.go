@@ -141,7 +141,14 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 	}
 
 	logger := newLogger(stdout, level)
-	srv := &http.Server{Addr: ":8080", Handler: httpapi.New(logger), ReadHeaderTimeout: 10 * time.Second}
+	// Timeouts bound a slow or idle client: the body is at most 1 MiB, so 30 s to read it is ample.
+	srv := &http.Server{
+		Addr:              ":8080",
+		Handler:           httpapi.New(logger),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
 	logger.Info("api started", "version", version, "addr", srv.Addr)
 
 	failed := make(chan error, 1)

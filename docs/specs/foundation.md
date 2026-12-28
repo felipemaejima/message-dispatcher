@@ -44,6 +44,7 @@ Valem para toda rota pública que as specs seguintes criarem. Nesta spec, a úni
   - `http.ErrAbortHandler` volta a subir com `panic`: é a convenção do `net/http` para abortar a resposta sem registrar o panic.
 - **Handler que devolve erro**: um adaptador de poucas linhas transforma `func(*gin.Context) error` em `gin.HandlerFunc` e converte o erro em Problem Details. É o único caminho de erro dos handlers.
 - **Prefixo `/v1`** em toda rota pública. A versão da API é independente do `version: 2` da Publication na fila.
+- **Timeouts**: o `http.Server` do `serve` tem `ReadHeaderTimeout` de 10 s, `ReadTimeout` de 30 s e `IdleTimeout` de 120 s, para que um cliente lento ou ocioso não segure conexões sem prazo.
 - **Porta**: o `serve` escuta em `:8080` no container. O host publica em `${API_BIND:-127.0.0.1}:${API_PORT:-8080}`.
 - **Caminho**: `UseRawPath` + `UnescapePathValues` ligados, para que um segmento URL-escaped (`a%2Fb`) chegue ao handler como `a/b`. Quem precisa disso é o `external_id`, de `recipients-groups`.
 - **JSON**: `snake_case`, timestamps em RFC 3339.
