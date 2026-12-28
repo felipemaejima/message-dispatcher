@@ -1,10 +1,9 @@
 package http
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
-	"log/slog"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,30 +12,6 @@ import (
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
 	"github.com/gin-gonic/gin"
 )
-
-func TestIntegratedSystemHittingAPanicGets500WithoutTheInternalDetail(t *testing.T) {
-	var logs bytes.Buffer
-	r := router(slog.New(slog.NewJSONHandler(&logs, nil)))
-	r.GET("/v1/panic", func(*gin.Context) { panic("api_key=re_s3cret") })
-	req := httptest.NewRequest(http.MethodGet, "/v1/panic", nil)
-	req.Header.Set("X-Request-Id", "req-panic")
-
-	w := do(r, req)
-
-	if w.Code != http.StatusInternalServerError {
-		t.Errorf("status %d, want 500", w.Code)
-	}
-	body := problemBody(t, w)
-	if body["type"] != problemsURL+"internal" || body["detail"] != nil || body["request_id"] != "req-panic" {
-		t.Errorf("body %v, want internal without detail, with request_id", body)
-	}
-	if strings.Contains(w.Body.String(), "s3cret") || strings.Contains(w.Body.String(), "goroutine") {
-		t.Errorf("body leaks the panic: %s", w.Body.String())
-	}
-	if !strings.Contains(logs.String(), "re_s3cret") || !strings.Contains(logs.String(), "body_test.go") {
-		t.Errorf("operator cannot find the panic and its stack in the log: %s", logs.String())
-	}
-}
 
 // recipientsRequest stands for a request body of a later spec.
 type recipientsRequest struct {
@@ -67,6 +42,28 @@ func TestIntegratedSystemSendingABodyOver1MiBGets413(t *testing.T) {
 	}
 }
 
+func TestIntegratedSystemPaddingAValidBodyPast1MiBGets413(t *testing.T) {
+	w := post(`{"name":"a"}` + strings.Repeat(" ", 1<<20))
+
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Errorf("status %d, want 413", w.Code)
+	}
+}
+
+func TestIntegratedSystemSendingOver1MiBToARouteReadingTheRawBodyGets413(t *testing.T) {
+	r := newTestRouter()
+	r.POST("/v1/webhook", handle(func(c *gin.Context) error {
+		_, err := io.ReadAll(c.Request.Body)
+		return err
+	}))
+
+	w := do(r, httptest.NewRequest(http.MethodPost, "/v1/webhook", strings.NewReader(strings.Repeat("x", 1<<20+1))))
+
+	if body := problemBody(t, w); w.Code != http.StatusRequestEntityTooLarge || body["type"] != problemsURL+"payload-too-large" {
+		t.Errorf("status %d, body %v, want 413 payload-too-large", w.Code, body)
+	}
+}
+
 func TestIntegratedSystemSendingABodyOfExactly1MiBIsAccepted(t *testing.T) {
 	prefix, suffix := `{"name":"`, `"}`
 	w := post(prefix + strings.Repeat("x", 1<<20-len(prefix)-len(suffix)) + suffix)
@@ -91,7 +88,7 @@ func validationErrors(t *testing.T, w *httptest.ResponseRecorder) string {
 }
 
 func TestIntegratedSystemSendingMalformedJSONGetsOneErrorWithoutField(t *testing.T) {
-	for _, body := range []string{``, `{"name":`, `{"name": 1}`, `[]`} {
+	for _, body := range []string{``, `{"name":`, `{"name": 1}`, `[]`, `{"name":"a"} xyz`, `{"name":"a"}{}`} {
 		if got := validationErrors(t, post(body)); got != `[{"rule":"json"}]` {
 			t.Errorf("body %q: errors %s, want one json error without field", body, got)
 		}

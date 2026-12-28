@@ -6,26 +6,14 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"reflect"
 	"regexp"
-	"strings"
 	"time"
 
 	"github.com/felipemaejima/message-dispatcher/docs/api"
 	"github.com/gin-gonic/gin"
-	"github.com/gin-gonic/gin/binding"
-	"github.com/go-playground/validator/v10"
 )
 
-func init() {
-	gin.SetMode(gin.ReleaseMode) // no debug lines in the JSON log
-	binding.EnableDecoderDisallowUnknownFields = true
-	// errors[].field is the JSON path, not the Go one
-	binding.Validator.Engine().(*validator.Validate).RegisterTagNameFunc(func(f reflect.StructField) string {
-		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
-		return name
-	})
-}
+func init() { gin.SetMode(gin.ReleaseMode) } // no debug lines in the JSON log
 
 // New returns the API handler.
 func New(logger *slog.Logger) http.Handler { return router(logger) }

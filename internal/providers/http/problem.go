@@ -5,11 +5,9 @@ import (
 	"fmt"
 	"net/http"
 	"runtime/debug"
-	"strings"
 
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
 	"github.com/gin-gonic/gin"
-	"github.com/go-playground/validator/v10"
 )
 
 const problemsDoc = "https://github.com/felipemaejima/message-dispatcher/blob/main/docs/api/problems.md#"
@@ -48,8 +46,8 @@ func invalid(errs ...domain.FieldError) problem {
 func (p problem) Error() string { return p.Type + ": " + p.Detail }
 
 // handle is the only error path of a handler: a problem keeps its status,
-// domain.FieldErrors is a 400 validation, any other error is a 500 whose message
-// reaches the log, never the body.
+// domain.FieldErrors is a 400 validation, a body over the cap is a 413, any other
+// error is a 500 whose message reaches the log, never the body.
 func handle(h func(*gin.Context) error) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if err := h(c); err != nil {
@@ -72,10 +70,13 @@ func recovery(c *gin.Context) {
 func abort(c *gin.Context, err error) {
 	var p problem
 	var broken domain.FieldErrors
+	var tooLarge *http.MaxBytesError
 	switch {
 	case errors.As(err, &p):
 	case errors.As(err, &broken):
 		p = invalid(broken...)
+	case errors.As(err, &tooLarge): // the body passed limitBody's cap
+		p = newProblem(http.StatusRequestEntityTooLarge, slugPayloadTooLarge, "")
 	default:
 		_ = c.Error(err)
 		p = newProblem(http.StatusInternalServerError, slugInternal, "")
@@ -83,34 +84,4 @@ func abort(c *gin.Context, err error) {
 	p.RequestID = c.GetString(requestIDKey)
 	c.Header("Content-Type", "application/problem+json")
 	c.AbortWithStatusJSON(p.Status, p)
-}
-
-// maxBody caps every request body.
-const maxBody = 1 << 20
-
-func limitBody(c *gin.Context) {
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBody)
-}
-
-// bind decodes the JSON body into v and checks its binding tags.
-func bind(c *gin.Context, v any) error {
-	err := c.ShouldBindJSON(v)
-	var tooLarge *http.MaxBytesError
-	var broken validator.ValidationErrors
-	switch {
-	case err == nil:
-		return nil
-	case errors.As(err, &tooLarge):
-		return newProblem(http.StatusRequestEntityTooLarge, slugPayloadTooLarge, "")
-	case errors.As(err, &broken):
-		errs := make([]domain.FieldError, len(broken))
-		for i, e := range broken {
-			_, path, _ := strings.Cut(e.Namespace(), ".") // drops the Go struct name
-			errs[i] = domain.FieldError{Field: path, Rule: e.Tag()}
-		}
-		return invalid(errs...)
-	case strings.HasPrefix(err.Error(), "json: unknown field "):
-		return invalid(domain.FieldError{Rule: "unknown"})
-	}
-	return invalid(domain.FieldError{Rule: "json"})
 }

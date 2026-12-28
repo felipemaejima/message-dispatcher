@@ -121,6 +121,30 @@ func TestIntegratedSystemHittingAnInternalFailureGets500WithoutTheInternalMessag
 	}
 }
 
+func TestIntegratedSystemHittingAPanicGets500WithoutTheInternalDetail(t *testing.T) {
+	var logs bytes.Buffer
+	r := router(slog.New(slog.NewJSONHandler(&logs, nil)))
+	r.GET("/v1/panic", func(*gin.Context) { panic("api_key=re_s3cret") })
+	req := httptest.NewRequest(http.MethodGet, "/v1/panic", nil)
+	req.Header.Set("X-Request-Id", "req-panic")
+
+	w := do(r, req)
+
+	if w.Code != http.StatusInternalServerError {
+		t.Errorf("status %d, want 500", w.Code)
+	}
+	body := problemBody(t, w)
+	if body["type"] != problemsURL+"internal" || body["detail"] != nil || body["request_id"] != "req-panic" {
+		t.Errorf("body %v, want internal without detail, with request_id", body)
+	}
+	if strings.Contains(w.Body.String(), "s3cret") || strings.Contains(w.Body.String(), "goroutine") {
+		t.Errorf("body leaks the panic: %s", w.Body.String())
+	}
+	if !strings.Contains(logs.String(), "re_s3cret") || !strings.Contains(logs.String(), "router_test.go") {
+		t.Errorf("operator cannot find the panic and its stack in the log: %s", logs.String())
+	}
+}
+
 func TestIntegratedSystemGetsTheProblemAHandlerChose(t *testing.T) {
 	r := newTestRouter()
 	r.GET("/v1/conflict", handle(func(*gin.Context) error {

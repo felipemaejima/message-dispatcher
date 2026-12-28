@@ -44,7 +44,7 @@ Valem para toda rota pública que as specs seguintes criarem. Nesta spec, a úni
 - **Caminho**: `UseRawPath` + `UnescapePathValues` ligados, para que um segmento URL-escaped (`a%2Fb`) chegue ao handler como `a/b`. Quem precisa disso é o `external_id`, de `recipients-groups`.
 - **JSON**: `snake_case`, timestamps em RFC 3339.
 - **Corpo**:
-  - até 1 MiB em toda rota (`http.MaxBytesReader`), com 413 acima disso;
+  - até 1 MiB em toda rota (`http.MaxBytesReader`), com 413 acima disso, também no handler que lê o corpo cru e devolve o erro da leitura;
   - campo desconhecido responde 400 (`DisallowUnknownFields`), em toda rota;
   - a fila continua tolerante a campo desconhecido, porque isso é do `Consumer`, não da API.
 - **`X-Request-Id`**:
@@ -59,7 +59,7 @@ Valem para toda rota pública que as specs seguintes criarem. Nesta spec, a úni
 - O `detail` nunca ecoa Address, `data`, `external_id` nem credencial.
 - **Validação**: os erros do validador do Gin (`validator.ValidationErrors`) e os de `internal/domain` caem no mesmo `errors: [{"field": "to[3].external_id", "rule": "required"}]`. O `field` é o caminho JSON (`RegisterTagNameFunc` com a tag `json`), nunca o nome do struct Go, e a `rule` é a tag do validador (`required`, `max`…).
   - O erro de `internal/domain` é o `domain.FieldErrors` (lista de `{Field, Rule}`), que o core devolve sem conhecer HTTP.
-  - JSON malformado (sintaxe, tipo errado, corpo vazio) vira um erro só, sem `field`: `{"rule": "json"}`.
+  - JSON malformado (sintaxe, tipo errado, corpo vazio, algo depois do valor) vira um erro só, sem `field`: `{"rule": "json"}`.
   - Campo desconhecido também vira um erro só, sem `field`, com `rule` `unknown`: o decodificador só dá o nome da chave, não o caminho.
   - Nenhuma mensagem do decodificador ou do validador vai para o `detail`, porque elas trazem nomes de struct Go e trechos do corpo.
 - **Divisão do trabalho**: a forma (obrigatório, tipo, tamanho) fica nas tags `binding:` dos structs de request. As invariantes ficam em `internal/domain`, chamadas pela `application`, valendo igual para HTTP, CLI e fila.
