@@ -55,7 +55,7 @@ func testNotifiers() map[string]ports.Notifier {
 
 // withChannels returns a router whose Channels are the fake store given and
 // which also knows globexKey.
-func withChannels(channels *portstest.Channels) *gin.Engine {
+func withChannels(channels ports.Channels) *gin.Engine {
 	s := testServices()
 	keys := s.Keys.(*portstest.Keys)
 	keys.Stored = append(keys.Stored, portstest.Key{Key: domain.Key{ID: "00000000-0000-0000-0000-000000000099", Project: "globex",
@@ -601,6 +601,53 @@ func TestIntegratedSystemWithAChannelOfAProviderOutOfTheRegistryMayOnlyRelabelRe
 	}
 	if w := deleteAs(r, "/v1/channels/load", "Bearer "+manageKey); w.Code != http.StatusNoContent {
 		t.Errorf("delete: status %d, body %s, want 204", w.Code, w.Body.String())
+	}
+}
+
+// racedChannels runs race once, right after the first read of a Channel: another
+// request writing between a PATCH's read and its write.
+type racedChannels struct {
+	*portstest.Channels
+	race func()
+}
+
+func (c *racedChannels) Channel(ctx context.Context, project, name string) (domain.Channel, error) {
+	ch, err := c.Channels.Channel(ctx, project, name)
+	if race := c.race; race != nil {
+		c.race = nil
+		race()
+	}
+	return ch, err
+}
+
+func TestIntegratedSystemPatchingAChannelAnotherPatchChangedMeanwhileIsCheckedAgainstTheNewOne(t *testing.T) {
+	channels := &racedChannels{Channels: &portstest.Channels{Stored: []domain.Channel{storedChannel("acme", "email")}}}
+	r := withChannels(channels)
+	channels.race = func() {
+		if w := patchAs(r, "/v1/channels/email", "Bearer "+manageKey, `{"provider": "bare", "settings": {}, "credentials": {}}`); w.Code != http.StatusOK {
+			t.Fatalf("competing repoint: status %d, body %s, want 200", w.Code, w.Body.String())
+		}
+	}
+
+	w := patchAs(r, "/v1/channels/email", "Bearer "+manageKey, `{"settings": {"from": "x@y"}}`)
+
+	if got := fieldErrors(t, w); w.Code != http.StatusUnprocessableEntity || !slices.Equal(got, []string{"settings.from unknown"}) {
+		t.Errorf("status %d, body %s, want 422 settings.from unknown, decided on the repointed Channel", w.Code, w.Body.String())
+	}
+	if stored := channels.Stored[0]; stored.Provider != "bare" || len(stored.Settings) != 0 || len(channels.Audit) != 1 {
+		t.Errorf("stored %+v, audit %d entries, want the competing repoint alone", stored, len(channels.Audit))
+	}
+}
+
+func TestIntegratedSystemPatchingAChannelLastWrittenByAReplicaWithItsClockAheadStillMovesUpdatedAtForward(t *testing.T) {
+	ahead := storedChannel("acme", "email")
+	ahead.UpdatedAt = time.Now().UTC().Add(time.Hour).Truncate(time.Microsecond)
+	channels := &portstest.Channels{Stored: []domain.Channel{ahead}}
+
+	w := patchAs(withChannels(channels), "/v1/channels/email", "Bearer "+manageKey, `{"address_label": "phone"}`)
+
+	if want := ahead.UpdatedAt.Add(time.Microsecond); w.Code != http.StatusOK || !channels.Stored[0].UpdatedAt.Equal(want) {
+		t.Errorf("status %d, updated_at %v, want 200 and %v, 1µs past the one read", w.Code, channels.Stored[0].UpdatedAt, want)
 	}
 }
 

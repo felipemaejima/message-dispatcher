@@ -16,12 +16,13 @@ ORDER BY name
 LIMIT sqlc.arg(max_rows);
 
 -- name: UpdateChannel :execrows
--- A NULL credentials keeps the stored blob.
+-- A NULL credentials keeps the stored blob. Only while updated_at is the one
+-- read: a write in between wins, and the PATCH starts over from it.
 UPDATE channels
 SET provider = sqlc.arg(provider), address_label = sqlc.arg(address_label), settings = sqlc.arg(settings),
     credentials = COALESCE(sqlc.narg(credentials), credentials), rate_limit = sqlc.narg(rate_limit),
     credentials_updated_at = sqlc.arg(credentials_updated_at), updated_at = sqlc.arg(updated_at)
-WHERE project = sqlc.arg(project) AND name = sqlc.arg(name);
+WHERE project = sqlc.arg(project) AND name = sqlc.arg(name) AND updated_at = sqlc.arg(read);
 
 -- name: DeleteChannel :execrows
 DELETE FROM channels

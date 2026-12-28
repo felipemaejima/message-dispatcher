@@ -2,6 +2,7 @@ package ports
 
 import (
 	"context"
+	"time"
 
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
 )
@@ -19,10 +20,11 @@ type Channels interface {
 	// after after, by name in byte order.
 	ListChannels(ctx context.Context, project, after string, limit int) ([]domain.Channel, error)
 	// UpdateChannel stores channel over the one of its Project and name, with its
-	// audit entry, together or neither, and returns ErrNotFound when there is
-	// none. It writes the credentials only when newCredentials: else it keeps
-	// the stored ones as they are, also unreadable ones.
-	UpdateChannel(ctx context.Context, channel domain.Channel, newCredentials bool, audit domain.AuditEntry) error
+	// audit entry, together or neither, only while the stored UpdatedAt is read:
+	// else, changed or deleted since, it writes nothing and returns ErrChanged.
+	// It writes the credentials only when newCredentials: else it keeps the
+	// stored ones as they are, also unreadable ones.
+	UpdateChannel(ctx context.Context, channel domain.Channel, read time.Time, newCredentials bool, audit domain.AuditEntry) error
 	// DeleteChannel removes the Channel name of project, with its audit entry,
 	// together or neither, and returns ErrNotFound when there is none.
 	DeleteChannel(ctx context.Context, project, name string, audit domain.AuditEntry) error

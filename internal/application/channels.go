@@ -2,6 +2,8 @@ package application
 
 import (
 	"context"
+	"errors"
+	"time"
 
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
 	"github.com/felipemaejima/message-dispatcher/internal/ports"
@@ -109,9 +111,8 @@ type ChannelPatch struct {
 // swap without settings and credentials, and domain.InvalidConfiguration when
 // patch swaps provider or touches settings or credentials and the Provider
 // refuses the result or the current credentials, needed and not sent, are
-// unreadable.
-// ponytail: last write wins; two overlapping PATCHes may store a mix neither
-// validated. Write with UPDATE … WHERE updated_at is the one read if it bites.
+// unreadable. When another write lands between its read and its write, it
+// starts over from the fresh Channel, until it writes or ctx ends.
 func (s *Channels) Update(ctx context.Context, actor domain.Key, project, name string, patch ChannelPatch) (domain.Channel, error) {
 	if !domain.ValidChannelName(name) {
 		return domain.Channel{}, ports.ErrNotFound
@@ -119,6 +120,20 @@ func (s *Channels) Update(ctx context.Context, actor domain.Key, project, name s
 	if broken := outOfRule(patch.AddressLabel, patch.RateLimit); broken != nil {
 		return domain.Channel{}, broken
 	}
+	for {
+		channel, err := s.update(ctx, actor, project, name, patch)
+		if !errors.Is(err, ports.ErrChanged) {
+			return channel, err
+		}
+		if err := ctx.Err(); err != nil {
+			return domain.Channel{}, err
+		}
+	}
+}
+
+// update is one read, merge, validation and write of Update; ports.ErrChanged
+// means another write won in between.
+func (s *Channels) update(ctx context.Context, actor domain.Key, project, name string, patch ChannelPatch) (domain.Channel, error) {
 	current, err := s.channels.Channel(ctx, project, name)
 	if err != nil || patch == (ChannelPatch{}) {
 		return current, err
@@ -134,7 +149,12 @@ func (s *Channels) Update(ctx context.Context, actor domain.Key, project, name s
 	if broken != nil {
 		return domain.Channel{}, broken
 	}
+	// Past the one read even on a clock behind it, so no write repeats the
+	// updated_at another write is conditioned on.
 	at := now()
+	if !at.After(current.UpdatedAt) {
+		at = current.UpdatedAt.Add(time.Microsecond)
+	}
 	channel := current
 	if swap {
 		channel.Provider = *patch.Provider
@@ -159,7 +179,7 @@ func (s *Channels) Update(ctx context.Context, actor domain.Key, project, name s
 	channel.UpdatedAt = at
 	audit := domain.AuditEntry{Project: project, Actor: domain.ActorOf(actor), Action: domain.ActionUpdate,
 		ResourceType: domain.ResourceChannel, ResourceID: name, Before: current, After: channel, OccurredAt: at}
-	if err := s.channels.UpdateChannel(ctx, channel, patch.Credentials != nil, audit); err != nil {
+	if err := s.channels.UpdateChannel(ctx, channel, current.UpdatedAt, patch.Credentials != nil, audit); err != nil {
 		return domain.Channel{}, err
 	}
 	return channel, nil
