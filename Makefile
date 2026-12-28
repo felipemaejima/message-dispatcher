@@ -43,6 +43,10 @@ migrate: ## Roda o migrate
 instance-key: ## Cria, lista ou revoga Instance keys (ARGS=create | list | "revoke <id>")
 	@$(COMPOSE) run --rm migrate instance-key $(ARGS)
 
+# O api e o servico que tem a CREDENTIALS_KEY e a CREDENTIALS_KEY_PREVIOUS.
+rotate-credentials: ## Recifra as credenciais de Channel com a CREDENTIALS_KEY (rotacao)
+	$(COMPOSE) run --rm api rotate-credentials
+
 # --- go (tudo em container) -------------------------------------------------
 
 test: ## Testes unitarios (sem rede, sem e-mail real)
@@ -87,4 +91,4 @@ shell: ## Abre um shell no container Go
 clean: ## Limpa binarios e cache de build
 	rm -rf bin .cache
 
-.PHONY: help up down logs migrate instance-key sqlc test test-integration vet tidy deps build shell clean
+.PHONY: help up down logs migrate instance-key rotate-credentials sqlc test test-integration vet tidy deps build shell clean

@@ -14,3 +14,12 @@ FROM channels
 WHERE project = sqlc.arg(project) AND name > sqlc.arg(after)
 ORDER BY name
 LIMIT sqlc.arg(max_rows);
+
+-- name: AllChannelCredentials :many
+-- rotate-credentials: every Channel's blob, in every Project.
+SELECT project, name, credentials FROM channels;
+
+-- name: RotateChannelCredentials :execrows
+-- Only while the blob is still the one read: a PATCH in between wins.
+UPDATE channels SET credentials = sqlc.arg(rotated)
+WHERE project = sqlc.arg(project) AND name = sqlc.arg(name) AND credentials = sqlc.arg(read);
