@@ -27,7 +27,7 @@ Termos em [`GLOSSARY.md`](../../GLOSSARY.md). Decisões de origem, no mapa [Mapa
   - `work`: o worker, que nesta spec roda o fluxo v1 (ver [Fluxo v1 até `direct-message`](#fluxo-v1-até-direct-message));
   - `migrate`: aplica as migrations pendentes e sai.
 - **Subcomandos de outras specs**: `instance-key` (`tenancy`), `healthcheck` (`telemetry`) e `rotate-credentials` (`channels`) entram no mesmo `switch`.
-- **Config**: `os.Getenv` numa função do `main`, por subcomando, que falha no boot listando **todas** as variáveis obrigatórias que faltam, não só a primeira. Sai o `godotenv`. O `.env` chega aos containers por `env_file:` no Compose, e ao Go do `Makefile` por `--env-file`.
+- **Config**: `os.Getenv` numa função do `main`, por subcomando, que falha no boot listando **todas** as variáveis obrigatórias que faltam, não só a primeira. Sai o `godotenv`. O `.env` chega aos containers por `env_file:` no Compose, e ao Go do `Makefile` por `--env-file`, quando existe (no CI não existe).
 - **Versão**: `main.version`, preenchida no build por `-ldflags "-X main.version=…"`, com `dev` como padrão fora da release.
 - **Desligamento**:
   - `serve`: recebe SIGTERM, para de aceitar conexões e termina os requests em andamento dentro dos 10 s padrão do Compose (`http.Server.Shutdown`).
@@ -181,7 +181,7 @@ O Go continua em container `golang:1.26`, sem nada além de Docker no host.
 | `make logs` | acompanha os logs dos serviços |
 | `make migrate` | roda o serviço `migrate` (`run --rm`) |
 | `make test` | testes unitários (`-short`, sem rede) |
-| `make test-integration` | testes de integração dos adapters, rodados na rede do Compose, com `--env-file .env` e as URLs que o `compose.yml` monta (as do `.env`, se definidas), para que nenhum teste pule por URL vazia |
+| `make test-integration` | testes de integração dos adapters, rodados na rede do Compose, com o `.env`, se existir, e as URLs que o `compose.yml` monta (as do `.env`, se definidas), para que nenhum teste pule por URL vazia |
 | `make vet`, `make tidy`, `make build`, `make shell`, `make clean` | como hoje |
 | `make ci` | tudo o que o job `check` roda, na mesma ordem (ver [CI](#ci)) |
 
@@ -206,7 +206,7 @@ GitHub Actions em `.github/workflows/`, runner `ubuntu-latest`.
   6. `govulncheck`, com versão fixada.
 
   O `golangci-lint` fica fora: o `vet` basta até uma dor real aparecer.
-- **Job `integration`**: `make up` constrói a imagem (só amd64), roda o `migrate` e espera o `--wait`. Depois roda `make test-integration` contra Postgres e RabbitMQ. É também o smoke test da imagem e do `compose.yml`, então não há job de build separado no PR. Até `telemetry`, `api`/`worker` não têm healthcheck, e `running` não prova que o processo ficou de pé: um container em loop de restart também passa. O smoke test completo só vale a partir de `telemetry`. Ele cresce com as specs: o Provider `fake` entra em `channels`, os healthchecks de `api`/`worker` em `telemetry` e o Redis em `redis-broker`. Não há testcontainers-go.
+- **Job `integration`**: `make up` constrói a imagem (só amd64), roda o `migrate` e espera o `--wait`. Depois roda `make test-integration` contra Postgres e RabbitMQ, sem `.env` e sem segredo: valem as senhas padrão do `Makefile`, e o teste do Resend pula. É também o smoke test da imagem e do `compose.yml`, então não há job de build separado no PR. Até `telemetry`, `api`/`worker` não têm healthcheck, e `running` não prova que o processo ficou de pé: um container em loop de restart também passa. O smoke test completo só vale a partir de `telemetry`. Ele cresce com as specs: o Provider `fake` entra em `channels`, os healthchecks de `api`/`worker` em `telemetry` e o Redis em `redis-broker`. Não há testcontainers-go.
 - **Cadeia de suprimento e forks**:
   - só `pull_request`, nunca `pull_request_target`;
   - `permissions: contents: read` no nível do workflow;
