@@ -50,7 +50,7 @@ func resolve(t *testing.T, cache *ChannelCache, project string, names ...string)
 	t.Helper()
 	got, err := cache.Channels(context.Background(), project, names)
 	if err != nil {
-		t.Fatalf("erro resolvendo %v: %v", names, err)
+		t.Fatalf("resolving %v: %v", names, err)
 	}
 	return slices.Sorted(maps.Keys(got))
 }
@@ -62,10 +62,10 @@ func TestWorkerResolvesEveryChannelOfAPublicationInOneQuery(t *testing.T) {
 	got, err := cache.Channels(context.Background(), "acme", []string{"sms", "email", "missing", "sms"})
 
 	if err != nil || len(got) != 2 || got["email"].Credentials["api_key"] != "re_acme" || got["sms"].Provider != "fake" {
-		t.Errorf("resolveu %+v (%v), quer email e sms de acme", got, err)
+		t.Errorf("resolved %+v (%v), want email and sms of acme", got, err)
 	}
 	if want := [][]string{{"email", "missing", "sms"}}; !slices.EqualFunc(store.queries, want, slices.Equal) {
-		t.Errorf("queries %v, quer %v", store.queries, want)
+		t.Errorf("queries %v, want %v", store.queries, want)
 	}
 }
 
@@ -79,10 +79,10 @@ func TestWorkerResolvesTheSameChannelsAgainWithin30sWithoutQuerying(t *testing.T
 		got := resolve(t, cache, "acme", "missing", "email")
 
 		if want := []string{"email"}; !slices.Equal(got, want) {
-			t.Errorf("resolveu %v, quer %v", got, want)
+			t.Errorf("resolved %v, want %v", got, want)
 		}
 		if len(store.queries) != 1 {
-			t.Errorf("queries %v, quer só a primeira: o inexistente também fica guardado", store.queries)
+			t.Errorf("queries %v, want only the first: the missing name is kept too", store.queries)
 		}
 	})
 }
@@ -101,10 +101,10 @@ func TestWorkerReloadsOnlyTheChannelsLoadedMoreThan30sAgo(t *testing.T) {
 		got, err := cache.Channels(context.Background(), "acme", []string{"email", "sms"})
 
 		if err != nil || len(got) != 1 || got["sms"].Provider != "fake" {
-			t.Errorf("resolveu %+v (%v), quer sms ainda do cache e email já apagado", got, err)
+			t.Errorf("resolved %+v (%v), want sms still from the cache and email already deleted", got, err)
 		}
 		if want := [][]string{{"email"}, {"sms"}, {"email"}}; !slices.EqualFunc(store.queries, want, slices.Equal) {
-			t.Errorf("queries %v, quer %v", store.queries, want)
+			t.Errorf("queries %v, want %v", store.queries, want)
 		}
 	})
 }
@@ -122,19 +122,19 @@ func TestWorkerTreatsAChannelWithUnreadableCredentialsAsNotConfiguredAndLogsEach
 		resolve(t, cache, "acme", "email")
 
 		if want := []string{"sms"}; !slices.Equal(got, want) {
-			t.Errorf("resolveu %v, quer %v: email ilegível não está configurado", got, want)
+			t.Errorf("resolved %v, want %v: an unreadable email is not configured", got, want)
 		}
 		if len(store.queries) != 2 {
-			t.Errorf("queries %v, quer duas: o ilegível também fica guardado", store.queries)
+			t.Errorf("queries %v, want two: the unreadable one is kept too", store.queries)
 		}
 		lines := bytes.Split(bytes.TrimSpace(logs.Bytes()), []byte("\n"))
 		if len(lines) != 2 {
-			t.Fatalf("logs %q, quer um por carga", logs.String())
+			t.Fatalf("logs %q, want one per load", logs.String())
 		}
 		for _, line := range lines {
 			var entry map[string]any
 			if err := json.Unmarshal(line, &entry); err != nil || entry["level"] != "ERROR" || entry["project"] != "acme" || entry["channel"] != "email" {
-				t.Errorf("log %s (%v), quer error com project e channel", line, err)
+				t.Errorf("log %s (%v), want error with project and channel", line, err)
 			}
 		}
 	})
@@ -150,7 +150,7 @@ func TestWorkersCacheKeepsOnlyTheNamesAskedForInTheLast30s(t *testing.T) {
 		resolve(t, cache, "acme", "sms")
 
 		if got, want := slices.Collect(maps.Keys(cache.entries)), []channelKey{{"acme", "sms"}}; !slices.Equal(got, want) {
-			t.Errorf("o cache guarda %v, quer só %v: as expiradas saem no miss", got, want)
+			t.Errorf("cache holds %v, want only %v: expired entries leave on a miss", got, want)
 		}
 	})
 }
@@ -163,10 +163,10 @@ func TestWorkerTreatsANameOutOfTheRuleAsNotConfiguredWithoutAskingTheDatabase(t 
 	resolve(t, cache, "acme", "e\x00mail")
 
 	if want := []string{"email"}; !slices.Equal(got, want) {
-		t.Errorf("resolveu %v, quer %v", got, want)
+		t.Errorf("resolved %v, want %v", got, want)
 	}
 	if want := [][]string{{"email"}}; !slices.EqualFunc(store.queries, want, slices.Equal) {
-		t.Errorf("queries %v, quer %v: o banco nem guarda um NUL", store.queries, want)
+		t.Errorf("queries %v, want %v: the database does not even store a NUL", store.queries, want)
 	}
 }
 
@@ -176,11 +176,11 @@ func TestWorkerRetriesTheQueryAfterTheDatabaseFails(t *testing.T) {
 	cache := NewChannelCache(store, discardLogger())
 
 	if _, err := cache.Channels(context.Background(), "acme", []string{"email"}); err == nil {
-		t.Fatal("resolveu sem erro com o banco fora")
+		t.Fatal("resolved without error with the database down")
 	}
 	got := resolve(t, cache, "acme", "email")
 
 	if want := []string{"email"}; !slices.Equal(got, want) || len(store.queries) != 2 {
-		t.Errorf("resolveu %v com queries %v, quer %v numa segunda query: a falha não fica guardada", got, store.queries, want)
+		t.Errorf("resolved %v with queries %v, want %v in a second query: the failure is not kept", got, store.queries, want)
 	}
 }

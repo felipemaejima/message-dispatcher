@@ -109,7 +109,7 @@ func patchChannel(channels *application.Channels) gin.HandlerFunc {
 		actor, _ := principal(c)
 		ch, err := channels.Update(c.Request.Context(), actor, actor.Project, c.Param("name"), application.ChannelPatch{
 			Provider: body.Provider.ptr(), AddressLabel: body.AddressLabel.ptr(), Settings: body.Settings.ptr(),
-			Credentials: body.Credentials.ptr(), RateLimit: body.RateLimit.ptr()})
+			Credentials: body.Credentials.ptr(), RateLimit: body.RateLimit.Value, RateLimitSent: body.RateLimit.Set})
 		if err != nil {
 			return err
 		}

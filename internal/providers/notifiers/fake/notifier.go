@@ -26,6 +26,10 @@ var fields = domain.ProviderFields{
 	},
 }
 
+// maxWaitMs caps latency_ms and jitter_ms at a minute, which keeps Send's wait
+// within a time.Duration.
+const maxWaitMs = 60000
+
 // Notifier waits and fails as its Channel's settings say, all of them 0 when omitted.
 type Notifier struct{}
 
@@ -38,8 +42,8 @@ func (n *Notifier) Fields() domain.ProviderFields { return fields }
 func (n *Notifier) ValidateChannel(settings, _ map[string]any) error {
 	var broken []string
 	for _, name := range []string{"latency_ms", "jitter_ms"} {
-		if v, _ := settings[name].(float64); v < 0 || v != math.Trunc(v) {
-			broken = append(broken, "settings."+name+" must be an integer of at least 0")
+		if v, _ := settings[name].(float64); v < 0 || v > maxWaitMs || v != math.Trunc(v) {
+			broken = append(broken, "settings."+name+" must be an integer from 0 to 60000")
 		}
 	}
 	if v, _ := settings["error_rate"].(float64); v < 0 || v > 1 {
