@@ -286,7 +286,7 @@ type History interface {
 
 - `Deliveries` é a leitura do passo 4. `Record` grava numa transação a Publication (se vier), as Deliveries e as Attempts do lote, e serve às duas transações do handler. `Reject` grava a linha de `rejected_publications`.
 - **Estado final nunca muda**: o `Record` só altera uma Delivery que ainda não está em `sent`, `failed` ou `skipped`, e só altera uma Attempt ainda em `sending`. Assim, duas réplicas com a mesma Publication não trocam um `sent` por `failed`. A linha que a guarda descarta não conta nas métricas.
-- **UUIDs**: um tipo de `internal/domain` sobre `[16]byte`, com v4 (`crypto/rand`) e v5 (`crypto/sha1`) em poucas linhas de stdlib, sem dependência nova. O adapter o converte para o `uuid` do Postgres, e nenhum tipo do `pgx` atravessa o port.
+- **UUIDs**: o `uuid.UUID` do pacote `uuid` da stdlib (Go 1.27), o mesmo `[16]byte` no core, nos ports e no adapter, sem dependência nova e sem tipo próprio. O v4 vem de `uuid.New()`. O v5 do [Id da Delivery](#identidade-da-delivery) não existe na stdlib (ela traz só v4 e v7): é uma função de `internal/domain` de poucas linhas sobre `crypto/sha1`, que devolve um `uuid.UUID` com os bits de versão e variante da RFC 9562. O adapter o converte para o `uuid` do Postgres, e nenhum tipo do `pgx` atravessa o port.
 - O `Record` grava as linhas de cada tabela numa instrução só, `INSERT … SELECT FROM unnest(…)` com `ON CONFLICT`, porque o `COPY` não aceita `ON CONFLICT`. O que o sqlc não expressa fica em `pgx` à mão no mesmo adapter, como `foundation` prevê.
 - A leitura da API usa um port à parte, só de leitura, com uma função por rota de [Consulta](#consulta-pela-api).
 - O adapter também é o lugar das métricas de histórico de `telemetry`, contadas depois do commit.
