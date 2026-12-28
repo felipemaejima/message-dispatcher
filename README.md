@@ -161,6 +161,10 @@ conexões e termina os requests em andamento antes dos 10 s do Compose.
 Quem contribui escreve o `docs/api/openapi.yaml` à mão, junto com a rota: um teste
 unitário falha quando uma rota não tem path no arquivo, ou um path não tem rota.
 
+Toda listagem pagina por cursor opaco: `?limit=` (de 1 a 500, padrão 50) e a resposta
+`{"data": [...], "next_cursor": "…" | null}`, cujo `next_cursor` volta em `?cursor=`
+até vir `null`. O cursor vale só com os mesmos filtros: trocá-los responde 400.
+
 Os dados ficam em volumes nomeados e sobrevivem ao `make down`. Para zerar o
 ambiente (por exemplo, quando uma spec nova muda os argumentos da fila e o `work`
 falha com `PRECONDITION_FAILED`):
