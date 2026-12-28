@@ -1,7 +1,7 @@
 # Spec: redis-broker
 
 Última das 12 specs do v2, depois de [`flows`](flows.md). Ela traz o Redis Streams como broker alternativo ao RabbitMQ, atrás dos mesmos ports e sem mudar o pipeline:
-- a escolha do broker por `BROKER`, com cada broker no seu profile do Compose;
+- a escolha do broker por `BROKER`, com cada broker num arquivo Compose próprio;
 - o serviço `redis` no Compose, com AOF e `appendfsync always`;
 - o adapter `internal/providers/brokers/redis/`, com o `Publisher` e o `Consumer` nas duas filas (dois streams);
 - o atraso dos desfechos que devolvem a mensagem, num sorted set por stream;
@@ -14,17 +14,17 @@ Termos em [`GLOSSARY.md`](../../GLOSSARY.md) (**Publication**, **Delivery**, **A
 - [Redis Streams como broker: garantias e trade-offs vs RabbitMQ](https://github.com/felipemaejima/message-dispatcher/issues/4), com a [pesquisa](https://github.com/felipemaejima/message-dispatcher/blob/research/redis-streams-vs-rabbitmq/docs/research/redis-streams-vs-rabbitmq.md);
 - [Garantias de entrega: retry, DLQ, idempotência e falha parcial](https://github.com/felipemaejima/message-dispatcher/issues/13#issuecomment-8108066529), com o [ADR 0004](../adr/0004-application-owned-retry.md);
 - [Agendamento e prioridade de envios](https://github.com/felipemaejima/message-dispatcher/issues/23#issuecomment-8126897641), para os dois streams e o stream de origem no sorted set;
-- [Deploy: Compose em prod e Kubernetes opcional](https://github.com/felipemaejima/message-dispatcher/issues/18#issuecomment-8123900185), para os profiles, o `BROKER_BIND` e as senhas;
+- [Deploy: Compose em prod e Kubernetes opcional](https://github.com/felipemaejima/message-dispatcher/issues/18#issuecomment-8123900185), para o `BROKER_BIND` e as senhas;
 - [Contrato de telemetria: logs, métricas, tracing e health de API e worker](https://github.com/felipemaejima/message-dispatcher/issues/20#issuecomment-8125158539), para a dead-letter contada pelo próprio adapter e o `redis_exporter`;
 - [Plano de benchmark e metas de escala](https://github.com/felipemaejima/message-dispatcher/issues/17#issuecomment-8123390791) e [Metodologia e ferramentas de benchmark](https://github.com/felipemaejima/message-dispatcher/issues/7), para o S1 no Redis;
 - [CI de pull request](https://github.com/felipemaejima/message-dispatcher/issues/26#issuecomment-8127708613);
-- [Fatiamento final: ordem das specs e épicos](https://github.com/felipemaejima/message-dispatcher/issues/27#issuecomment-8127851248) e a [resolução de `foundation`](https://github.com/felipemaejima/message-dispatcher/issues/28#issuecomment-8128336780), que passou para cá o serviço Redis, os profiles, `BROKER`, `COMPOSE_PROFILES` e `REDIS_URL`.
+- [Fatiamento final: ordem das specs e épicos](https://github.com/felipemaejima/message-dispatcher/issues/27#issuecomment-8127851248) e a [resolução de `foundation`](https://github.com/felipemaejima/message-dispatcher/issues/28#issuecomment-8128336780), que passou para cá o serviço Redis, a escolha do broker no Compose, `BROKER` e `REDIS_URL`.
 
 ## Fatias
 
 O épico começa depois do épico de `flows`, porque o adapter já nasce com as duas filas e o `flow_batch`. São três tickets:
 
-1. **Escolha do broker e `Publisher`**: os profiles e o serviço `redis` no Compose, `BROKER`, `REDIS_URL` e `REDIS_PASSWORD`, a troca do adapter no `cmd/main.go`, a topologia, o `Publisher` Redis com o `Ping` do `/health`, o Redis no job `integration` e a parte do `.env.example` e do README que cabe a eles. Com `BROKER=redis`, o `serve` publica e o `work` recusa subir, avisando que o `Consumer` Redis ainda não existe.
+1. **Escolha do broker e `Publisher`**: os arquivos Compose por broker, com o serviço `redis`, `BROKER`, `REDIS_URL` e `REDIS_PASSWORD`, a troca do adapter no `cmd/main.go`, a topologia, o `Publisher` Redis com o `Ping` do `/health`, o Redis no job `integration` e a parte do `.env.example` e do README que cabe a eles. Com `BROKER=redis`, o `serve` publica e o `work` recusa subir, avisando que o `Consumer` Redis ainda não existe.
 2. **`Consumer`**, bloqueado pelo 1: a leitura dos dois streams, os desfechos, o sorted set do atraso e o seu mover, a pausa, o SIGTERM, as métricas e o teste ponta a ponta com `BROKER=redis`.
 3. **Reclaim e poison**, bloqueado pelo 2: o heartbeat das mensagens em mãos, o `CLAIM` na leitura, o limite de entregas e o motivo `delivery_limit`.
 
@@ -40,19 +40,30 @@ Entre o 2 e o 3, uma réplica que cai deixa as mensagens que tinha em mãos pres
 
 ## Compose
 
-- **Profiles**: o serviço `rabbitmq` vai para o profile `rabbitmq`, e o serviço `redis` nasce no profile `redis`. `COMPOSE_PROFILES` no `.env` escolhe quais sobem. O `.env.example` traz `BROKER=rabbitmq` e `COMPOSE_PROFILES=rabbitmq` lado a lado. `api` e `worker` continuam sem `depends_on` do broker. Um `BROKER` sem o profile correspondente faz os dois falharem no boot e reiniciarem, com o `error` de conexão no log.
+**Um arquivo por broker**, e só vale o do broker escolhido. O `compose.yml` fica sem broker, e cada broker traz o seu serviço e a parte de `api` e `worker` que depende dele:
+
+| Arquivo | O quê |
+|---|---|
+| `compose.yml` | `postgres`, `migrate`, `api` e `worker`, sem nada de broker |
+| `compose.rabbitmq.yml` | o serviço `rabbitmq`, que sai do `compose.yml`, e em `api`/`worker` `BROKER: rabbitmq` e `RABBITMQ_BROKER_URL: ${RABBITMQ_BROKER_URL:-amqp://app:${RABBITMQ_PASSWORD:?}@rabbitmq:5672/}` |
+| `compose.redis.yml` | o serviço `redis`, e em `api`/`worker` `BROKER: redis` e `REDIS_URL: ${REDIS_URL:-redis://:${REDIS_PASSWORD:?}@redis:6379/0}` |
+| `compose.rabbitmq.dev.yml` | o management (15672) no localhost, que sai do `compose.dev.yml` |
+
+- **A escolha**: o `.env` traz `BROKER` e a linha `COMPOSE_FILE=compose.yml:compose.${BROKER}.yml`, que o `.env.example` já traz pronta. O Compose lê o `COMPOSE_FILE` do `.env` e resolve o `${BROKER}` dentro dele. Então, em prod, `docker compose up -d` carrega só o arquivo do broker escolhido, e quem opera só mexe no `BROKER`.
+- **Só a senha do broker escolhido é cobrada**: o `${RABBITMQ_PASSWORD:?}` e o `${REDIS_PASSWORD:?}` moram cada um no arquivo do seu broker, e o arquivo do outro nem é lido. Quem usa Redis não preenche nada de RabbitMQ, e vice-versa. O "sem senha padrão" do [Deploy](https://github.com/felipemaejima/message-dispatcher/issues/18#issuecomment-8123900185) continua valendo para o broker que sobe.
+- **O `BROKER` do container vem do arquivo**: cada arquivo de broker fixa o `BROKER` de `api` e `worker`. O binário nunca roda com um broker diferente do serviço que subiu, e não há combinação errada possível.
+- **Broker gerenciado**: quem usa um RabbitMQ ou um Redis de fora troca a linha para `COMPOSE_FILE=compose.yml` e define no `.env` o `BROKER` e a URL, que chegam a `api` e `worker` pelo `env_file`. Nenhum arquivo de broker é lido, então nenhuma senha de broker é cobrada.
+- **Desvio aceito: arquivo por broker no lugar de profile.** O [Deploy](https://github.com/felipemaejima/message-dispatcher/issues/18#issuecomment-8123900185) punha os dois brokers no `compose.yml`, cada um num profile do Compose. Mas o Compose interpola o arquivo inteiro antes de aplicar os profiles, e um `${VAR:?}` de um serviço desligado também barra o `up`. Com profile, quem usa um broker teria de preencher a senha do outro. Com um arquivo por broker, o arquivo do outro não é lido. Sai o `COMPOSE_PROFILES`.
 - **Serviço `redis`**:
   - imagem `redis:8.4` ou mais nova, fixada por minor. O `XREADGROUP … CLAIM` pede a 8.4 e o `XACKDEL`, a 8.2;
   - `command: redis-server --appendonly yes --appendfsync always --maxmemory-policy noeviction --requirepass ${REDIS_PASSWORD:?}`;
   - healthcheck `redis-cli ping`, com a senha em `REDISCLI_AUTH` no ambiente do serviço, fora da linha de comando;
   - volume nomeado `redis-data` em `/data`;
   - 6379 publicado em `${BROKER_BIND:-127.0.0.1}`, como o AMQP;
-  - `logging` pela mesma âncora dos outros serviços.
-- **URL**: `api` e `worker` recebem `REDIS_URL: ${REDIS_URL:-redis://:${REDIS_PASSWORD:?}@redis:6379/0}`. Quem usa um Redis gerenciado define `REDIS_URL` no `.env` e não liga o profile `redis`.
-- **`BROKER`**: `api` e `worker` recebem `BROKER: ${BROKER:-rabbitmq}` em `environment`, não pelo `env_file`. O Compose passa o `env_file` literal, sem ver o shell, e o CI e o bench trocam o broker pelo shell (`BROKER=redis make up`).
-- **Desvio: as duas senhas de broker são obrigatórias**, mesmo a do broker que não sobe. O [Deploy](https://github.com/felipemaejima/message-dispatcher/issues/18#issuecomment-8123900185) quer o broker por profile e o Compose recusando subir sem senha. Mas o Compose interpola o arquivo inteiro antes de aplicar os profiles, e um `${VAR:?}` de um serviço desligado também barra o `up`. Isso foi conferido no Docker Compose v5.6: com `COMPOSE_PROFILES=pa`, um `${NEED_B:?}` do serviço do profile `pb` falha o `config`. Além disso, `api` e `worker` montam `RABBITMQ_BROKER_URL` com `${RABBITMQ_PASSWORD:?}` e estão sempre ativos. Quem roda só um broker preenche também a senha do outro. As alternativas foram descartadas porque quebram uma das duas decisões: senha vazia no broker desligado (senha padrão), checagem dentro do container (o Compose deixa de recusar) e um Compose por broker (profile).
-- **`Makefile`**: exporta `REDIS_PASSWORD` com padrão `app` e `COMPOSE_PROFILES` com padrão `rabbitmq` quando o `.env` não os define, como já faz com as senhas. Sem o padrão, um `.env` de dev anterior a esta spec ficaria sem broker, com `api` e `worker` em laço de restart. O `make bench` exporta os mesmos padrões ([`benchmark`](benchmark.md#benchcomposebenchyml)), então os cenários no RabbitMQ não mudam. Um `docker compose up` sem o `Makefile` e sem `COMPOSE_PROFILES` não sobe broker nenhum, e o README avisa.
-- **`compose.dev.yml`**: não muda. O 6379 já sai no localhost pelo `BROKER_BIND`.
+  - `logging` pela mesma âncora dos outros serviços. Âncora YAML não atravessa arquivos, então cada arquivo de broker repete o bloco de `logging`.
+- `api` e `worker` continuam sem `depends_on` do broker.
+- **`Makefile`**: lê o `BROKER` do `.env` (padrão `rabbitmq`) e passa os arquivos com `-f`, que vence o `COMPOSE_FILE`: `compose.yml`, `compose.<BROKER>.yml`, `compose.dev.yml` e, se existir, `compose.<BROKER>.dev.yml`. Exporta `REDIS_PASSWORD` com padrão `app` quando o `.env` não a define, como já faz com as outras senhas. `BROKER=redis make up` troca o broker pelo shell, para o CI e o bench.
+- **`compose.dev.yml`**: perde o management, que vai para o `compose.rabbitmq.dev.yml`. O 6379 já sai no localhost pelo `BROKER_BIND`, então o Redis não tem arquivo de dev.
 
 ## Streams e chaves
 
@@ -182,24 +193,24 @@ Conferidos num `redis:8.4.10`, com `appendonly yes` e `appendfsync always`:
 - `MULTI` com `ZADD` e `XACKDEL` aplica os dois, e o script do mover move do sorted set para o stream.
 
 E num Docker Compose v5.6:
-- um `${VAR:?}` de um serviço fora dos profiles ativos falha o `config`;
-- uma variável do `env_file` não é trocada pelo shell, e uma de `environment` com `${…}` é;
+- um `${VAR:?}` de um serviço fora dos profiles ativos falha o `config`, e por isso o broker vai em arquivo próprio, não em profile;
+- com `BROKER=redis` e `COMPOSE_FILE=compose.yml:compose.${BROKER}.yml` no `.env`, o `config` carrega só o `compose.redis.yml` e não cobra a `RABBITMQ_PASSWORD`. Um `BROKER=rabbitmq` no shell vence o do `.env` e troca o arquivo;
 - `${REDIS_URL:-redis://:${REDIS_PASSWORD:?}@redis:6379/0}` monta a URL com a senha, aceita a `REDIS_URL` do ambiente sem pedir a senha e, sem as duas, falha o `config`.
 
 O ticket 3 reconfere o contador do `CLAIM` no go-redis (`XMessage.DeliveredCount`), que a [pesquisa](https://github.com/felipemaejima/message-dispatcher/blob/research/redis-streams-vs-rabbitmq/docs/research/redis-streams-vs-rabbitmq.md#clientes-go) diz vir só com `CLAIM`.
 
 ## CI
 
-- **Job `integration`**: sobe com `COMPOSE_PROFILES=rabbitmq,redis`, e os testes dos adapters rodam contra os dois brokers. Depois, recria `api` e `worker` com `BROKER=redis` e roda os testes ponta a ponta de novo (a Direct message de `direct-message`, o Event de `flows` e o webhook de `delivery-reports`). Assim, a troca no `cmd/main.go` também tem teste.
+- **Job `integration`**: roda duas vezes o `make up` e o `make test-integration`, uma com `BROKER=rabbitmq` e outra com `BROKER=redis`. Os testes de integração de cada adapter pulam sem a URL do seu broker (`RABBITMQ_BROKER_URL`, `REDIS_URL`), como o do Resend sem `RESEND_API_KEY`, e o job passa a URL de cada rodada. Os testes ponta a ponta rodam nas duas (a Direct message de `direct-message`, o Event de `flows` e o webhook de `delivery-reports`). Assim, a troca no `cmd/main.go` também tem teste.
 - O job `check` não muda.
 
 ## `.env.example`
 
 | Variável | Uso |
 |---|---|
-| `BROKER` | `rabbitmq` (padrão) ou `redis`. O comentário diz para mudar junto o `COMPOSE_PROFILES` |
-| `COMPOSE_PROFILES` | profiles do Compose, `rabbitmq` no exemplo, ao lado do `BROKER` |
-| `REDIS_PASSWORD` | senha do Redis, vazia no exemplo. Como a do RabbitMQ, é obrigatória para os dois brokers, e o comentário diz por quê |
+| `BROKER` | `rabbitmq` (padrão) ou `redis`, a única escolha de quem opera |
+| `COMPOSE_FILE` | `compose.yml:compose.${BROKER}.yml`, pronta, para o Compose carregar só o arquivo do broker escolhido. O comentário diz para não mexer, salvo com broker gerenciado |
+| `REDIS_PASSWORD` | senha do Redis, vazia no exemplo, cobrada só com `BROKER=redis` |
 | `REDIS_URL` | opcional: sobrescreve a URL que o `compose.yml` monta, para um Redis gerenciado |
 
 O comentário de `BROKER_BIND` passa a citar o 6379, e o de `MESSAGES_QUEUE` cita as chaves `.delayed` do Redis.
@@ -207,17 +218,17 @@ O comentário de `BROKER_BIND` passa a citar o 6379, e o de `MESSAGES_QUEUE` cit
 ## Para o S1 no Redis
 
 O [S1 no Redis de `benchmark`](benchmark.md#s1-no-redis-ticket-8) deixa para esta spec a env var que troca o broker:
-- `BROKER=redis` e `COMPOSE_PROFILES=redis` no shell do `make bench`. O `COMPOSE_PROFILES` é lido pelo CLI do Compose, nunca de um arquivo Compose;
+- `BROKER=redis make bench S=…`, que empilha o `compose.redis.yml` no lugar do `compose.rabbitmq.yml`;
 - a pré-carga do k6 faz `XADD messages * body <json>` pelo `sendCommand`;
 - a profundidade é `lag` + `pending` de `XINFO GROUPS messages`, mais o `ZCARD messages.delayed`, que no S1 fica em 0.
 
 ## Docs que mudam junto
 
 - **`README.md`**:
-  - ticket 1: como escolher o broker (`BROKER` e `COMPOSE_PROFILES` juntos), as duas senhas obrigatórias e por quê, e como publicar direto no Redis (`XADD` com o campo `body`, `redis-cli` com `REDISCLI_AUTH`);
+  - ticket 1: como escolher o broker (só o `BROKER`, com o `COMPOSE_FILE` pronto), os arquivos por broker, o broker gerenciado, e como publicar direto no Redis (`XADD` com o campo `body`, `redis-cli` com `REDISCLI_AUTH`);
   - ticket 2: o [O que muda entre os brokers](#o-que-muda-entre-os-brokers); a `.dead` do Redis (inspecionar com `XRANGE`, apagar com `XDEL`); o backlog pelo `redis_exporter` e pelo `XINFO GROUPS`; e a seção "Novo consumer", que tira o Redis Streams da lista de futuros;
   - ticket 3: o reclaim em cerca de 60 s e o poison com `delivery_limit`.
-- **`docs/specs/foundation.md`** (ticket 1): o `compose.yml` com os profiles, o serviço `redis`, o desvio das duas senhas e a `REDIS_URL` montada; o `Makefile` exportando `REDIS_PASSWORD`; o 6379 no `BROKER_BIND`; o Redis no job `integration`; a tabela do `.env.example`; e sai a linha de `redis-broker` de "Fora desta spec".
+- **`docs/specs/foundation.md`** (ticket 1): o `compose.yml` sem broker, o `rabbitmq` no `compose.rabbitmq.yml` com a `RABBITMQ_BROKER_URL` montada, o management no `compose.rabbitmq.dev.yml`, o critério de aceite do `config` lendo também o arquivo do broker; o `Makefile` escolhendo os arquivos pelo `BROKER` e exportando `REDIS_PASSWORD`; o 6379 no `BROKER_BIND`; o Redis no job `integration`; a tabela do `.env.example`; e sai a linha de `redis-broker` de "Fora desta spec".
 - **`docs/specs/direct-message.md`**:
   - ticket 1: em "Port `Publisher`", a segunda implementação aponta para cá, e `RABBITMQ_BROKER_URL` fica obrigatória só com `BROKER=rabbitmq`;
   - ticket 3: "Motivos de dead-letter" ganha `delivery_limit`, e sai a linha de `redis-broker` de "Fora desta spec".
@@ -228,7 +239,7 @@ O [S1 no Redis de `benchmark`](benchmark.md#s1-no-redis-ticket-8) deixa para est
   - ticket 1: o `broker` do `/health` cita o `Ping` do Redis;
   - ticket 3: "Poison" ganha o caso do Redis, contado direto com `delivery_limit`; a lista de `reason` ganha o valor; e sai a linha de `redis-broker` de "Fora desta spec".
 - **`docs/specs/benchmark.md`**:
-  - ticket 1: o `make bench` exporta também `REDIS_PASSWORD` e `COMPOSE_PROFILES`;
+  - ticket 1: o `make bench` empilha o arquivo do broker pelo `BROKER`, como o `make up`, e exporta também `REDIS_PASSWORD`;
   - ticket 2: o S1 no Redis aponta para [Para o S1 no Redis](#para-o-s1-no-redis), e sai a linha de `redis-broker` de "Constantes e atalhos".
 - **`.env.example`**: como acima.
 
@@ -244,9 +255,9 @@ Fora do v2: Redis Cluster, réplica e Sentinel; `maxmemory` com recusa de publis
 
 ## Critérios de aceite
 
-- No `make up` com `BROKER=redis` e `COMPOSE_PROFILES=redis`, só o Redis sobe como broker. Uma Direct message por um Channel `fake` termina `sent`, e `XLEN messages` volta a 0.
+- No `make up` com `BROKER=redis`, só o Redis sobe como broker. Uma Direct message por um Channel `fake` termina `sent`, e `XLEN messages` volta a 0.
 - Com `BROKER=redis`, uma mensagem v1 publicada por `XADD messages * body '<v1>'` cai na `messages.dead` com `reason` `unsupported_version`, e o worker segue consumindo.
-- `docker compose -f compose.yml config` com `COMPOSE_PROFILES=rabbitmq` não lista o serviço `redis`, e sem `REDIS_PASSWORD` recusa subir. Com as variáveis definidas, publica o 6379 só em `127.0.0.1`.
+- Com o `.env.example` e `BROKER=redis`, `docker compose config` lista o `redis` e não o `rabbitmq`, recusa sem `REDIS_PASSWORD` e não cobra a `RABBITMQ_PASSWORD`. Com `BROKER=rabbitmq`, o inverso. Com as variáveis definidas, publica o 6379 só em `127.0.0.1`.
 - `BROKER=kafka` faz `serve` e `work` não subirem. `BROKER=redis` sem `REDIS_URL` lista a variável que falta.
 - Fora o motivo `delivery_limit` no enum de `internal/domain`, nada em `internal/domain`, `internal/application` nem `internal/ports` muda. O adapter só usa o go-redis dentro de `internal/providers/brokers/redis/`.
 - O teste de integração do adapter Redis, com atrasos, `claimMinIdle` e heartbeat curtos passados ao construtor, prova:
