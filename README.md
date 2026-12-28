@@ -35,7 +35,7 @@ message-dispatcher/
 ├── docker-compose.yml                      # Ambiente local (RabbitMQ)
 ├── Makefile                                # Comandos de desenvolvimento
 ├── cmd/
-│   └── main.go                             # Entrypoint da aplicação
+│   └── main.go                             # Entrypoint: subcomandos, config e fiação
 ├── internal/
 │   ├── application/
 │   │   └── dispatcher.go                   # Orquestra o roteamento das mensagens
@@ -49,14 +49,10 @@ message-dispatcher/
 │       │   └── rabbitmq/
 │       │       ├── consumer.go             # Implementação: RabbitMQ
 │       │       └── consumer_integration_test.go
-│       ├── logger/
-│       │   └── logger.go                   # Logger da aplicação
 │       └── notifiers/
 │           └── resend/
 │               ├── notifier.go             # Implementação: Resend (e-mail)
 │               └── notifier_integration_test.go
-├── storage/
-│   └── logs/                               # Logs gerados pela aplicação
 ├── .env.example
 ├── payload.json                            # Exemplo de payload para testes
 ├── go.mod
@@ -81,7 +77,6 @@ message-dispatcher/
 | [Go](https://golang.org) | Linguagem principal |
 | [RabbitMQ (amqp091-go)](https://github.com/rabbitmq/amqp091-go) | Consumer provider (implementação atual) |
 | [Resend](https://github.com/resend/resend-go) | Notifier provider de e-mail (implementação atual) |
-| [godotenv](https://github.com/joho/godotenv) | Carregamento de variáveis de ambiente |
 
 ---
 
@@ -114,11 +109,17 @@ para o `docker-compose.yml`.
 ### 3. Suba o ambiente e rode
 
 ```bash
-make up    # sobe o RabbitMQ e declara a fila
-make run   # roda o dispatcher
+make up    # sobe o RabbitMQ
+make run   # roda o subcomando work, com o .env
 ```
 
-O dispatcher ficará aguardando mensagens na fila configurada.
+O `work` declara a fila (quorum queue) ao subir e fica aguardando mensagens. Rode-o
+antes do `make publish`: sem a fila declarada, a mensagem publicada se perde.
+
+O binário tem um subcomando por papel (`dispatcher work`); sem subcomando, imprime o
+uso e sai com 2. A config vem só do ambiente: faltando variável obrigatória, o boot
+falha listando todas. O log sai em JSON no stdout (`slog`), sem o corpo da mensagem.
+No SIGTERM, o `work` termina a mensagem em andamento e sai.
 
 Em outro terminal:
 
@@ -134,7 +135,7 @@ make peek      # mostra quantas mensagens estão na fila
 | Comando | Descrição |
 |---|---|
 | `make up` / `make down` | Sobe / derruba o RabbitMQ |
-| `make run` | Roda o dispatcher |
+| `make run` | Roda o subcomando `work` com o `.env` |
 | `make publish` | Publica `payload.json` na fila |
 | `make peek` | Conta mensagens na fila |
 | `make logs` | Logs do RabbitMQ |
@@ -209,8 +210,9 @@ Crie uma pasta em `internal/providers/consumers/<nome>/` implementando a interfa
 | `ENVIRONMENT` | Ambiente de execução (`development`, `production`) |
 | `RESEND_API_KEY` | Chave de API do Resend |
 | `EMAIL_FROM` | Domínio verificado para envio de e-mails (ex: `email@seudominio.com`) |
-| `RABBITMQ_BROKER_URL` | URL de conexão com o RabbitMQ (formato AMQP) |
-| `MESSAGES_QUEUE` | Nome da fila a ser consumida |
+| `RABBITMQ_BROKER_URL` | URL de conexão com o RabbitMQ (formato AMQP), obrigatória |
+| `MESSAGES_QUEUE` | Nome da fila a ser consumida (padrão `messages`) |
+| `LOG_LEVEL` | Nível do log: `debug`, `info`, `warn` ou `error` (padrão `info`) |
 
 ---
 

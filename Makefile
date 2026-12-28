@@ -20,9 +20,8 @@ help: ## Lista os comandos
 
 # --- ambiente ---------------------------------------------------------------
 
-up: ## Sobe o RabbitMQ e declara a fila
+up: ## Sobe o RabbitMQ (o 'work' declara a fila)
 	$(COMPOSE) up -d --wait
-	$(ADMIN) declare queue --name $(QUEUE) --durable true
 
 down: ## Derruba o RabbitMQ (apaga os dados)
 	$(COMPOSE) down
@@ -38,8 +37,8 @@ peek: ## Mostra quantas mensagens estao na fila
 
 # --- go (tudo em container) -------------------------------------------------
 
-run: ## Roda o dispatcher local (consumer RabbitMQ)
-	$(GO) run ./cmd
+run: ## Roda o subcomando work local, com o .env (consumer RabbitMQ)
+	$(DOCKER_GO) --env-file .env golang:1.26 go run ./cmd work
 
 test: ## Testes unitarios (sem rede, sem e-mail real)
 	$(GO) test -short ./...

@@ -1,5 +1,4 @@
 .env
-storage
 bin
 .cache
 .claude/worktrees/

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -8,6 +9,8 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/felipemaejima/message-dispatcher/internal/application"
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
@@ -87,11 +90,14 @@ func work(args []string, getenv func(string) string, stdout, stderr io.Writer) i
 		"resend": resend.NewNotifier(cfg.resendAPIKey, cfg.emailFrom),
 	})
 
-	err = consumer.Consume(handleV1(logger, dispatcher))
-	if err != nil {
-		logger.Error("consumer stopped", "error", err)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer stop()
+
+	if err := consumer.Consume(ctx, handleV1(logger, dispatcher)); err != nil {
+		logger.Error("worker stopped", "error", err)
 		return 1
 	}
+	logger.Info("worker stopped")
 	return 0
 }
 
