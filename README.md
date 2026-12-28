@@ -189,7 +189,8 @@ docker compose pull && docker compose up -d
 ```
 
 Para atualizar, troque o `DISPATCHER_VERSION` e repita o último comando: o `migrate`
-roda antes da `api` e do `worker` novos subirem. As senhas entram nas URLs que o `compose.yml` monta,
+roda antes da `api` e do `worker` novos subirem, e a API fica alguns segundos fora enquanto
+o container troca. As senhas entram nas URLs que o `compose.yml` monta,
 sem escape: use as hexadecimais. Para Postgres ou RabbitMQ gerenciado, defina
 `DATABASE_URL` ou `RABBITMQ_BROKER_URL` no `.env`, o que sobrescreve a URL montada, e
 não suba o serviço local: `docker compose up -d --scale postgres=0` (ou

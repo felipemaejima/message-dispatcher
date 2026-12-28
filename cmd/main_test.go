@@ -34,17 +34,23 @@ func env(vars map[string]string) func(string) string {
 	return func(k string) string { return vars[k] }
 }
 
-func TestOperatorBootingWorkWithBadEnvSeesEveryProblemAtOnce(t *testing.T) {
-	var stdout, stderr bytes.Buffer
+func TestOperatorBootingWithBadEnvSeesEveryProblemAtOnce(t *testing.T) {
+	for subcommand, wants := range map[string][]string{
+		"serve":   {"LOG_LEVEL"},
+		"work":    {"RABBITMQ_BROKER_URL is required", "LOG_LEVEL"},
+		"migrate": {"DATABASE_URL is required", "LOG_LEVEL"},
+	} {
+		var stdout, stderr bytes.Buffer
 
-	code := run(context.Background(), []string{"work"}, env(map[string]string{"LOG_LEVEL": "loud"}), &stdout, &stderr)
+		code := run(context.Background(), []string{subcommand}, env(map[string]string{"LOG_LEVEL": "loud"}), &stdout, &stderr)
 
-	if code != 1 {
-		t.Errorf("exit %d, want 1", code)
-	}
-	for _, want := range []string{"RABBITMQ_BROKER_URL", "LOG_LEVEL"} {
-		if !strings.Contains(stderr.String(), want) {
-			t.Errorf("stderr %q does not mention %s", stderr.String(), want)
+		if code != 1 {
+			t.Errorf("%s: exit %d, want 1", subcommand, code)
+		}
+		for _, want := range wants {
+			if !strings.Contains(stderr.String(), want) {
+				t.Errorf("%s: stderr %q does not mention %s", subcommand, stderr.String(), want)
+			}
 		}
 	}
 }
@@ -147,21 +153,6 @@ func TestOperatorBootingWorkWithLogLevelOutsideTheFourNamesIsRefused(t *testing.
 	}
 }
 
-func TestOperatorMigratingWithBadEnvSeesEveryProblemAtOnce(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-
-	code := run(context.Background(), []string{"migrate"}, env(map[string]string{"LOG_LEVEL": "loud"}), &stdout, &stderr)
-
-	if code != 1 {
-		t.Errorf("exit %d, want 1", code)
-	}
-	for _, want := range []string{"DATABASE_URL is required", "LOG_LEVEL"} {
-		if !strings.Contains(stderr.String(), want) {
-			t.Errorf("stderr %q does not mention %s", stderr.String(), want)
-		}
-	}
-}
-
 func TestOperatorMigratingAnUnreachableDatabaseSeesTheFailureWithoutThePassword(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 
@@ -176,18 +167,5 @@ func TestOperatorMigratingAnUnreachableDatabaseSeesTheFailureWithoutThePassword(
 	}
 	if strings.Contains(stdout.String()+stderr.String(), "s3cret") {
 		t.Errorf("output leaks the password: %s %s", stdout.String(), stderr.String())
-	}
-}
-
-func TestOperatorBootingServeWithBadLogLevelSeesTheProblem(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-
-	code := run(context.Background(), []string{"serve"}, env(map[string]string{"LOG_LEVEL": "loud"}), &stdout, &stderr)
-
-	if code != 1 {
-		t.Errorf("exit %d, want 1", code)
-	}
-	if !strings.Contains(stderr.String(), "LOG_LEVEL") {
-		t.Errorf("stderr %q does not mention LOG_LEVEL", stderr.String())
 	}
 }

@@ -66,6 +66,8 @@ func TestIntegratedSystemWithoutAValidRequestIDGetsAGeneratedUUID(t *testing.T) 
 	}
 }
 
+const problemsURL = "https://github.com/felipemaejima/message-dispatcher/blob/main/docs/api/problems.md#"
+
 // problemBody decodes an error response, failing unless it is RFC 9457 JSON.
 func problemBody(t *testing.T, w *httptest.ResponseRecorder) map[string]any {
 	t.Helper()
@@ -88,7 +90,7 @@ func TestIntegratedSystemCallingAMissingRouteGetsNotFoundCorrelatedByRequestID(t
 	if w.Code != http.StatusNotFound {
 		t.Errorf("status %d, want 404", w.Code)
 	}
-	want := map[string]any{"type": "https://github.com/felipemaejima/message-dispatcher/blob/main/docs/api/problems.md#not-found", "title": "Not Found", "status": 404.0, "request_id": "req-404"}
+	want := map[string]any{"type": problemsURL + "not-found", "title": "Not Found", "status": 404.0, "request_id": "req-404"}
 	if got := problemBody(t, w); !maps.Equal(got, want) {
 		t.Errorf("body %v, want %v", got, want)
 	}
@@ -108,7 +110,7 @@ func TestIntegratedSystemHittingAnInternalFailureGets500WithoutTheInternalMessag
 		t.Errorf("status %d, want 500", w.Code)
 	}
 	body := problemBody(t, w)
-	if body["type"] != "https://github.com/felipemaejima/message-dispatcher/blob/main/docs/api/problems.md#internal" || body["detail"] != nil {
+	if body["type"] != problemsURL+"internal" || body["detail"] != nil {
 		t.Errorf("body %v, want internal without detail", body)
 	}
 	if strings.Contains(w.Body.String(), "s3cret") {
