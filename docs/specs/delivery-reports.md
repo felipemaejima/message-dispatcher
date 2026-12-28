@@ -1,5 +1,7 @@
 # Spec: delivery-reports
 
+Status: planejada
+
 Décima primeira das 12 specs do v2, depois de [`flows`](flows.md). Ela traz para o histórico o que o Provider informa depois de aceitar uma Delivery:
 - a referência opaca da Delivery, enviada no `Send` e ecoada pelo Provider;
 - o método `ParseReports` do port `Notifier`, com a verificação de assinatura do Resend, e o segredo de webhook em `credentials`;

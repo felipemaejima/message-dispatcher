@@ -1,5 +1,7 @@
 # Spec: recipients-groups
 
+Status: planejada
+
 Oitava das 12 specs do v2, depois de [`benchmark`](benchmark.md). Ela entrega o cadastro de quem recebe:
 - o recurso **Recipient**, com `addresses` e `attributes`, alterado por JSON Merge Patch;
 - o recurso **Group**, com membros explícitos, cadastrados e removidos em lote;

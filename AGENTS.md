@@ -11,7 +11,7 @@ Standing rules for every code change:
 - **Scope**: build exactly what the ticket or spec asks. Report anything extra you spot to the user as a suggestion. A defect in code your change writes is part of the change: fix it.
 - **Docs current**: behaviour is answerable from the docs alone. An agent or operator learns what the application does (subcommands, config, routes, errors, queue payload, Compose, CI) without reading code. The change that alters behaviour updates, in the same change, every doc it affects, each owning its part:
   - `README.md`: running and operating;
-  - `docs/specs/`: what each feature does today. Older specs count too;
+  - `docs/specs/`: what each feature does. A spec's `Status:` line says whether that is today's behaviour (`implementada`) or the target (`planejada`), and the change that implements it flips the line. Older specs count too;
   - `docs/api/`: the HTTP contract;
   - `GLOSSARY.md`: terms;
   - `docs/adr/`: decisions and their reasons;
