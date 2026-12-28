@@ -242,7 +242,7 @@ UPDATE channels
 SET provider = $1, address_label = $2, settings = $3,
     credentials = COALESCE($4, credentials), rate_limit = $5,
     credentials_updated_at = $6, updated_at = $7
-WHERE project = $8 AND name = $9
+WHERE project = $8 AND name = $9 AND updated_at = $10
 `
 
 type UpdateChannelParams struct {
@@ -255,9 +255,11 @@ type UpdateChannelParams struct {
 	UpdatedAt            pgtype.Timestamptz
 	Project              string
 	Name                 string
+	Read                 pgtype.Timestamptz
 }
 
-// A NULL credentials keeps the stored blob.
+// A NULL credentials keeps the stored blob. Only while updated_at is the one
+// read: a write in between wins, and the PATCH starts over from it.
 func (q *Queries) UpdateChannel(ctx context.Context, arg UpdateChannelParams) (int64, error) {
 	result, err := q.db.Exec(ctx, updateChannel,
 		arg.Provider,
@@ -269,6 +271,7 @@ func (q *Queries) UpdateChannel(ctx context.Context, arg UpdateChannelParams) (i
 		arg.UpdatedAt,
 		arg.Project,
 		arg.Name,
+		arg.Read,
 	)
 	if err != nil {
 		return 0, err

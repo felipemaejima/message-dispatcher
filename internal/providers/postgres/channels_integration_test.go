@@ -206,7 +206,7 @@ func TestIntegratedSystemPatchingOnlySettingsAfterAKeySwapStillDecryptsByThePrev
 		t.Fatalf("leu %+v (%v), quer as credenciais abertas pela chave anterior", read, err)
 	}
 	updated, audit := channelUpdate(read)
-	if err := swapped.UpdateChannel(ctx, updated, false, audit); err != nil {
+	if err := swapped.UpdateChannel(ctx, updated, read.UpdatedAt, false, audit); err != nil {
 		t.Fatalf("erro alterando: %v", err)
 	}
 
@@ -239,7 +239,7 @@ func TestPatchingAChannelWhoseCredentialsNoKeyDecryptsKeepsTheBlobForTheRightKey
 	}
 
 	updated, audit := channelUpdate(read)
-	if err := wrong.UpdateChannel(ctx, updated, false, audit); err != nil {
+	if err := wrong.UpdateChannel(ctx, updated, read.UpdatedAt, false, audit); err != nil {
 		t.Fatalf("erro alterando: %v", err)
 	}
 
@@ -259,7 +259,7 @@ func TestIntegratedSystemSendingCredentialsRewritesTheBlob(t *testing.T) {
 
 	updated, audit := channelUpdate(ch)
 	updated.Credentials, updated.CredentialsUpdatedAt = map[string]any{"api_key": "re_new_secret"}, updated.UpdatedAt
-	if err := channels.UpdateChannel(ctx, updated, true, audit); err != nil {
+	if err := channels.UpdateChannel(ctx, updated, ch.UpdatedAt, true, audit); err != nil {
 		t.Fatalf("erro alterando: %v", err)
 	}
 
@@ -298,14 +298,14 @@ func TestIntegratedSystemDeletingAChannelFreesItsNameAndWritesItsAuditRow(t *tes
 	}
 }
 
-func TestWritingAChannelThatIsGoneIsNotFoundAndLeavesNoAuditRow(t *testing.T) {
+func TestWritingAChannelThatIsGoneWritesNothingAndLeavesNoAuditRow(t *testing.T) {
 	channels, pool := channelsOn(t)
 	ctx := context.Background()
 	ch, _ := channelCreation("acme", "email")
 	updated, audit := channelUpdate(ch)
 
-	if err := channels.UpdateChannel(ctx, updated, true, audit); !errors.Is(err, ports.ErrNotFound) {
-		t.Errorf("alterar: erro %v, quer ports.ErrNotFound", err)
+	if err := channels.UpdateChannel(ctx, updated, ch.UpdatedAt, true, audit); !errors.Is(err, ports.ErrChanged) {
+		t.Errorf("alterar: erro %v, quer ports.ErrChanged", err)
 	}
 	audit.Action, audit.After = "delete", nil
 	if err := channels.DeleteChannel(ctx, "acme", "email", audit); !errors.Is(err, ports.ErrNotFound) {
@@ -313,6 +313,39 @@ func TestWritingAChannelThatIsGoneIsNotFoundAndLeavesNoAuditRow(t *testing.T) {
 	}
 	if rows := auditRows(t, pool); len(rows) != 0 {
 		t.Errorf("audit_log %q, quer vazio", rows)
+	}
+}
+
+func TestIntegratedSystemPatchingOverAChannelAnotherPatchChangedSinceItsReadWritesNothing(t *testing.T) {
+	channels, pool := channelsOn(t)
+	ctx := context.Background()
+	ch, entry := channelCreation("acme", "email")
+	if err := channels.CreateChannel(ctx, ch, entry); err != nil {
+		t.Fatalf("erro criando: %v", err)
+	}
+	read, err := channels.Channel(ctx, "acme", "email") // both PATCHes read the same row
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, firstAudit := channelUpdate(read)
+	if err := channels.UpdateChannel(ctx, first, read.UpdatedAt, false, firstAudit); err != nil {
+		t.Fatalf("primeiro PATCH: %v", err)
+	}
+
+	second, secondAudit := channelUpdate(read)
+	second.Provider, second.Settings, second.UpdatedAt = "fake", map[string]any{}, first.UpdatedAt.Add(time.Second)
+	secondAudit.OccurredAt = second.UpdatedAt
+	if err := channels.UpdateChannel(ctx, second, read.UpdatedAt, true, secondAudit); !errors.Is(err, ports.ErrChanged) {
+		t.Errorf("segundo PATCH: erro %v, quer ports.ErrChanged", err)
+	}
+
+	got, err := channels.Channel(ctx, "acme", "email")
+	if err != nil || got.Provider != "resend" || got.Settings["from"] != "hello@acme.com" || !got.UpdatedAt.Equal(first.UpdatedAt) ||
+		got.Credentials["api_key"] != "re_plain_secret" {
+		t.Errorf("leu %+v (%v), quer o Channel do primeiro PATCH", got, err)
+	}
+	if rows := auditRows(t, pool); len(rows) != 2 {
+		t.Errorf("audit_log %q, quer a criação e só o primeiro PATCH", rows)
 	}
 }
 

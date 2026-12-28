@@ -49,8 +49,9 @@ rotate-credentials: ## Recifra as credenciais de Channel com a CREDENTIALS_KEY (
 
 # --- go (tudo em container) -------------------------------------------------
 
-test: ## Testes unitarios (sem rede, sem e-mail real)
-	$(GO) test -short ./...
+# -race: o golang:1.27 tem cgo e gcc; o cache de Channels se diz seguro para uso concorrente.
+test: ## Testes unitarios com o race detector (sem rede, sem e-mail real)
+	$(GO) test -short -race ./...
 
 # Na rede do Compose, com as URLs que o compose.yml monta, salvo se o .env as define.
 # Sem .env (o CI), sem --env-file: o docker run recusaria o arquivo ausente.

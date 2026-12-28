@@ -87,7 +87,7 @@ func TestOperatorRotatingTheCredentialsKeyKeepsTheChannelsReadableWithoutTheOldK
 		t.Fatalf("PATCH só de settings: leu %+v (%v), quer as credenciais legíveis", read, err)
 	}
 	updated, patch := channelUpdate(read)
-	if err := after.UpdateChannel(ctx, updated, false, patch); err != nil {
+	if err := after.UpdateChannel(ctx, updated, read.UpdatedAt, false, patch); err != nil {
 		t.Fatalf("PATCH só de settings: erro alterando: %v", err)
 	}
 	if got, err := after.Channel(ctx, "globex", "email"); err != nil || got.Unreadable || got.Settings["from"] != "hello@acme.com" ||

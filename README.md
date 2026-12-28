@@ -56,6 +56,7 @@ message-dispatcher/
 │   ├── domain/
 │   │   ├── audit.go                        # Entrada e item da auditoria, e o ator de uma escrita
 │   │   ├── channel.go                      # Channel e as regras de name e address_label
+│   │   ├── field_errors.go                 # Erros de entrada por campo e a configuração que o Provider recusa
 │   │   ├── key.go                          # Formato, hash, prefix e escopo das chaves
 │   │   ├── notification.go                 # Entidade central do domínio
 │   │   ├── project.go                      # Project e a regra do slug
@@ -477,7 +478,7 @@ O `serve`, o `instance-key` e o `rotate-credentials` abrem um `pgxpool` só por 
 | `make instance-key ARGS=…` | Roda o `instance-key` (`ARGS=create`, `list` ou `"revoke <id>"`) pelos dois Compose |
 | `make rotate-credentials` | Roda o `rotate-credentials` (rotação da `CREDENTIALS_KEY`) pelos dois Compose |
 | `make sqlc` | Gera o código do sqlc (imagem `sqlc/sqlc` fixada) |
-| `make test` | Testes unitários (sem rede) |
+| `make test` | Testes unitários com o race detector (`-race`, sem rede) |
 | `make test-integration` | Testes de integração na rede do Compose (exige `make up`; com `RESEND_API_KEY`, envia e-mail real) |
 | `make ci` | Roda localmente o que o job `check` do CI roda |
 | `make build` | Compila o binário local |
