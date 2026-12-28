@@ -1,5 +1,7 @@
 # Spec: direct-message
 
+Status: planejada
+
 Quarta das 12 specs do v2, depois de [`channels`](channels.md). Ela entrega o pipeline Publication → Delivery → Attempt e fecha o primeiro corte ponta a ponta: uma Direct message pela API → RabbitMQ → worker → Provider → histórico, com Project, chave e Channel reais. Ela traz:
 - o envelope v2 da Publication e a sua validação, igual na API e no worker;
 - `POST /v1/direct-messages` e o port `Publisher`, com publisher confirms;

@@ -1,5 +1,7 @@
 # Spec: templates
 
+Status: planejada
+
 Nona das 12 specs do v2, depois de [`benchmark`](benchmark.md). Ela entrega o conteúdo cadastrado:
 - o recurso **Template**, com um conteúdo por Channel, versões numeradas e imutáveis e soft delete;
 - a validação no cadastro: os campos declarados pelo Provider, as regras estruturais do motor e os comentários condicionais do Outlook;

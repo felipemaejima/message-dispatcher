@@ -1,5 +1,7 @@
 # Spec: fundação
 
+Status: planejada
+
 Primeira das 12 specs do v2 e a única sem dependência. Ela entrega o esqueleto em que todas as outras encaixam:
 - um binário com subcomandos;
 - a API Gin sob `/v1`, com as regras gerais;

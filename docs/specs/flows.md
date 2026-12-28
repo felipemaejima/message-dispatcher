@@ -1,5 +1,7 @@
 # Spec: flows
 
+Status: planejada
+
 Décima das 12 specs do v2, depois de [`recipients-groups`](recipients-groups.md) e [`templates`](templates.md). Ela liga o Template ao envio:
 - o **Event** na fila e em `POST /v1/events`, com `Idempotency-Key`;
 - o recurso **Flow**, que reage a um Event enviando um Template à audiência;

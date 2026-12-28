@@ -1,5 +1,7 @@
 # Spec: benchmark
 
+Status: planejada
+
 Sétima das 12 specs do v2, depois de [`delivery-guarantees`](delivery-guarantees.md) e [`telemetry`](telemetry.md). Ela entrega o jeito reproduzível de medir o pipeline e a régua que decide se ele aguenta:
 - o overlay `bench/compose.bench.yml`, os scripts do k6 e o `make bench`, num projeto Compose à parte;
 - o gate: 1.000 Deliveries `sent`/s por réplica de `work`, medido no S2 depois de calibrado o `prefetch` no S1;

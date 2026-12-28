@@ -1,5 +1,7 @@
 # Spec: tenancy
 
+Status: planejada
+
 Segunda das 12 specs do v2, depois de [`foundation`](foundation.md). Ela entrega quem pode falar com a API e o que fica registrado das escritas:
 - os **Projects** e o isolamento por coluna `project`;
 - a **Instance key**, criada pelo subcomando `instance-key`;
