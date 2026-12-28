@@ -186,6 +186,8 @@ padrão:
   `RABBITMQ_PASSWORD` e `DISPATCHER_VERSION`, que fixa a versão e impede que um
   `pull` traga uma migration nova sem querer;
 - Postgres e management nunca são publicados no host;
+- cada serviço do dispatcher recebe só as variáveis que lê, declaradas no `compose.yml`:
+  as senhas da infra ficam no Postgres e no RabbitMQ, e a `RESEND_API_KEY` só no `worker`;
 - o AMQP (5672) é publicado só em `BROKER_BIND`, `127.0.0.1` por padrão. Com
   `0.0.0.0`, a fila direta fica aberta para a rede, por decisão de quem opera.
 

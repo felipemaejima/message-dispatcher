@@ -1,14 +1,12 @@
 # Prod, seguro por padrao: sem senha padrao, sem Postgres nem management publicados.
 # Dev: o Makefile empilha o compose.dev.yml por cima.
+# Sem env_file: cada servico recebe so as variaveis que le, e as senhas ficam na infra.
 
 x-logging: &logging
   driver: local # o json-file padrao nao rotaciona
 
 x-dispatcher: &dispatcher
   image: ghcr.io/felipemaejima/message-dispatcher:${DISPATCHER_VERSION:?defina DISPATCHER_VERSION}
-  env_file:
-    - path: .env
-      required: false
   logging: *logging
 
 services:
@@ -52,6 +50,7 @@ services:
     command: migrate
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgres://app:${POSTGRES_PASSWORD}@postgres:5432/app}
+      LOG_LEVEL: ${LOG_LEVEL:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -60,6 +59,8 @@ services:
   api:
     <<: *dispatcher
     command: serve
+    environment:
+      LOG_LEVEL: ${LOG_LEVEL:-}
     ports:
       - "${API_PORT:-8080}:8080"
     depends_on:
@@ -72,6 +73,10 @@ services:
     command: work
     environment:
       RABBITMQ_BROKER_URL: ${RABBITMQ_BROKER_URL:-amqp://app:${RABBITMQ_PASSWORD}@rabbitmq:5672/}
+      MESSAGES_QUEUE: ${MESSAGES_QUEUE:-}
+      LOG_LEVEL: ${LOG_LEVEL:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      EMAIL_FROM: ${EMAIL_FROM:-}
     depends_on:
       migrate:
         condition: service_completed_successfully
