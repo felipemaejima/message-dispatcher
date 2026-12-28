@@ -193,6 +193,7 @@ Entregue nesta spec, em `internal/application`, com testes unitários sobre o fa
 - **Varredura**: num miss, se a última varredura tem mais de 30 s, as entradas expiradas saem do mapa. Assim o mapa guarda só o que foi pedido nos últimos 30 s, e nomes inventados não crescem a memória sem limite.
 - **Credencial ilegível**: cada carga que a encontra gera um log `error` com o `project` e o Channel, sem o segredo. É no máximo um por Channel, por réplica, a cada 30 s.
 - **Propagação**: uma troca de credencial, taxa, `address_label` ou Provider, ou uma exclusão, chega ao worker em até 30 s. O README diz isso.
+- **Contrato**: `ChannelCache.Channels(ctx, project, names)` devolve um mapa por nome só com os Channels configurados. Fora do mapa é não configurado, seja nome inexistente, credencial ilegível ou nome fora da regra. Um nome fora da regra de `name` (um NUL, que o Postgres nem guarda) não vai ao banco nem entra no mapa, como no `GET /channels/{name}`. Se a query falha, o erro volta e nada é guardado. O port ganha `ChannelsByName(ctx, project, names)`: uma query `name = ANY(...)`, em que nome ausente simplesmente não volta e o ilegível volta marcado.
 - Duas Publications que erram o cache ao mesmo tempo podem repetir a query. `// ponytail: miss concorrente repete a query; singleflight se o benchmark acusar.`
 - O mapa de token buckets por (`project`, `name`), ajustado no refresh por `SetLimit`/`SetBurst` sem ser recriado, é de `delivery-guarantees`.
 

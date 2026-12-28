@@ -47,6 +47,7 @@ message-dispatcher/
 │       └── problems.md                     # Os type dos erros (Problem Details)
 ├── internal/
 │   ├── application/
+│   │   ├── channel_cache.go                # Cache de Channels do worker: 30 s por réplica, uma query por miss
 │   │   ├── channels.go                     # Cria (com a linha de auditoria), lê e lista os Channels
 │   │   ├── dispatcher.go                   # Orquestra o roteamento das mensagens
 │   │   ├── instance_keys.go                # Cria, lista e revoga Instance keys
@@ -316,6 +317,12 @@ registro, campo que o Provider não declara, obrigatório ausente ou de tipo err
 422 com a mensagem no `detail`. Channel de outro Project responde 404. O cadastro não
 testa a credencial contra o Provider. **Não há fallback**: não existe Channel padrão da
 instância, e um Project sem Channels não entrega nada.
+
+**Propagação em até 30 s**: cada réplica do worker guarda em memória, por 30 s contados da
+leitura, cada Channel que uma Publication nomeia, inclusive o nome que o Project não tem.
+Uma troca de credencial, `rate_limit`, `address_label` ou Provider, ou uma exclusão, chega
+ao worker em até 30 s, sem reiniciá-lo. O worker passa a ler Channels com a spec
+`direct-message`; até lá, o v1 entrega só pelo Resend das variáveis de ambiente.
 
 As `credentials` ficam cifradas no banco (AES-256-GCM, [ADR 0006](docs/adr/0006-channel-credentials-encryption.md))
 com a `CREDENTIALS_KEY`, 32 bytes em base64 que o `serve` exige para subir:
