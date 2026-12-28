@@ -97,7 +97,9 @@ func (k *Keys) ListProjectKeys(_ context.Context, project string, afterCreatedAt
 			keys = append(keys, s.Key)
 		}
 	}
-	slices.SortFunc(keys, func(a, b domain.Key) int { return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), strings.Compare(a.ID, b.ID)) })
+	slices.SortFunc(keys, func(a, b domain.Key) int {
+		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), strings.Compare(a.ID, b.ID))
+	})
 	var out []domain.Key
 	for _, key := range keys {
 		if c := key.CreatedAt.Compare(afterCreatedAt); (c > 0 || c == 0 && key.ID > afterID) && len(out) < limit {

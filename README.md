@@ -49,6 +49,7 @@ message-dispatcher/
 │   ├── application/
 │   │   ├── dispatcher.go                   # Orquestra o roteamento das mensagens
 │   │   ├── instance_keys.go                # Cria, lista e revoga Instance keys
+│   │   ├── project_keys.go                 # Emite, lista e revoga Project keys (com a linha de auditoria)
 │   │   └── projects.go                     # Cria (com a linha de auditoria) e lista os Projects
 │   ├── domain/
 │   │   ├── audit.go                        # Entrada de auditoria e o ator de uma escrita
@@ -221,6 +222,43 @@ curl -H "Authorization: Bearer $key" -d '{"slug": "acme"}' localhost:8080/v1/pro
 `^[a-z0-9-]{1,64}$` responde 400 `validation` e slug repetido, 409 `already-exists`. Toda
 escrita da API de gestão grava, na mesma transação, a sua linha no `audit_log`: quem
 escreveu (o tipo e o `id` da chave), a ação, o recurso e o antes e depois, sem segredos.
+
+### Project keys
+
+O bootstrap continua com a Instance key: criar o Project e emitir a **Project key** que o
+sistema integrado vai usar.
+
+```bash
+curl -H "Authorization: Bearer $key" -d '{"slug": "acme"}' localhost:8080/v1/projects
+curl -H "Authorization: Bearer $key" -d '{"scope": "publish"}' localhost:8080/v1/projects/acme/keys
+curl -H "Authorization: Bearer $key" localhost:8080/v1/projects/acme/keys   # lista
+curl -H "Authorization: Bearer $key" -X DELETE localhost:8080/v1/projects/acme/keys/<id>   # revoga
+```
+
+A emissão responde 201 com `{id, prefix, scope, key, created_at}`, sem `Location`, e o
+`key` (`mdk_` + 43 caracteres) **não volta a aparecer**: o banco guarda só o SHA-256 dele.
+Escopo fora da lista responde 400 `validation` (`{"field": "scope", "rule": "oneof"}`), e
+Project inexistente, 404 `not-found`. A listagem traz `{id, prefix, scope, created_at,
+revoked_at}` por (`created_at`, `id`), revogadas incluídas. A revogação responde 204,
+também para uma chave já revogada (o `revoked_at` original fica); `id` inexistente ou de
+outro Project responde 404. A chave revogada continua listada e responde 401 já no
+request seguinte. Emitir e revogar ficam no `audit_log` do Project, com a chave como
+`{id, prefix, scope, created_at, revoked_at}`; revogar de novo não grava outra linha.
+
+Cada Project key tem um escopo só, fixo na emissão. Só a Instance key emite chaves.
+
+| Escopo | Pode |
+|---|---|
+| `publish` | publicar e consultar o que publicou |
+| `manage` | gerir o cadastro e consultar o histórico e a auditoria |
+| `admin` | `publish` + `manage` |
+
+Não há expiração. Para trocar uma chave, emita a nova, troque-a no sistema integrado e
+revogue a velha: um Project pode ter várias chaves ativas ao mesmo tempo.
+
+**A credencial do broker equivale a acesso total** ([ADR 0001](docs/adr/0001-multi-project-tenancy.md)):
+publicar direto na fila não passa pela API nem por chave, e o payload pode afirmar qualquer
+`project`. Guarde-a como a do Postgres.
 
 Quem contribui escreve o `docs/api/openapi.yaml` à mão, junto com a rota: um teste
 unitário falha quando uma rota não tem path no arquivo, ou um path não tem rota.
