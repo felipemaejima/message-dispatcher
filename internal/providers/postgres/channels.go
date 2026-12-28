@@ -63,7 +63,15 @@ func (c *Channels) Channel(ctx context.Context, project, name string) (domain.Ch
 }
 
 func (c *Channels) ListChannels(ctx context.Context, project, after string, limit int) ([]domain.Channel, error) {
-	rows, err := db.New(c.pool).ListChannels(ctx, db.ListChannelsParams{Project: project, After: after, MaxRows: int32(limit)})
+	return c.channelsOf(db.New(c.pool).ListChannels(ctx, db.ListChannelsParams{Project: project, After: after, MaxRows: int32(limit)}))
+}
+
+func (c *Channels) ChannelsByName(ctx context.Context, project string, names []string) ([]domain.Channel, error) {
+	return c.channelsOf(db.New(c.pool).ChannelsByName(ctx, db.ChannelsByNameParams{Project: project, Names: names}))
+}
+
+// channelsOf maps the rows of a query that returned err.
+func (c *Channels) channelsOf(rows []db.Channel, err error) ([]domain.Channel, error) {
 	if err != nil {
 		return nil, err
 	}

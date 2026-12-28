@@ -18,4 +18,7 @@ type Channels interface {
 	// ListChannels returns up to limit Channels of project whose name sorts
 	// after after, by name in byte order.
 	ListChannels(ctx context.Context, project, after string, limit int) ([]domain.Channel, error)
+	// ChannelsByName returns, in one query, the Channels of project among names;
+	// a name it does not have is just absent, and unreadable ones come Unreadable.
+	ChannelsByName(ctx context.Context, project string, names []string) ([]domain.Channel, error)
 }

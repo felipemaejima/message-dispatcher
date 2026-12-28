@@ -44,3 +44,13 @@ func (c *Channels) ListChannels(_ context.Context, project, after string, limit 
 	}
 	return out, nil
 }
+
+func (c *Channels) ChannelsByName(_ context.Context, project string, names []string) ([]domain.Channel, error) {
+	var out []domain.Channel
+	for _, ch := range c.Stored {
+		if ch.Project == project && slices.Contains(names, ch.Name) {
+			out = append(out, ch)
+		}
+	}
+	return out, nil
+}

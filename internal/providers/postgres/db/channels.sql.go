@@ -40,6 +40,48 @@ func (q *Queries) Channel(ctx context.Context, arg ChannelParams) (Channel, erro
 	return i, err
 }
 
+const channelsByName = `-- name: ChannelsByName :many
+SELECT project, name, provider, address_label, settings, credentials, rate_limit, credentials_updated_at, created_at, updated_at
+FROM channels
+WHERE project = $1 AND name = ANY($2::text[])
+`
+
+type ChannelsByNameParams struct {
+	Project string
+	Names   []string
+}
+
+func (q *Queries) ChannelsByName(ctx context.Context, arg ChannelsByNameParams) ([]Channel, error) {
+	rows, err := q.db.Query(ctx, channelsByName, arg.Project, arg.Names)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Channel
+	for rows.Next() {
+		var i Channel
+		if err := rows.Scan(
+			&i.Project,
+			&i.Name,
+			&i.Provider,
+			&i.AddressLabel,
+			&i.Settings,
+			&i.Credentials,
+			&i.RateLimit,
+			&i.CredentialsUpdatedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const createChannel = `-- name: CreateChannel :exec
 INSERT INTO channels (project, name, provider, address_label, settings, credentials, rate_limit, credentials_updated_at, created_at, updated_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)

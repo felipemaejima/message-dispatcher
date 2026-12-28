@@ -14,3 +14,8 @@ FROM channels
 WHERE project = sqlc.arg(project) AND name > sqlc.arg(after)
 ORDER BY name
 LIMIT sqlc.arg(max_rows);
+
+-- name: ChannelsByName :many
+SELECT project, name, provider, address_label, settings, credentials, rate_limit, credentials_updated_at, created_at, updated_at
+FROM channels
+WHERE project = sqlc.arg(project) AND name = ANY(sqlc.arg(names)::text[]);

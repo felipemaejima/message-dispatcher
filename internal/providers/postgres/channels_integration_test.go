@@ -173,3 +173,32 @@ func TestChannelWithoutRateLimitReadsAsUnlimited(t *testing.T) {
 		t.Errorf("leu rate_limit %v (%v), quer nil", got.RateLimit, err)
 	}
 }
+
+func TestWorkerLoadsTheNamedChannelsOfAPublicationInOneQuery(t *testing.T) {
+	channels, pool := channelsOn(t)
+	ctx := context.Background()
+	for _, pn := range [][2]string{{"acme", "email"}, {"acme", "sms"}, {"acme", "push"}, {"globex", "whatsapp"}} {
+		ch, entry := channelCreation(pn[0], pn[1])
+		if err := channels.CreateChannel(ctx, ch, entry); err != nil {
+			t.Fatalf("erro criando %s/%s: %v", pn[0], pn[1], err)
+		}
+	}
+	// sms gets email's blob, which its AAD does not open
+	if _, err := pool.Exec(ctx, `UPDATE channels SET credentials = (SELECT credentials FROM channels WHERE project = 'acme' AND name = 'email')
+		WHERE project = 'acme' AND name = 'sms'`); err != nil {
+		t.Fatalf("erro copiando o blob: %v", err)
+	}
+
+	got, err := channels.ChannelsByName(ctx, "acme", []string{"email", "sms", "missing", "whatsapp"})
+	if err != nil {
+		t.Fatalf("erro buscando: %v", err)
+	}
+	byName := map[string]domain.Channel{}
+	for _, ch := range got {
+		byName[ch.Name] = ch
+	}
+	if len(got) != 2 || byName["email"].Unreadable || byName["email"].Credentials["api_key"] != "re_plain_secret" ||
+		!byName["sms"].Unreadable || byName["sms"].Credentials != nil {
+		t.Errorf("buscou %+v, quer email legível e sms ilegível, sem o inexistente, o push não pedido nem o whatsapp de outro Project", got)
+	}
+}
