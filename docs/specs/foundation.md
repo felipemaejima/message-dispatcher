@@ -120,8 +120,8 @@ Valem para toda rota pública que as specs seguintes criarem. Nesta spec, a úni
   - prefixos com zeros à esquerda (`001_`), porque o sqlc lê o schema em ordem lexicográfica;
   - as partições diárias nascem do job do `work` (`direct-message`), não de migration, então o sqlc só vê a tabela pai.
 - **Esta spec não cria tabela**: a primeira migration é de `tenancy`. O `migrate` com zero migrations conecta, garante a tabela de versão do goose e sai com 0.
-  - o provider do goose recusa zero fontes (`ErrNoMigrations`), então, nesse caso, o `migrate` cria a tabela de versão com a linha de versão 0 pelo próprio store do goose, sob o mesmo `SessionLocker`. Uma migration placeholder queimaria a versão `001_` de `tenancy`. O desvio sai quando chegar a primeira migration;
-  - o `embed.FS` embute `all:migrations`, e um `.gitkeep` mantém o diretório no git e o `go:embed` compilando sem nenhum `.sql`.
+  - o provider do goose recusa zero fontes (`ErrNoMigrations`), então, nesse caso, o `migrate` cria a tabela de versão com a linha de versão 0 pelo próprio store do goose, sob o mesmo `SessionLocker`. Uma migration placeholder queimaria a versão `001_` de `tenancy`. O desvio saiu com a primeira migration, de `tenancy`;
+  - o `embed.FS` embutia `all:migrations`, e um `.gitkeep` mantinha o diretório no git e o `go:embed` compilando sem nenhum `.sql`; com o `001_`, ambos saíram e o embed lê `migrations/*.sql`.
 - **Expand/contract**: toda migration é compatível com o binário anterior, porque o `migrate` roda com a versão antiga ainda de pé, e o que é destrutivo só entra no release seguinte. A regra fica escrita no README, para quem contribui.
 - **Hexágono**: o core alcança o Postgres só por ports estreitos em `internal/ports`, implementados em `internal/providers/postgres/`. Os fakes em memória dos testes unitários fazem as vezes da segunda implementação. Esta spec não cria nenhum port de persistência, porque ainda não há o que persistir. O `AGENTS.md` já trata esses ports como costura deliberada.
 - **Ninguém migra no boot**: só o subcomando `migrate`.

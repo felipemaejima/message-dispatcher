@@ -62,12 +62,13 @@ Entra no `switch` do `cmd/main.go` e chama a mesma `application` que o HTTP. Pre
 | Uso | Saída |
 |---|---|
 | `instance-key create` | a chave em claro, sozinha numa linha do stdout, para caber num script; o aviso de que ela não volta a aparecer vai para o stderr |
-| `instance-key list` | uma linha por chave, ativas e revogadas: `id`, `prefix`, `created_at` e `revoked_at` (vazio se ativa), separados por tab |
+| `instance-key list` | uma linha por chave, ativas e revogadas, das mais antigas para as mais novas: `id`, `prefix`, `created_at` e `revoked_at` (vazio se ativa), separados por tab, com as datas em RFC 3339 UTC |
 | `instance-key revoke <id>` | nada; sai com 0. Id inexistente sai com 1 e uma mensagem no stderr |
 
 - Uso inválido imprime o uso e sai com 2, como os demais subcomandos.
 - Revogar a última Instance key é permitido: a CLI cria outra.
 - **Não entra no `audit_log`**: a auditoria cobre as escritas da API de gestão, e a CLI não tem uma chave como ator. O `instance-key list` já mostra `created_at` e `revoked_at`. A CLI não loga a chave em nenhum nível, e o stdout do `create` leva só ela.
+- Um id que não é UUID conta como inexistente (sai com 1). As chamadas da CLI só alcançam Instance keys: uma Project key não aparece no `list` nem é revogável por ela.
 - **Como rodar**: em prod, `docker compose run --rm migrate instance-key create` (o serviço `migrate` já tem a imagem, o `DATABASE_URL` e a dependência do Postgres). Em dev, `make instance-key ARGS=create`, que roda o mesmo comando com os dois Compose.
 
 ## Rotas
@@ -129,7 +130,8 @@ O que `foundation` deixou para cá:
 - **Primeira migration** (`001_tenancy.sql`):
   - `projects` (`slug` PK, `created_at`), com `check` do formato do slug;
   - `keys` (`id` uuid PK, `project` nulo para a Instance key, `scope`, `prefix`, `hash` bytea único, `created_at`, `revoked_at`), com um `check` que exige `project` e `scope` juntos (Project key) ou nenhum dos dois (Instance key), e o `scope` em `publish`/`manage`/`admin`;
-  - `audit_log`, como acima.
+  - `audit_log`, como acima;
+  - `keys.project` e `audit_log.project` com chave estrangeira para `projects.slug`: Projects nunca são apagados, e o slug de uma linha sempre existe.
 - **Ports** em `internal/ports`, estreitos, implementados em `internal/providers/postgres/`: um para Projects, um para chaves (inclusive a busca pelo hash) e um para ler a auditoria. Os fakes em memória dos testes unitários fazem as vezes da segunda implementação.
 
 ## OpenAPI e erros

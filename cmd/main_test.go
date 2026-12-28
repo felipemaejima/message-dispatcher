@@ -3,14 +3,18 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"log/slog"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/felipemaejima/message-dispatcher/internal/application"
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
 	"github.com/felipemaejima/message-dispatcher/internal/ports"
+	"github.com/felipemaejima/message-dispatcher/internal/ports/portstest"
 )
 
 func noEnv(string) string { return "" }
@@ -167,5 +171,121 @@ func TestOperatorMigratingAnUnreachableDatabaseSeesTheFailureWithoutThePassword(
 	}
 	if strings.Contains(stdout.String()+stderr.String(), "s3cret") {
 		t.Errorf("output leaks the password: %s %s", stdout.String(), stderr.String())
+	}
+}
+
+func instanceKeyWithFake(t *testing.T, fake *portstest.Keys, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
+	var out, errOut bytes.Buffer
+	code = instanceKeyWith(context.Background(), args, application.NewInstanceKeys(fake), &out, &errOut)
+	return code, out.String(), errOut.String()
+}
+
+func TestOperatorCreatingAnInstanceKeyGetsOnlyTheKeyOnStdoutAndTheWarningOnStderr(t *testing.T) {
+	fake := &portstest.Keys{}
+
+	code, stdout, stderr := instanceKeyWithFake(t, fake, "create")
+
+	if code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+	if !regexp.MustCompile(`^mdi_[A-Za-z0-9_-]{43}\n$`).MatchString(stdout) {
+		t.Fatalf("stdout %q, quer só a chave mdi_ numa linha", stdout)
+	}
+	key := strings.TrimSuffix(stdout, "\n")
+	if !strings.Contains(stderr, "not be shown again") || strings.Contains(stderr, key) {
+		t.Errorf("stderr %q, quer o aviso sem a chave", stderr)
+	}
+	hash := sha256.Sum256([]byte(key))
+	if len(fake.Stored) != 1 || fake.Stored[0].Prefix != key[:12] || !bytes.Equal(fake.Stored[0].Hash, hash[:]) {
+		t.Errorf("guardou %+v, quer o prefix %q e o SHA-256 da chave", fake.Stored, key[:12])
+	}
+}
+
+func TestOperatorCreatingTwoInstanceKeysGetsTwoDifferentKeys(t *testing.T) {
+	fake := &portstest.Keys{}
+
+	_, first, _ := instanceKeyWithFake(t, fake, "create")
+	_, second, _ := instanceKeyWithFake(t, fake, "create")
+
+	if first == second {
+		t.Errorf("as duas chaves são %q", first)
+	}
+}
+
+func TestOperatorListingInstanceKeysSeesActiveAndRevokedOnesTabSeparated(t *testing.T) {
+	created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	revoked := time.Date(2026, 2, 3, 4, 5, 6, 0, time.FixedZone("BRT", -3*3600))
+	fake := &portstest.Keys{Stored: []portstest.Key{
+		{Key: domain.Key{ID: "id-1", Prefix: "mdi_aaaaaaaa", CreatedAt: created}},
+		{Key: domain.Key{ID: "id-2", Prefix: "mdi_bbbbbbbb", CreatedAt: created, RevokedAt: &revoked}},
+	}}
+
+	code, stdout, stderr := instanceKeyWithFake(t, fake, "list")
+
+	if code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+	want := "id-1\tmdi_aaaaaaaa\t2026-01-02T03:04:05Z\t\n" +
+		"id-2\tmdi_bbbbbbbb\t2026-01-02T03:04:05Z\t2026-02-03T07:05:06Z\n"
+	if stdout != want {
+		t.Errorf("stdout %q, quer %q", stdout, want)
+	}
+}
+
+func TestOperatorRevokingAnInstanceKeySeesItListedAsRevokedAndNothingPrinted(t *testing.T) {
+	fake := &portstest.Keys{Stored: []portstest.Key{{Key: domain.Key{ID: "id-1", Prefix: "mdi_aaaaaaaa"}}}}
+
+	code, stdout, stderr := instanceKeyWithFake(t, fake, "revoke", "id-1")
+
+	if code != 0 || stdout != "" || stderr != "" {
+		t.Errorf("exit %d, stdout %q, stderr %q, quer 0 e nada impresso", code, stdout, stderr)
+	}
+	if fake.Stored[0].RevokedAt == nil {
+		t.Error("a chave segue ativa")
+	}
+}
+
+func TestOperatorRevokingAnUnknownInstanceKeySeesExitCode1AndWhy(t *testing.T) {
+	code, stdout, stderr := instanceKeyWithFake(t, &portstest.Keys{}, "revoke", "nope")
+
+	if code != 1 || stdout != "" || !strings.Contains(stderr, "nope") {
+		t.Errorf("exit %d, stdout %q, stderr %q, quer 1 e o id no stderr", code, stdout, stderr)
+	}
+}
+
+func TestOperatorMisusingInstanceKeySeesUsageAndExitCode2(t *testing.T) {
+	for _, args := range [][]string{{}, {"bogus"}, {"create", "x"}, {"list", "x"}, {"revoke"}, {"revoke", "a", "b"}, {"--help"}} {
+		var stdout, stderr bytes.Buffer
+
+		code := run(context.Background(), append([]string{"instance-key"}, args...), noEnv, &stdout, &stderr)
+
+		if code != 2 || !strings.Contains(stderr.String(), "usage: dispatcher instance-key") {
+			t.Errorf("args %v: exit %d, stderr %q, quer 2 e o uso", args, code, stderr.String())
+		}
+	}
+}
+
+func TestOperatorRunningInstanceKeyWithoutDatabaseURLIsTold(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+
+	code := run(context.Background(), []string{"instance-key", "list"}, noEnv, &stdout, &stderr)
+
+	if code != 1 || !strings.Contains(stderr.String(), "DATABASE_URL is required") {
+		t.Errorf("exit %d, stderr %q, quer 1 e DATABASE_URL", code, stderr.String())
+	}
+}
+
+func TestOperatorCreatingAnInstanceKeyOnAnUnreachableDatabaseGetsNoKeyAndNoPassword(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+
+	// Port 1 on loopback refuses at once: no network leaves the host.
+	code := run(context.Background(), []string{"instance-key", "create"}, env(map[string]string{"DATABASE_URL": "postgres://app:s3cret@127.0.0.1:1/app"}), &stdout, &stderr)
+
+	if code != 1 || stdout.String() != "" || stderr.String() == "" {
+		t.Errorf("exit %d, stdout %q, stderr %q, quer 1, stdout vazio e o erro", code, stdout.String(), stderr.String())
+	}
+	if strings.Contains(stderr.String(), "s3cret") {
+		t.Errorf("stderr vaza a senha: %s", stderr.String())
 	}
 }

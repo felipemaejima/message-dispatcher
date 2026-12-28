@@ -16,6 +16,7 @@ DOCKER_GO := docker run --rm -t \
 		-u $(shell id -u):$(shell id -g) \
 		-e GOPATH=/app/.cache/gopath -e GOCACHE=/app/.cache/gobuild
 GO        := $(DOCKER_GO) golang:1.27 go
+SQLC      := docker run --rm -v "$(PWD)":/src -w /src -u $(shell id -u):$(shell id -g) sqlc/sqlc:1.32.0
 
 .DEFAULT_GOAL := help
 
@@ -36,6 +37,10 @@ logs: ## Acompanha os logs dos servicos
 migrate: ## Roda o migrate
 	$(COMPOSE) run --rm migrate
 
+# @: o eco da receita sujaria o stdout, que no create leva so a chave.
+instance-key: ## Cria, lista ou revoga Instance keys (ARGS=create | list | "revoke <id>")
+	@$(COMPOSE) run --rm migrate instance-key $(ARGS)
+
 # --- go (tudo em container) -------------------------------------------------
 
 test: ## Testes unitarios (sem rede, sem e-mail real)
@@ -55,11 +60,15 @@ vet: ## Analise estatica
 tidy: ## Arruma o go.mod
 	$(GO) mod tidy
 
+sqlc: ## Gera o codigo do sqlc (internal/providers/postgres/db/)
+	$(SQLC) generate
+
 # Mesma ordem do job check (.github/workflows/ci.yml). O wildcard */ pula o .cache/.
 .PHONY: ci
 ci: ## Roda localmente o que o job check do CI roda
 	out=$$($(GO) run cmd/gofmt -l $(wildcard */ *.go)) && test -z "$$out" || { echo "gofmt: $$out"; exit 1; }
 	$(GO) mod tidy -diff
+	$(SQLC) diff
 	$(MAKE) vet
 	$(MAKE) test
 	$(GO) run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
@@ -76,4 +85,4 @@ shell: ## Abre um shell no container Go
 clean: ## Limpa binarios e cache de build
 	rm -rf bin .cache
 
-.PHONY: help up down logs migrate test test-integration vet tidy deps build shell clean
+.PHONY: help up down logs migrate instance-key sqlc test test-integration vet tidy deps build shell clean
