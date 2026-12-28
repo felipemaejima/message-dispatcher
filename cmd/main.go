@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -103,7 +104,7 @@ func loadWorkConfig(getenv func(string) string) (workConfig, error) {
 	return cfg, errors.Join(missing, err)
 }
 
-// databaseConfig is what serve and migrate read.
+// databaseConfig is what migrate reads, and serve with more.
 type databaseConfig struct {
 	databaseURL string
 	logLevel    slog.Level
@@ -114,6 +115,40 @@ func loadDatabaseConfig(getenv func(string) string) (databaseConfig, error) {
 	databaseURL, missing := required(getenv, "DATABASE_URL")
 	level, err := loadLogLevel(getenv)
 	return databaseConfig{databaseURL: databaseURL, logLevel: level}, errors.Join(missing, err)
+}
+
+// serveConfig is what serve reads: the database and the credentials keys, decoded.
+type serveConfig struct {
+	databaseConfig
+	credentialsKey         []byte
+	credentialsKeyPrevious []byte // nil when absent
+}
+
+// loadServeConfig reports every missing or invalid variable at once.
+// CREDENTIALS_KEY_PREVIOUS is optional: empty counts as absent.
+func loadServeConfig(getenv func(string) string) (serveConfig, error) {
+	db, dbErr := loadDatabaseConfig(getenv)
+	cfg := serveConfig{databaseConfig: db}
+	var keyErr, previousErr error
+	if getenv("CREDENTIALS_KEY") == "" {
+		keyErr = errors.New("CREDENTIALS_KEY is required")
+	} else {
+		cfg.credentialsKey, keyErr = credentialsKey(getenv, "CREDENTIALS_KEY")
+	}
+	if getenv("CREDENTIALS_KEY_PREVIOUS") != "" {
+		cfg.credentialsKeyPrevious, previousErr = credentialsKey(getenv, "CREDENTIALS_KEY_PREVIOUS")
+	}
+	return cfg, errors.Join(dbErr, keyErr, previousErr)
+}
+
+// credentialsKey decodes the variable name, which must be 32 bytes in standard
+// base64; its error never echoes the value.
+func credentialsKey(getenv func(string) string, name string) ([]byte, error) {
+	key, err := base64.StdEncoding.DecodeString(getenv(name))
+	if err != nil || len(key) != 32 {
+		return nil, fmt.Errorf("%s must be 32 bytes in base64 (openssl rand -base64 32)", name)
+	}
+	return key, nil
 }
 
 // required reads a variable that must be set.
@@ -140,7 +175,7 @@ func loadLogLevel(getenv func(string) string) (slog.Level, error) {
 
 // serve runs the API on :8080 until ctx ends, then lets in-flight requests finish.
 func serve(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
-	cfg, err := loadDatabaseConfig(getenv)
+	cfg, err := loadServeConfig(getenv)
 	if code := boot("serve", args, stderr, err); code != 0 {
 		return code
 	}
@@ -152,6 +187,12 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 		return 1
 	}
 	defer pool.Close()
+	channels, err := postgres.NewChannels(pool, cfg.credentialsKey, cfg.credentialsKeyPrevious)
+	if err != nil {
+		logger.Error("api stopped", "error", err)
+		return 1
+	}
+	registry := notifiers(getenv)
 	// Timeouts bound a slow or idle client: the body is at most 1 MiB, so 30 s to read it is ample.
 	srv := &http.Server{
 		Addr: ":8080",
@@ -160,7 +201,8 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 			Projects:    application.NewProjects(postgres.NewProjects(pool)),
 			ProjectKeys: application.NewProjectKeys(postgres.NewKeys(pool), postgres.NewProjects(pool)),
 			AuditLog:    postgres.NewAuditLog(pool),
-			Notifiers:   notifiers(getenv),
+			Channels:    application.NewChannels(channels, registry),
+			Notifiers:   registry,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,

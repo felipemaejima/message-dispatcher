@@ -155,6 +155,11 @@ Todas sob `/v1`, com as regras gerais de [`foundation`](foundation.md#api-regras
 
 O 422 usa o mesmo `errors[]` de `foundation`, com o caminho JSON no `field` (`settings.from`, `credentials.api_key`, `provider`) e a regra (`unknown`, `required`, `kind`, `unreadable`). O erro do `ValidateChannel` leva a mensagem no `detail`, sem `errors[]`.
 
+- O 400 lista todos os campos fora da regra de uma vez: `name` e `address_label` com a regra `pattern`, e `rate_limit` ≤ 0 com a regra `gt`. Ele vem antes de qualquer 422: o registro e a declaração do Provider só são conferidos num pedido sem 400.
+- `provider` ausente ou vazio é um nome fora do registro: 422 com a regra `unknown` no campo `provider`.
+- A ordem é 400, `provider` fora do registro, checagem declarativa, `ValidateChannel` e, por último, o 409 da gravação.
+- `GET /channels/{name}` com um `name` fora da regra responde 404 sem consultar o banco, e o `cursor` da listagem cuja chave não é um `name` válido responde 400 `validation`.
+
 ## Cifragem das credenciais
 
 Como no [ADR 0006](../adr/0006-channel-credentials-encryption.md):

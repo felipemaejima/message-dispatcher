@@ -287,6 +287,128 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Problem"
+  /channels:
+    post:
+      summary: Cria um Channel no Project da chave
+      description: |
+        So Project key manage ou admin. As credentials sao cifradas no banco e nunca voltam,
+        nem nesta resposta, nem na leitura, nem na auditoria. Grava a linha de auditoria
+        (action create, resource_type channel, resource_id o name, after na forma de leitura)
+        na mesma transacao. Ordem das recusas: 400 validation (name ou address_label fora do
+        pattern, rule pattern; rate_limit <= 0, rule gt), depois 422 invalid-configuration
+        (provider fora do registro ou ausente, rule unknown no field provider; a checagem
+        declarativa, com o caminho JSON no field e a rule unknown, required ou kind; a
+        validacao do Provider, com a mensagem no detail e sem errors), por ultimo 409
+        already-exists para um name que o Project ja tem. O mesmo name em outro Project e aceito.
+      security:
+        - bearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, provider, address_label]
+              properties:
+                name:
+                  type: string
+                  pattern: "^[a-z0-9-]{1,64}$"
+                provider:
+                  type: string
+                  description: Nome de um Provider registrado no processo (resend)
+                address_label:
+                  type: string
+                  pattern: "^[a-z][a-z0-9_]{0,63}$"
+                settings:
+                  type: [object, "null"]
+                  description: O que nao e segredo, como o Provider declara (Resend from); omitido ou null vale {}
+                credentials:
+                  type: [object, "null"]
+                  writeOnly: true
+                  description: Os segredos, como o Provider declara (Resend api_key); omitido ou null vale {}. Nunca volta
+                rate_limit:
+                  type: [number, "null"]
+                  exclusiveMinimum: 0
+                  description: req/s por replica; omitido ou null e ilimitado
+      responses:
+        "201":
+          description: O Channel criado
+          headers:
+            Location:
+              description: /v1/channels/{name}
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Channel"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "409":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+    get:
+      summary: Lista os Channels do Project da chave, por name
+      description: |
+        So Project key manage ou admin. Ordem por name asc, byte a byte (e-mail antes de e0).
+        Um cursor cuja chave nao e um name valido: 400 validation.
+      security:
+        - bearer: []
+      parameters:
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/cursor"
+      responses:
+        "200":
+          description: Pagina de Channels
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - properties:
+                      data:
+                        items:
+                          $ref: "#/components/schemas/Channel"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+  /channels/{name}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        description: O name do Channel
+        schema:
+          type: string
+    get:
+      summary: Le um Channel do Project da chave
+      description: |
+        So Project key manage ou admin. Channel inexistente no Project da chave, inclusive
+        quando o name existe em outro Project ou esta fora do pattern: 404.
+      security:
+        - bearer: []
+      responses:
+        "200":
+          description: O Channel
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Channel"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
 components:
   securitySchemes:
     bearer:
@@ -334,6 +456,40 @@ components:
           schema:
             $ref: "#/components/schemas/Problem"
   schemas:
+    Channel:
+      type: object
+      description: |
+        Rota de entrega nomeada do Project, ligada a um Provider. E tambem o before/after da
+        auditoria. credentials e writeOnly: so entra na escrita e nunca volta, nem como mascara.
+      required: [name, provider, address_label, settings, rate_limit, credentials_updated_at, created_at, updated_at]
+      properties:
+        name:
+          type: string
+          pattern: "^[a-z0-9-]{1,64}$"
+        provider:
+          type: string
+        address_label:
+          type: string
+          pattern: "^[a-z][a-z0-9_]{0,63}$"
+        settings:
+          type: object
+        credentials:
+          type: object
+          writeOnly: true
+        rate_limit:
+          type: [number, "null"]
+          exclusiveMinimum: 0
+          description: req/s por replica; null e ilimitado
+        credentials_updated_at:
+          type: string
+          format: date-time
+          description: Muda a cada envio de credentials, mesmo com valores iguais
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
     Provider:
       type: object
       description: O que um Provider declara para os seus Channels e para o conteudo de uma Delivery por ele
@@ -452,7 +608,7 @@ components:
           description: O mesmo valor do header X-Request-Id
         errors:
           type: array
-          description: So no type validation; um erro por campo
+          description: So nos types validation e invalid-configuration; um erro por campo
           items:
             type: object
             required: [rule]

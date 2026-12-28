@@ -1,0 +1,21 @@
+package ports
+
+import (
+	"context"
+
+	"github.com/felipemaejima/message-dispatcher/internal/domain"
+)
+
+// Channels stores the Channels of each Project, credentials encrypted at rest;
+// the core only sees them in clear.
+type Channels interface {
+	// CreateChannel stores channel and its audit entry together or neither, and
+	// returns ErrAlreadyExists when its Project already has the name.
+	CreateChannel(ctx context.Context, channel domain.Channel, audit domain.AuditEntry) error
+	// Channel returns the Channel name of project, or ErrNotFound; one whose
+	// credentials no key decrypts comes Unreadable.
+	Channel(ctx context.Context, project, name string) (domain.Channel, error)
+	// ListChannels returns up to limit Channels of project whose name sorts
+	// after after, by name in byte order.
+	ListChannels(ctx context.Context, project, after string, limit int) ([]domain.Channel, error)
+}
