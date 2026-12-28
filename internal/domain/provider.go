@@ -58,7 +58,7 @@ func checkFields(object string, declared []Field, values map[string]any) FieldEr
 		known[f.Name] = true
 		v, present := values[f.Name]
 		switch {
-		case !present || v == "":
+		case !present || f.Kind == KindString && v == "":
 			if f.Required {
 				errs = append(errs, FieldError{Field: object + "." + f.Name, Rule: "required"})
 			}

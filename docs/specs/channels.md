@@ -66,7 +66,7 @@ Uma função de `internal/domain` confere `settings` e `credentials` contra a de
 - campo não declarado: `unknown`;
 - campo `required` ausente, ou `string` vazia: `required`;
 - valor de outro tipo JSON que o `kind` declarado: `kind`. Como todo `kind` é escalar, um objeto ou uma lista aninhados caem aqui.
-- `null` num campo declarado é outro tipo JSON: `kind`, mesmo num campo opcional. Para não definir um campo opcional, omita-o.
+- `null` num campo declarado, ou `string` vazia num campo que não é `string`, é outro tipo JSON: `kind`, mesmo num campo opcional. Para não definir um campo opcional, omita-o.
 
 Cada campo gera no máximo um erro. Os erros saem na ordem da declaração, e os `unknown` depois, por nome.
 

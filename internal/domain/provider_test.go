@@ -52,13 +52,13 @@ func TestProjectOmittingTheObjectsOfAProviderWithoutRequiredFieldsPasses(t *test
 	}
 }
 
-func TestProjectSendingNullOrAListForADeclaredFieldBreaksItsKind(t *testing.T) {
+func TestProjectSendingNullAListOrAnEmptyStringOutsideAStringFieldBreaksItsKind(t *testing.T) {
 	got := mailLike.Check(
-		map[string]any{"from": []any{"a@x.com"}, "retries": nil},
+		map[string]any{"from": []any{"a@x.com"}, "retries": nil, "sandbox": ""},
 		map[string]any{"api_key": "re_123"},
 	)
 
-	want := FieldErrors{{Field: "settings.from", Rule: "kind"}, {Field: "settings.retries", Rule: "kind"}}
+	want := FieldErrors{{Field: "settings.from", Rule: "kind"}, {Field: "settings.retries", Rule: "kind"}, {Field: "settings.sandbox", Rule: "kind"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
