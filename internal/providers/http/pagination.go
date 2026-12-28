@@ -43,16 +43,16 @@ func readPage(c *gin.Context, after any) (limit int, err error) {
 	if s := c.Query("limit"); s != "" {
 		limit, err = strconv.Atoi(s)
 		if err != nil || limit < 1 || limit > 500 {
-			return 0, newProblem(http.StatusBadRequest, "validation", "limit must be an integer from 1 to 500")
+			return 0, newProblem(http.StatusBadRequest, slugValidation, "limit must be an integer from 1 to 500")
 		}
 	}
 	if s := c.Query("cursor"); s != "" {
 		cur, ok := decodeCursor(s, after)
 		if !ok {
-			return 0, newProblem(http.StatusBadRequest, "validation", "cursor does not decode")
+			return 0, newProblem(http.StatusBadRequest, slugValidation, "cursor does not decode")
 		}
 		if !bytes.Equal(cur.Filters, filters(c)) {
-			return 0, newProblem(http.StatusBadRequest, "validation", "cursor was issued for other filters")
+			return 0, newProblem(http.StatusBadRequest, slugValidation, "cursor was issued for other filters")
 		}
 	}
 	return limit, nil
