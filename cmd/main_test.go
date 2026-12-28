@@ -145,3 +145,35 @@ func TestOperatorBootingWorkWithLogLevelOutsideTheFourNamesIsRefused(t *testing.
 		}
 	}
 }
+
+func TestOperatorMigratingWithBadEnvSeesEveryProblemAtOnce(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+
+	code := run([]string{"migrate"}, env(map[string]string{"LOG_LEVEL": "loud"}), &stdout, &stderr)
+
+	if code != 1 {
+		t.Errorf("exit %d, want 1", code)
+	}
+	for _, want := range []string{"DATABASE_URL is required", "LOG_LEVEL"} {
+		if !strings.Contains(stderr.String(), want) {
+			t.Errorf("stderr %q does not mention %s", stderr.String(), want)
+		}
+	}
+}
+
+func TestOperatorMigratingAnUnreachableDatabaseSeesTheFailureWithoutThePassword(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+
+	// Port 1 on loopback refuses at once: no network leaves the host.
+	code := run([]string{"migrate"}, env(map[string]string{"DATABASE_URL": "postgres://app:s3cret@127.0.0.1:1/app"}), &stdout, &stderr)
+
+	if code != 1 {
+		t.Errorf("exit %d, want 1", code)
+	}
+	if !strings.Contains(stdout.String(), `"msg":"migrate failed"`) {
+		t.Errorf("log %s lacks the failure", stdout.String())
+	}
+	if strings.Contains(stdout.String()+stderr.String(), "s3cret") {
+		t.Errorf("output leaks the password: %s %s", stdout.String(), stderr.String())
+	}
+}

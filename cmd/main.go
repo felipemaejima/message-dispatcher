@@ -17,6 +17,7 @@ import (
 	"github.com/felipemaejima/message-dispatcher/internal/ports"
 	"github.com/felipemaejima/message-dispatcher/internal/providers/consumers/rabbitmq"
 	"github.com/felipemaejima/message-dispatcher/internal/providers/notifiers/resend"
+	"github.com/felipemaejima/message-dispatcher/internal/providers/postgres"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -31,9 +32,11 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		switch args[0] {
 		case "work":
 			return work(args[1:], getenv, stdout, stderr)
+		case "migrate":
+			return migrate(args[1:], getenv, stdout, stderr)
 		}
 	}
-	fmt.Fprintf(stderr, "dispatcher %s\nusage: dispatcher work\n", version)
+	fmt.Fprintf(stderr, "dispatcher %s\nusage: dispatcher work|migrate\n", version)
 	return 2
 }
 
@@ -68,14 +71,22 @@ func loadWorkConfig(getenv func(string) string) (workConfig, error) {
 	if cfg.queue == "" {
 		cfg.queue = "messages"
 	}
-	if lvl := getenv("LOG_LEVEL"); lvl != "" {
-		level, ok := logLevels[lvl]
-		if !ok {
-			errs = append(errs, fmt.Errorf("LOG_LEVEL %q must be debug, info, warn or error", lvl))
-		}
-		cfg.logLevel = level
+	level, err := loadLogLevel(getenv)
+	cfg.logLevel = level
+	return cfg, errors.Join(append(errs, err)...)
+}
+
+// loadLogLevel reads LOG_LEVEL, info when unset.
+func loadLogLevel(getenv func(string) string) (slog.Level, error) {
+	lvl := getenv("LOG_LEVEL")
+	if lvl == "" {
+		return slog.LevelInfo, nil
 	}
-	return cfg, errors.Join(errs...)
+	level, ok := logLevels[lvl]
+	if !ok {
+		return level, fmt.Errorf("LOG_LEVEL %q must be debug, info, warn or error", lvl)
+	}
+	return level, nil
 }
 
 func work(args []string, getenv func(string) string, stdout, stderr io.Writer) int {
@@ -108,6 +119,39 @@ func work(args []string, getenv func(string) string, stdout, stderr io.Writer) i
 		return 1
 	}
 	logger.Info("worker stopped")
+	return 0
+}
+
+// migrate applies the pending migrations and exits; no other subcommand migrates.
+func migrate(args []string, getenv func(string) string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("migrate", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+
+	var errs []error
+	databaseURL := getenv("DATABASE_URL")
+	if databaseURL == "" {
+		errs = append(errs, errors.New("DATABASE_URL is required"))
+	}
+	level, err := loadLogLevel(getenv)
+	if err := errors.Join(append(errs, err)...); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+
+	logger := slog.New(slog.NewJSONHandler(stdout, &slog.HandlerOptions{Level: level}))
+	logger.Info("migrate started", "version", version)
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer stop()
+
+	if err := postgres.Migrate(ctx, databaseURL); err != nil {
+		logger.Error("migrate failed", "error", err)
+		return 1
+	}
+	logger.Info("migrate finished")
 	return 0
 }
 

@@ -51,10 +51,14 @@ message-dispatcher/
 │       │   └── rabbitmq/
 │       │       ├── consumer.go             # Implementação: RabbitMQ
 │       │       └── consumer_integration_test.go
-│       └── notifiers/
-│           └── resend/
-│               ├── notifier.go             # Implementação: Resend (e-mail)
-│               └── notifier_integration_test.go
+│       ├── notifiers/
+│       │   └── resend/
+│       │       ├── notifier.go             # Implementação: Resend (e-mail)
+│       │       └── notifier_integration_test.go
+│       └── postgres/
+│           ├── migrate.go                  # Subcomando migrate (goose)
+│           ├── migrate_integration_test.go
+│           └── migrations/                 # Migrations SQL embutidas no binário
 ├── .env.example
 ├── payload.json                            # Exemplo de payload para testes
 ├── go.mod
@@ -79,6 +83,7 @@ message-dispatcher/
 | [Go](https://golang.org) | Linguagem principal |
 | [RabbitMQ (amqp091-go)](https://github.com/rabbitmq/amqp091-go) | Consumer provider (implementação atual) |
 | [Resend](https://github.com/resend/resend-go) | Notifier provider de e-mail (implementação atual) |
+| [pgx](https://github.com/jackc/pgx) e [goose](https://github.com/pressly/goose) | Driver do Postgres e migrations |
 
 ---
 
@@ -120,10 +125,28 @@ antes do `make publish`: sem a fila declarada, a mensagem publicada se perde. Um
 RabbitMQ de um `make up` antigo guarda a fila como clássica, e o `work` falha com
 `PRECONDITION_FAILED`: rode `make down` e `make up` de novo.
 
-O binário tem um subcomando por papel (`dispatcher work`); sem subcomando, imprime o
-uso e sai com 2. A config vem só do ambiente: faltando variável obrigatória, o boot
+O binário tem um subcomando por papel (`dispatcher work`, `dispatcher migrate`); sem
+subcomando, imprime o uso e sai com 2. A config vem só do ambiente: faltando variável obrigatória, o boot
 falha listando todas. O log sai em JSON no stdout (`slog`), sem o corpo da mensagem.
 No SIGTERM, o `work` termina a mensagem em andamento e sai.
+
+### Migrations
+
+`dispatcher migrate` aplica as migrations pendentes no `DATABASE_URL` e sai: rode-o
+antes de subir a versão nova. Nenhum outro subcomando migra no boot. Dois `migrate`
+ao mesmo tempo se revezam por um lock de sessão no Postgres. Ainda não há migration
+(a primeira chega com os Projects): o `migrate` só cria a tabela de versão do goose
+(`goose_db_version`) e sai com 0.
+
+Para quem contribui, as migrations ficam em `internal/providers/postgres/migrations/`,
+em SQL, só para frente (`-- +goose Up`), com prefixo de zeros à esquerda
+(`001_create_projects.sql`). Valem as regras de **expand/contract**:
+
+- toda migration é compatível com o binário anterior, porque o `migrate` roda com a
+  versão antiga ainda de pé;
+- o que é destrutivo (apagar ou renomear coluna, tabela, restrição nova sobre dado
+  antigo) só entra no release seguinte, depois que nenhum binário em uso depende do
+  que sai.
 
 Em outro terminal:
 
@@ -215,7 +238,8 @@ Crie uma pasta em `internal/providers/consumers/<nome>/` implementando a interfa
 | `ENVIRONMENT` | Ambiente de execução (`development`, `production`) |
 | `RESEND_API_KEY` | Chave de API do Resend. Só do v1; sem ela o `work` sobe e o Resend recusa o envio |
 | `EMAIL_FROM` | Domínio verificado para envio de e-mails (ex: `email@seudominio.com`). Só do v1, opcional como a anterior |
-| `RABBITMQ_BROKER_URL` | URL de conexão com o RabbitMQ (formato AMQP), obrigatória |
+| `RABBITMQ_BROKER_URL` | URL de conexão com o RabbitMQ (formato AMQP), obrigatória no `work` |
+| `DATABASE_URL` | URL de conexão com o Postgres (`postgres://usuario:senha@host:5432/banco`), obrigatória no `migrate` |
 | `MESSAGES_QUEUE` | Nome da fila a ser consumida (padrão `messages`) |
 | `LOG_LEVEL` | Nível do log: `debug`, `info`, `warn` ou `error` (padrão `info`) |
 
