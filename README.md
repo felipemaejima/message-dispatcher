@@ -35,7 +35,7 @@ message-dispatcher/
 ├── compose.yml                             # Prod: infra, migrate e worker pela imagem publicada
 ├── compose.dev.yml                         # Overlay de dev: build do fonte, portas no localhost
 ├── Dockerfile                              # Imagem distroless do binário
-├── .github/                                # CI (jobs check e integration) e Dependabot
+├── .github/                                # CI (jobs check e integration), release e Dependabot
 ├── Makefile                                # Comandos de desenvolvimento
 ├── cmd/
 │   ├── main.go                             # Entrypoint: subcomandos, config e fiação

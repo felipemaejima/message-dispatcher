@@ -4,10 +4,12 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_call: # release.yml
 
 permissions:
   contents: read
 
+# Chamado pela release, github.workflow vira release: o grupo e por tag, e a release nao declara o mesmo.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
