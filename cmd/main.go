@@ -85,6 +85,7 @@ type workConfig struct {
 
 // loadWorkConfig reports every missing or invalid variable at once.
 // RESEND_API_KEY and EMAIL_FROM are optional: without them Resend refuses the send.
+// They make the v1 resend ChannelConfig (v1Dispatcher), until direct-message.
 func loadWorkConfig(getenv func(string) string) (workConfig, error) {
 	brokerURL, missing := required(getenv, "RABBITMQ_BROKER_URL")
 	level, err := loadLogLevel(getenv)
@@ -195,16 +196,27 @@ func work(ctx context.Context, args []string, getenv func(string) string, stdout
 	logger.Info("worker started", "version", version, "queue", cfg.queue)
 
 	consumer := rabbitmq.NewConsumer(cfg.brokerURL, cfg.queue)
-	dispatcher := application.NewDispatcher(map[string]ports.Notifier{
-		"resend": resend.NewNotifier(cfg.resendAPIKey, cfg.emailFrom),
-	})
-
-	if err := consumer.Consume(ctx, handleV1(logger, dispatcher)); err != nil {
+	// WithoutCancel: SIGTERM lets the send in flight finish, bounded by the adapter's timeout.
+	if err := consumer.Consume(ctx, handleV1(context.WithoutCancel(ctx), logger, v1Dispatcher(cfg, notifiers()))); err != nil {
 		logger.Error("worker stopped", "error", err)
 		return 1
 	}
 	logger.Info("worker stopped")
 	return 0
+}
+
+// notifiers is the Provider registry, keyed by Provider name, that serve and work use.
+func notifiers() map[string]ports.Notifier {
+	return map[string]ports.Notifier{"resend": resend.NewNotifier()}
+}
+
+// v1Dispatcher routes the v1 payload's only channel, resend, with the
+// ChannelConfig built from RESEND_API_KEY and EMAIL_FROM, until direct-message.
+func v1Dispatcher(cfg workConfig, notifiers map[string]ports.Notifier) *application.Dispatcher {
+	return application.NewDispatcher(notifiers, map[string]domain.ChannelConfig{"resend": {
+		Settings:    map[string]any{"from": cfg.emailFrom},
+		Credentials: map[string]any{"api_key": cfg.resendAPIKey},
+	}})
 }
 
 // migrate applies the pending migrations and exits; no other subcommand migrates.
@@ -281,7 +293,7 @@ func instanceKeyWith(ctx context.Context, args []string, keys *application.Insta
 
 // handleV1 delivers a v1 payload and logs each step without the message content,
 // which carries recipient addresses.
-func handleV1(logger *slog.Logger, dispatcher *application.Dispatcher) func([]byte) error {
+func handleV1(ctx context.Context, logger *slog.Logger, dispatcher *application.Dispatcher) func([]byte) error {
 	return func(body []byte) error {
 		var notification domain.Notification
 		if err := json.Unmarshal(body, &notification); err != nil {
@@ -289,7 +301,7 @@ func handleV1(logger *slog.Logger, dispatcher *application.Dispatcher) func([]by
 			return err
 		}
 		logger.Info("message received", "channel", notification.Channel)
-		if err := dispatcher.Dispatch(notification); err != nil {
+		if err := dispatcher.Dispatch(ctx, notification); err != nil {
 			logger.Warn("message refused", "channel", notification.Channel, "error", err)
 			return err
 		}

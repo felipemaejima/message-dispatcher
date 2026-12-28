@@ -66,6 +66,9 @@ Uma função de `internal/domain` confere `settings` e `credentials` contra a de
 - campo não declarado: `unknown`;
 - campo `required` ausente, ou `string` vazia: `required`;
 - valor de outro tipo JSON que o `kind` declarado: `kind`. Como todo `kind` é escalar, um objeto ou uma lista aninhados caem aqui.
+- `null` num campo declarado, ou `string` vazia num campo que não é `string`, é outro tipo JSON: `kind`, mesmo num campo opcional. Para não definir um campo opcional, omita-o.
+
+Cada campo gera no máximo um erro. Os erros saem na ordem da declaração, e os `unknown` depois, por nome.
 
 Omitir `settings` ou `credentials` equivale a `{}`, o que basta para um Provider sem campo obrigatório, como o `fake`.
 
@@ -205,6 +208,7 @@ Cada escrita de Channel grava a sua linha no `audit_log`, pelo mecanismo de `ten
 A `main` continua entregando o payload v1, como em [`foundation`](foundation.md#fluxo-v1-até-direct-message):
 - o adapter do Resend deixa de ler `RESEND_API_KEY` e `EMAIL_FROM`. O `work` as lê em `cmd/main.go` e monta a `domain.ChannelConfig` que o dispatcher do v1 passa ao `Send`;
 - o dispatcher do v1 continua conhecendo só `{"channel":"resend"}`. O `fake` não é roteável pelo v1;
+- o handler do v1 passa ao `Send` um `ctx` sem o cancelamento do sinal (`context.WithoutCancel`): um SIGTERM não aborta o envio em voo, que termina (ou estoura os 15 s do adapter) antes do ack ou nack, como o port `Consumer` promete;
 - `direct-message` remove esse caminho e as duas variáveis, como já previsto.
 
 ## Compose, `Makefile` e CI

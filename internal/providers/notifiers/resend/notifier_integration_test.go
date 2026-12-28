@@ -1,6 +1,7 @@
 package resend
 
 import (
+	"context"
 	"os"
 	"testing"
 
@@ -16,7 +17,10 @@ func TestSendEmail(t *testing.T) {
 		t.Skip("integracao: sem RESEND_API_KEY no ambiente")
 	}
 
-	notifier := NewNotifier(os.Getenv("RESEND_API_KEY"), os.Getenv("EMAIL_FROM"))
+	channel := domain.ChannelConfig{
+		Settings:    map[string]any{"from": os.Getenv("EMAIL_FROM")},
+		Credentials: map[string]any{"api_key": os.Getenv("RESEND_API_KEY")},
+	}
 
 	message := domain.Message{
 		To: []string{
@@ -26,7 +30,7 @@ func TestSendEmail(t *testing.T) {
 		Body:    "<h1>Teste de integração</h1>",
 	}
 
-	err := notifier.Send(message)
+	err := NewNotifier().Send(context.Background(), channel, message)
 
 	if err != nil {
 		t.Fatalf("erro ao enviar email: %v", err)
