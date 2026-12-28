@@ -71,3 +71,13 @@ func (c *Channels) DeleteChannel(_ context.Context, project, name string, audit 
 func (c *Channels) index(project, name string) int {
 	return slices.IndexFunc(c.Stored, func(s domain.Channel) bool { return s.Project == project && s.Name == name })
 }
+
+func (c *Channels) ChannelsByName(_ context.Context, project string, names []string) ([]domain.Channel, error) {
+	var out []domain.Channel
+	for _, ch := range c.Stored {
+		if ch.Project == project && slices.Contains(names, ch.Name) {
+			out = append(out, ch)
+		}
+	}
+	return out, nil
+}

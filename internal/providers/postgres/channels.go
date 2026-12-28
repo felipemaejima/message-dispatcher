@@ -60,7 +60,15 @@ func (c *Channels) Channel(ctx context.Context, project, name string) (domain.Ch
 }
 
 func (c *Channels) ListChannels(ctx context.Context, project, after string, limit int) ([]domain.Channel, error) {
-	rows, err := db.New(c.pool).ListChannels(ctx, db.ListChannelsParams{Project: project, After: after, MaxRows: int32(limit)})
+	return c.channelsOf(db.New(c.pool).ListChannels(ctx, db.ListChannelsParams{Project: project, After: after, MaxRows: int32(limit)}))
+}
+
+func (c *Channels) ChannelsByName(ctx context.Context, project string, names []string) ([]domain.Channel, error) {
+	return c.channelsOf(db.New(c.pool).ChannelsByName(ctx, db.ChannelsByNameParams{Project: project, Names: names}))
+}
+
+// channelsOf maps the rows of a query that returned err.
+func (c *Channels) channelsOf(rows []db.Channel, err error) ([]domain.Channel, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -130,3 +138,38 @@ func float8(f *float64) pgtype.Float8 {
 }
 
 func timestamptz(t time.Time) pgtype.Timestamptz { return pgtype.Timestamptz{Time: t, Valid: true} }
+
+// ChannelRef names a Channel across Projects.
+type ChannelRef struct{ Project, Name string }
+
+// RotateCredentials, for rotate-credentials and outside ports.Channels,
+// re-encrypts with the current key every blob the current or previous key
+// opens, each in its own UPDATE that only writes while the blob is still the
+// one read: a row a PATCH changed in between is skipped and in neither count.
+// It touches no timestamp and writes no audit_log row. A blob no key opens
+// stays as it is and comes back in unreadable.
+// ponytail: reads every blob at once; page by (project, name) if channels outgrows memory.
+func (c *Channels) RotateCredentials(ctx context.Context) (rotated int, unreadable []ChannelRef, err error) {
+	q := db.New(c.pool)
+	rows, err := q.AllChannelCredentials(ctx)
+	if err != nil {
+		return 0, nil, err
+	}
+	for _, r := range rows {
+		credentials, ok := c.cipher.open(r.Project, r.Name, r.Credentials)
+		if !ok {
+			unreadable = append(unreadable, ChannelRef{r.Project, r.Name})
+			continue
+		}
+		blob, err := c.cipher.seal(r.Project, r.Name, credentials)
+		if err != nil {
+			return rotated, unreadable, err
+		}
+		n, err := q.RotateChannelCredentials(ctx, db.RotateChannelCredentialsParams{Rotated: blob, Project: r.Project, Name: r.Name, Read: r.Credentials})
+		if err != nil {
+			return rotated, unreadable, err
+		}
+		rotated += int(n)
+	}
+	return rotated, unreadable, nil
+}

@@ -174,16 +174,6 @@ func TestChannelWithoutRateLimitReadsAsUnlimited(t *testing.T) {
 	}
 }
 
-// blobOf is the credentials column of acme/email.
-func blobOf(t *testing.T, pool *pgxpool.Pool) []byte {
-	t.Helper()
-	var blob []byte
-	if err := pool.QueryRow(context.Background(), `SELECT credentials FROM channels WHERE project = 'acme' AND name = 'email'`).Scan(&blob); err != nil {
-		t.Fatalf("erro lendo a coluna: %v", err)
-	}
-	return blob
-}
-
 // channelUpdate is ch changed as a PATCH of its settings would, with the audit entry of it.
 func channelUpdate(ch domain.Channel) (domain.Channel, domain.AuditEntry) {
 	at := ch.UpdatedAt.Add(time.Hour)
@@ -205,7 +195,7 @@ func TestIntegratedSystemPatchingOnlySettingsAfterAKeySwapStillDecryptsByThePrev
 	if err := before.CreateChannel(ctx, ch, entry); err != nil {
 		t.Fatalf("erro criando: %v", err)
 	}
-	blob := blobOf(t, pool)
+	blob := blobOf(t, pool, "acme", "email")
 	swapped, err := NewChannels(pool, current, old) // the current key is not the one that sealed
 	if err != nil {
 		t.Fatal(err)
@@ -224,7 +214,7 @@ func TestIntegratedSystemPatchingOnlySettingsAfterAKeySwapStillDecryptsByThePrev
 	if err != nil || got.Settings["from"] != "hello@acme.com" || !got.UpdatedAt.Equal(updated.UpdatedAt) || got.Credentials["api_key"] != "re_plain_secret" {
 		t.Errorf("leu %+v (%v), quer o from novo e as mesmas credenciais", got, err)
 	}
-	if !bytes.Equal(blobOf(t, pool), blob) {
+	if !bytes.Equal(blobOf(t, pool, "acme", "email"), blob) {
 		t.Error("um PATCH sem credentials regravou o blob")
 	}
 	if rows := auditRows(t, pool); len(rows) != 2 {
@@ -265,7 +255,7 @@ func TestIntegratedSystemSendingCredentialsRewritesTheBlob(t *testing.T) {
 	if err := channels.CreateChannel(ctx, ch, entry); err != nil {
 		t.Fatalf("erro criando: %v", err)
 	}
-	blob := blobOf(t, pool)
+	blob := blobOf(t, pool, "acme", "email")
 
 	updated, audit := channelUpdate(ch)
 	updated.Credentials, updated.CredentialsUpdatedAt = map[string]any{"api_key": "re_new_secret"}, updated.UpdatedAt
@@ -273,7 +263,7 @@ func TestIntegratedSystemSendingCredentialsRewritesTheBlob(t *testing.T) {
 		t.Fatalf("erro alterando: %v", err)
 	}
 
-	newBlob := blobOf(t, pool)
+	newBlob := blobOf(t, pool, "acme", "email")
 	if bytes.Equal(newBlob, blob) || bytes.Contains(newBlob, []byte("re_new_secret")) {
 		t.Errorf("coluna credentials %q, quer um blob novo e cifrado", newBlob)
 	}
@@ -323,5 +313,34 @@ func TestWritingAChannelThatIsGoneIsNotFoundAndLeavesNoAuditRow(t *testing.T) {
 	}
 	if rows := auditRows(t, pool); len(rows) != 0 {
 		t.Errorf("audit_log %q, quer vazio", rows)
+	}
+}
+
+func TestWorkerLoadsTheNamedChannelsOfAPublicationInOneQuery(t *testing.T) {
+	channels, pool := channelsOn(t)
+	ctx := context.Background()
+	for _, pn := range [][2]string{{"acme", "email"}, {"acme", "sms"}, {"acme", "push"}, {"globex", "whatsapp"}} {
+		ch, entry := channelCreation(pn[0], pn[1])
+		if err := channels.CreateChannel(ctx, ch, entry); err != nil {
+			t.Fatalf("erro criando %s/%s: %v", pn[0], pn[1], err)
+		}
+	}
+	// sms gets email's blob, which its AAD does not open
+	if _, err := pool.Exec(ctx, `UPDATE channels SET credentials = (SELECT credentials FROM channels WHERE project = 'acme' AND name = 'email')
+		WHERE project = 'acme' AND name = 'sms'`); err != nil {
+		t.Fatalf("erro copiando o blob: %v", err)
+	}
+
+	got, err := channels.ChannelsByName(ctx, "acme", []string{"email", "sms", "missing", "whatsapp"})
+	if err != nil {
+		t.Fatalf("erro buscando: %v", err)
+	}
+	byName := map[string]domain.Channel{}
+	for _, ch := range got {
+		byName[ch.Name] = ch
+	}
+	if len(got) != 2 || byName["email"].Unreadable || byName["email"].Credentials["api_key"] != "re_plain_secret" ||
+		!byName["sms"].Unreadable || byName["sms"].Credentials != nil {
+		t.Errorf("buscou %+v, quer email legível e sms ilegível, sem o inexistente, o push não pedido nem o whatsapp de outro Project", got)
 	}
 }

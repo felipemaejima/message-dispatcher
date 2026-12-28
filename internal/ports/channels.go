@@ -26,4 +26,7 @@ type Channels interface {
 	// DeleteChannel removes the Channel name of project, with its audit entry,
 	// together or neither, and returns ErrNotFound when there is none.
 	DeleteChannel(ctx context.Context, project, name string, audit domain.AuditEntry) error
+	// ChannelsByName returns, in one query, the Channels of project among names;
+	// a name it does not have is just absent, and unreadable ones come Unreadable.
+	ChannelsByName(ctx context.Context, project string, names []string) ([]domain.Channel, error)
 }

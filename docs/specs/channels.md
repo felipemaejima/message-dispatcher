@@ -180,12 +180,14 @@ Como no [ADR 0006](../adr/0006-channel-credentials-encryption.md):
 
 Recifra com a chave atual toda credencial que a atual ou a anterior decifram. Precisa de `DATABASE_URL`, `CREDENTIALS_KEY` e, para ter efeito, `CREDENTIALS_KEY_PREVIOUS`.
 
-- Cada Channel é regravado num `UPDATE … WHERE` o blob ainda é o lido. Se um `PATCH` concorrente trocou as credenciais no meio, a linha é pulada, porque o `PATCH` já gravou com a chave atual.
+- Lê numa query só o `project`, o nome e o blob de todos os Channels, e regrava cada um no seu próprio `UPDATE … WHERE` o blob ainda é o lido, sem transação que os junte. Se um `PATCH` concorrente trocou as credenciais no meio, a linha é pulada, porque o `PATCH` já gravou com a chave atual. A linha pulada não entra em nenhuma das contagens.
+- O `UPDATE` troca só o blob: `credentials_updated_at` e `updated_at` ficam, porque as credenciais em claro são as mesmas.
+- Lê as mesmas variáveis do `serve` (`DATABASE_URL`, `CREDENTIALS_KEY`, `CREDENTIALS_KEY_PREVIOUS` e `LOG_LEVEL`), e a falta de uma sai com 1 listando todas, como no boot. Uma falha do banco no meio sai com 1 num log `error`; o que já foi regravado fica, e rodar de novo termina o resto.
 - Uma credencial que nenhuma das duas chaves decifra fica como está e sai num log `error` com o `project` e o Channel.
 - No fim, um log `info` com as contagens de recifradas e de ilegíveis. Sai com 0 se não houve ilegível, e com 1 se houve.
 - Pode rodar de novo sem dano: só troca o nonce.
 - **Fora do `audit_log`**, como o `instance-key`: é escrita de CLI, sem uma chave como ator.
-- **Como rodar**: em prod, `docker compose run --rm api rotate-credentials` (o serviço `api` já tem a imagem, o `DATABASE_URL` e a `CREDENTIALS_KEY`; o `migrate` não tem a chave). Em dev, o mesmo comando com os dois Compose.
+- **Como rodar**: em prod, `docker compose run --rm api rotate-credentials` (o serviço `api` já tem a imagem, o `DATABASE_URL` e a `CREDENTIALS_KEY`; o `migrate` não tem a chave). Em dev, o mesmo comando com os dois Compose, que o `make rotate-credentials` roda com os valores de dev do `Makefile`.
 - **Procedimento**, documentado no README: `CREDENTIALS_KEY_PREVIOUS` = a velha, `CREDENTIALS_KEY` = a nova, reiniciar `api` e `worker`, rodar `rotate-credentials`, remover `CREDENTIALS_KEY_PREVIOUS` e reiniciar de novo. A rotação é opcional. Trocar a chave sem esse procedimento invalida as credenciais antigas: cada Channel volta a valer com um `PATCH` de `credentials` novas.
 
 ## Cache de Channels do worker
@@ -198,6 +200,7 @@ Entregue nesta spec, em `internal/application`, com testes unitários sobre o fa
 - **Varredura**: num miss, se a última varredura tem mais de 30 s, as entradas expiradas saem do mapa. Assim o mapa guarda só o que foi pedido nos últimos 30 s, e nomes inventados não crescem a memória sem limite.
 - **Credencial ilegível**: cada carga que a encontra gera um log `error` com o `project` e o Channel, sem o segredo. É no máximo um por Channel, por réplica, a cada 30 s.
 - **Propagação**: uma troca de credencial, taxa, `address_label` ou Provider, ou uma exclusão, chega ao worker em até 30 s. O README diz isso.
+- **Contrato**: `ChannelCache.Channels(ctx, project, names)` devolve um mapa por nome só com os Channels configurados. Fora do mapa é não configurado, seja nome inexistente, credencial ilegível ou nome fora da regra. Um nome fora da regra de `name` (um NUL, que o Postgres nem guarda) não vai ao banco nem entra no mapa, como no `GET /channels/{name}`. Se a query falha, o erro volta e nada é guardado. O port ganha `ChannelsByName(ctx, project, names)`: uma query `name = ANY(...)`, em que nome ausente simplesmente não volta e o ilegível volta marcado.
 - Duas Publications que erram o cache ao mesmo tempo podem repetir a query. `// ponytail: miss concorrente repete a query; singleflight se o benchmark acusar.`
 - O mapa de token buckets por (`project`, `name`), ajustado no refresh por `SetLimit`/`SetBurst` sem ser recriado, é de `delivery-guarantees`.
 
@@ -225,7 +228,7 @@ A `main` continua entregando o payload v1, como em [`foundation`](foundation.md#
 
 - **`compose.yml`**: o `api` recebe `CREDENTIALS_KEY: ${CREDENTIALS_KEY:?}` e `CREDENTIALS_KEY_PREVIOUS: ${CREDENTIALS_KEY_PREVIOUS:-}`. Sem a primeira, o Compose recusa subir, como sem as senhas. O `worker` só as recebe em `direct-message`, quando passa a ler Channels. O `FAKE_PROVIDER_ENABLED` fica desligado: o `compose.yml` não o repassa, então no Compose de prod o `fake` não existe nem com a variável no `.env`.
 - **`compose.dev.yml`**: `FAKE_PROVIDER_ENABLED=true` em `api` e `worker`.
-- **`Makefile`**: exporta `CREDENTIALS_KEY` com um valor fixo de dev quando o `.env` não a define, como já faz com `POSTGRES_PASSWORD`. O valor fica num comentário que diz que é só de dev.
+- **`Makefile`**: exporta `CREDENTIALS_KEY` com um valor fixo de dev quando o `.env` não a define, como já faz com `POSTGRES_PASSWORD`. O valor fica num comentário que diz que é só de dev. O alvo `rotate-credentials` roda o subcomando pelos dois Compose, como o `instance-key`.
 - **Job `integration`**: o ambiente do `make up` já sobe com o `fake` ligado e com a chave de dev, sem segredo no CI. Os testes de integração do adapter Postgres de Channels rodam ali, com chaves geradas pelo próprio teste. A partir de `direct-message`, os testes ponta a ponta enviam pelo `fake`.
 
 ## OpenAPI e erros

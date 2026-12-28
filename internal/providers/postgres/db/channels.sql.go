@@ -11,6 +11,37 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const allChannelCredentials = `-- name: AllChannelCredentials :many
+SELECT project, name, credentials FROM channels
+`
+
+type AllChannelCredentialsRow struct {
+	Project     string
+	Name        string
+	Credentials []byte
+}
+
+// rotate-credentials: every Channel's blob, in every Project.
+func (q *Queries) AllChannelCredentials(ctx context.Context) ([]AllChannelCredentialsRow, error) {
+	rows, err := q.db.Query(ctx, allChannelCredentials)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AllChannelCredentialsRow
+	for rows.Next() {
+		var i AllChannelCredentialsRow
+		if err := rows.Scan(&i.Project, &i.Name, &i.Credentials); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const channel = `-- name: Channel :one
 SELECT project, name, provider, address_label, settings, credentials, rate_limit, credentials_updated_at, created_at, updated_at
 FROM channels
@@ -38,6 +69,48 @@ func (q *Queries) Channel(ctx context.Context, arg ChannelParams) (Channel, erro
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const channelsByName = `-- name: ChannelsByName :many
+SELECT project, name, provider, address_label, settings, credentials, rate_limit, credentials_updated_at, created_at, updated_at
+FROM channels
+WHERE project = $1 AND name = ANY($2::text[])
+`
+
+type ChannelsByNameParams struct {
+	Project string
+	Names   []string
+}
+
+func (q *Queries) ChannelsByName(ctx context.Context, arg ChannelsByNameParams) ([]Channel, error) {
+	rows, err := q.db.Query(ctx, channelsByName, arg.Project, arg.Names)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Channel
+	for rows.Next() {
+		var i Channel
+		if err := rows.Scan(
+			&i.Project,
+			&i.Name,
+			&i.Provider,
+			&i.AddressLabel,
+			&i.Settings,
+			&i.Credentials,
+			&i.RateLimit,
+			&i.CredentialsUpdatedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const createChannel = `-- name: CreateChannel :exec
@@ -136,6 +209,32 @@ func (q *Queries) ListChannels(ctx context.Context, arg ListChannelsParams) ([]C
 		return nil, err
 	}
 	return items, nil
+}
+
+const rotateChannelCredentials = `-- name: RotateChannelCredentials :execrows
+UPDATE channels SET credentials = $1
+WHERE project = $2 AND name = $3 AND credentials = $4
+`
+
+type RotateChannelCredentialsParams struct {
+	Rotated []byte
+	Project string
+	Name    string
+	Read    []byte
+}
+
+// Only while the blob is still the one read: a PATCH in between wins.
+func (q *Queries) RotateChannelCredentials(ctx context.Context, arg RotateChannelCredentialsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, rotateChannelCredentials,
+		arg.Rotated,
+		arg.Project,
+		arg.Name,
+		arg.Read,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateChannel = `-- name: UpdateChannel :execrows
