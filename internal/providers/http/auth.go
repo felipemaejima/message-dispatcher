@@ -49,9 +49,10 @@ func principal(c *gin.Context) (k domain.Key, ok bool) {
 	return k, ok
 }
 
-// onlyInstanceKey, after authenticate, answers 403 to a Project key.
+// onlyInstanceKey, after authenticate, answers 403 to a Project key, and to a
+// request that authenticate did not see.
 func onlyInstanceKey(c *gin.Context) {
-	if k, _ := principal(c); k.Project != "" {
+	if k, ok := principal(c); !ok || k.Project != "" {
 		abort(c, newProblem(http.StatusForbidden, slugForbidden, "this route takes the Instance key"))
 	}
 }
@@ -60,7 +61,7 @@ func onlyInstanceKey(c *gin.Context) {
 // Project key whose scope does not cover scope.
 func projectKeyCovering(scope domain.Scope) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if k, _ := principal(c); k.Project == "" || !k.Scope.Covers(scope) {
+		if k, ok := principal(c); !ok || k.Project == "" || !k.Scope.Covers(scope) {
 			abort(c, newProblem(http.StatusForbidden, slugForbidden, "this route takes a Project key with scope "+string(scope)))
 		}
 	}

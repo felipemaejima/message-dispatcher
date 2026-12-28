@@ -245,3 +245,16 @@ func TestOperatorSeesEachProjectAsSlugAndCreatedAtOnly(t *testing.T) {
 		t.Errorf("body %s, want only slug and created_at", w.Body.String())
 	}
 }
+
+func TestRouteMountedWithoutAuthenticateLetsNoOneThroughAsTheInstanceKey(t *testing.T) {
+	r := newTestRouter()
+	ok := func(c *gin.Context) { c.Status(http.StatusNoContent) }
+	r.GET("/v1/test/instance", onlyInstanceKey, ok)
+	r.GET("/v1/test/project", projectKeyCovering(domain.ScopePublish), ok)
+
+	for _, path := range []string{"/v1/test/instance", "/v1/test/project"} {
+		if w := get(r, path, "Bearer "+instanceKey); w.Code != http.StatusForbidden {
+			t.Errorf("%s: status %d, want 403", path, w.Code)
+		}
+	}
+}

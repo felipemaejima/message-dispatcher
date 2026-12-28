@@ -48,14 +48,17 @@ message-dispatcher/
 ├── internal/
 │   ├── application/
 │   │   ├── dispatcher.go                   # Orquestra o roteamento das mensagens
-│   │   └── instance_keys.go                # Cria, lista e revoga Instance keys
+│   │   ├── instance_keys.go                # Cria, lista e revoga Instance keys
+│   │   └── projects.go                     # Lista os Projects
 │   ├── domain/
-│   │   ├── key.go                          # Formato, hash e prefix das chaves
-│   │   └── notification.go                 # Entidade central do domínio
+│   │   ├── key.go                          # Formato, hash, prefix e escopo das chaves
+│   │   ├── notification.go                 # Entidade central do domínio
+│   │   └── project.go                      # Project e a regra do slug
 │   ├── ports/
 │   │   ├── consumer.go                     # Interface: broker de filas
 │   │   ├── keys.go                         # Interface: persistência das chaves
 │   │   ├── notifier.go                     # Interface: serviço de disparo
+│   │   ├── projects.go                     # Interface: persistência dos Projects
 │   │   └── portstest/                      # Fakes em memória dos ports, para os testes unitários
 │   └── providers/
 │       ├── http/                           # A API (Gin), subcomando serve
@@ -70,6 +73,7 @@ message-dispatcher/
 │       └── postgres/
 │           ├── migrate.go                  # Subcomando migrate (goose)
 │           ├── keys.go                     # Pool (pgxpool) e implementação do port de chaves
+│           ├── projects.go                 # Implementação do port de Projects
 │           ├── migrations/                 # Migrations SQL embutidas no binário
 │           ├── queries/                    # Queries SQL que o sqlc lê
 │           └── db/                         # Código gerado pelo sqlc (commitado, não edite)

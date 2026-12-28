@@ -92,7 +92,7 @@ Todas sob `/v1`, com as regras gerais de [`foundation`](foundation.md#api-regras
 
 Fica em `internal/providers/http/` e é aplicado por grupo de rota, não globalmente: `GET /v1/openapi.yaml` continua sem auth, e a rota de webhook de `delivery-reports` também fica fora do Bearer.
 
-1. Lê `Authorization: Bearer <chave>`. Header ausente, outro esquema ou chave vazia: **401**.
+1. Lê `Authorization: Bearer <chave>` (o esquema sem distinção de maiúsculas, como manda a RFC 9110). Header ausente, outro esquema ou chave vazia: **401**.
 2. Calcula o SHA-256 e busca a chave pelo hash (índice único). Não encontrada ou revogada: **401**. O corpo é o mesmo nos três casos, para não dizer se a chave existiu.
 3. Põe no contexto do request o principal: tipo (Instance ou Project key), `id` da chave e, na Project key, o `project` e o escopo.
 4. O grupo confere o tipo e o escopo: Instance key em rota de Project, Project key em `/projects` ou escopo insuficiente: **403**.
