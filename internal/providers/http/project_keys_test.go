@@ -79,8 +79,8 @@ func TestOperatorIssuingAProjectKeyLeavesItsAuditEntryWithoutTheSecret(t *testin
 	got := keys.Audit[0]
 	stored, _ := got.After.(domain.Key)
 	if got.Project != "acme" || got.Actor != (domain.Actor{Type: "instance_key", ID: keyIDs[instanceKey]}) || got.Action != "create" ||
-		got.ResourceType != "project_key" || got.ResourceID != issued.ID || got.Before != nil {
-		t.Errorf("audit entry %+v, want acme's create of project_key %s by the Instance key, no before", got, issued.ID)
+		got.ResourceType != "project_key" || got.ResourceID != issued.ID || got.Before != nil || !got.OccurredAt.Equal(stored.CreatedAt) {
+		t.Errorf("audit entry %+v, want acme's create of project_key %s by the Instance key, no before, at its created_at", got, issued.ID)
 	}
 	after, _ := json.Marshal(got.After)
 	var fields map[string]any
@@ -152,8 +152,9 @@ func TestOperatorRevokingAKeyTwiceGets204AndOneAuditEntryWithTheFirstRevokedAt(t
 	after, _ := got.After.(domain.Key)
 	if got.Project != "acme" || got.Actor != (domain.Actor{Type: "instance_key", ID: keyIDs[instanceKey]}) || got.Action != "revoke" ||
 		got.ResourceType != "project_key" || got.ResourceID != keyIDs[manageKey] ||
-		before.ID != keyIDs[manageKey] || before.RevokedAt != nil || after.ID != keyIDs[manageKey] || after.RevokedAt == nil {
-		t.Fatalf("audit entry %+v, want acme's revoke of the manage key, active before and revoked after", got)
+		before.ID != keyIDs[manageKey] || before.RevokedAt != nil || after.ID != keyIDs[manageKey] || after.RevokedAt == nil ||
+		!got.OccurredAt.Equal(*after.RevokedAt) {
+		t.Fatalf("audit entry %+v, want acme's revoke of the manage key, active before and revoked after, at its revoked_at", got)
 	}
 	first := *after.RevokedAt
 

@@ -28,8 +28,8 @@ func (q *Queries) CreateProject(ctx context.Context, arg CreateProjectParams) er
 const listProjects = `-- name: ListProjects :many
 SELECT slug, created_at
 FROM projects
-WHERE slug COLLATE "C" > $1
-ORDER BY slug COLLATE "C"
+WHERE slug > $1
+ORDER BY slug
 LIMIT $2
 `
 
@@ -38,8 +38,7 @@ type ListProjectsParams struct {
 	MaxRows int32
 }
 
-// COLLATE "C": byte order, the cursor's order, whatever the database's collation.
-// ponytail: sorts without the primary key index; an index on (slug COLLATE "C") if Projects reach the thousands.
+// By the primary key, in byte order: the column is COLLATE "C".
 func (q *Queries) ListProjects(ctx context.Context, arg ListProjectsParams) ([]Project, error) {
 	rows, err := q.db.Query(ctx, listProjects, arg.After, arg.MaxRows)
 	if err != nil {

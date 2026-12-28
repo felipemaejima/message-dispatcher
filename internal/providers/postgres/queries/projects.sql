@@ -1,10 +1,9 @@
 -- name: ListProjects :many
--- COLLATE "C": byte order, the cursor's order, whatever the database's collation.
--- ponytail: sorts without the primary key index; an index on (slug COLLATE "C") if Projects reach the thousands.
+-- By the primary key, in byte order: the column is COLLATE "C".
 SELECT slug, created_at
 FROM projects
-WHERE slug COLLATE "C" > sqlc.arg(after)
-ORDER BY slug COLLATE "C"
+WHERE slug > sqlc.arg(after)
+ORDER BY slug
 LIMIT sqlc.arg(max_rows);
 
 -- name: CreateProject :exec

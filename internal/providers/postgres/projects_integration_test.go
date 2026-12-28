@@ -49,14 +49,16 @@ func TestOperatorListsTheProjectsInByteOrderFromAnySlug(t *testing.T) {
 func creation(slug string) (domain.Project, domain.AuditEntry) {
 	p := domain.Project{Slug: slug, CreatedAt: time.Date(2026, 1, 2, 3, 4, 5, 123456000, time.UTC)}
 	return p, domain.AuditEntry{Project: slug, Actor: domain.Actor{Type: "instance_key", ID: "00000000-0000-0000-0000-000000000001"},
-		Action: "create", ResourceType: "project", ResourceID: slug, After: p}
+		Action: "create", ResourceType: "project", ResourceID: slug, After: p, OccurredAt: p.CreatedAt}
 }
 
-// auditRows is the audit_log as text, for there is no read port yet.
+// auditRows is the audit_log as text, for there is no read port yet. Its last
+// field says whether occurred_at is the instant After carries (revoked_at, else
+// created_at): the API clock stamps both.
 func auditRows(t *testing.T, pool *pgxpool.Pool) []string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `SELECT concat_ws('|', project, actor_type, actor_id, action, resource_type, resource_id,
-		coalesce(before::text, 'NULL'), after::text, occurred_at IS NOT NULL) FROM audit_log ORDER BY id`)
+		coalesce(before::text, 'NULL'), after::text, occurred_at = coalesce(after->>'revoked_at', after->>'created_at')::timestamptz) FROM audit_log ORDER BY id`)
 	if err != nil {
 		t.Fatalf("erro lendo o audit_log: %v", err)
 	}

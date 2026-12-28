@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"math"
 	"slices"
 	"testing"
 	"time"
@@ -30,7 +31,7 @@ func TestIntegratedSystemReadsTheAuditOfItsProjectNewestFirstAndNarrowed(t *test
 		('acme',   '2026-01-02T03:06:00Z', 'instance_key', '`+instanceActor+`', 'create', 'project_key', 'k2',     NULL,          '{"id": "k2"}')`); err != nil {
 		t.Fatalf("erro semeando o audit_log: %v", err)
 	}
-	acme := ports.AuditFilter{Project: "acme", From: at(0), To: at(59)}
+	acme := ports.AuditFilter{Project: "acme", From: at(0), To: at(59), After: ports.AuditPosition{OccurredAt: at(59), ID: math.MaxInt64}}
 	list := func(f ports.AuditFilter, limit int) []domain.AuditItem {
 		t.Helper()
 		items, err := audit.ListAuditEntries(ctx, f, limit)
@@ -73,6 +74,8 @@ func TestIntegratedSystemReadsTheAuditOfItsProjectNewestFirstAndNarrowed(t *test
 		"resource_id":                     {with(func(f *ports.AuditFilter) { f.ResourceID = "k1" }), 10, []int64{3, 2}},
 		"actor_id":                        {with(func(f *ports.AuditFilter) { f.ActorID = projectActor }), 10, []int64{3, 2}},
 		"actor_id que não é UUID":         {with(func(f *ports.AuditFilter) { f.ActorID = "not-a-uuid" }), 10, []int64{}},
+		"resource_type com NUL":           {with(func(f *ports.AuditFilter) { f.ResourceType = "project\x00" }), 10, []int64{}},
+		"resource_id em UTF-8 inválido":   {with(func(f *ports.AuditFilter) { f.ResourceID = "k1\xff" }), 10, []int64{}},
 		"outro Project":                   {with(func(f *ports.AuditFilter) { f.Project = "globex" }), 10, []int64{4}},
 	} {
 		if got := ids(list(c.filter, c.limit)); !slices.Equal(got, c.want) {

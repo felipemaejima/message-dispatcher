@@ -12,12 +12,13 @@ import (
 )
 
 const createAuditEntry = `-- name: CreateAuditEntry :exec
-INSERT INTO audit_log (project, actor_type, actor_id, action, resource_type, resource_id, before, after)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+INSERT INTO audit_log (project, occurred_at, actor_type, actor_id, action, resource_type, resource_id, before, after)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 `
 
 type CreateAuditEntryParams struct {
 	Project      string
+	OccurredAt   pgtype.Timestamptz
 	ActorType    string
 	ActorID      pgtype.UUID
 	Action       string
@@ -30,6 +31,7 @@ type CreateAuditEntryParams struct {
 func (q *Queries) CreateAuditEntry(ctx context.Context, arg CreateAuditEntryParams) error {
 	_, err := q.db.Exec(ctx, createAuditEntry,
 		arg.Project,
+		arg.OccurredAt,
 		arg.ActorType,
 		arg.ActorID,
 		arg.Action,
@@ -49,7 +51,7 @@ WHERE project = $1
   AND ($4::text = '' OR resource_type = $4)
   AND ($5::text = '' OR resource_id = $5)
   AND ($6::uuid IS NULL OR actor_id = $6)
-  AND ($7::bigint = 0 OR (occurred_at, id) < ($8::timestamptz, $7))
+  AND (occurred_at, id) < ($7::timestamptz, $8::bigint)
 ORDER BY occurred_at DESC, id DESC
 LIMIT $9
 `
@@ -61,8 +63,8 @@ type ListAuditEntriesParams struct {
 	ResourceType    string
 	ResourceID      string
 	ActorID         pgtype.UUID
-	AfterID         int64
 	AfterOccurredAt pgtype.Timestamptz
+	AfterID         int64
 	MaxRows         int32
 }
 
@@ -79,7 +81,8 @@ type ListAuditEntriesRow struct {
 }
 
 // Newest first, by the index (project, occurred_at, id). An empty text filter and
-// a NULL actor_id match any; after_id 0 is the first page.
+// a NULL actor_id match any. No OR on the keyset, which a generic plan would not
+// simplify: the first page starts after (occurred_to, max bigint).
 func (q *Queries) ListAuditEntries(ctx context.Context, arg ListAuditEntriesParams) ([]ListAuditEntriesRow, error) {
 	rows, err := q.db.Query(ctx, listAuditEntries,
 		arg.Project,
@@ -88,8 +91,8 @@ func (q *Queries) ListAuditEntries(ctx context.Context, arg ListAuditEntriesPara
 		arg.ResourceType,
 		arg.ResourceID,
 		arg.ActorID,
-		arg.AfterID,
 		arg.AfterOccurredAt,
+		arg.AfterID,
 		arg.MaxRows,
 	)
 	if err != nil {

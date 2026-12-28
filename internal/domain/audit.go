@@ -17,6 +17,7 @@ type AuditEntry struct {
 	ResourceID   string
 	Before       any
 	After        any
+	OccurredAt   time.Time // the instant of the write, the same After carries
 }
 
 // The audit_log's actions, resource types and actor types; later specs add theirs.

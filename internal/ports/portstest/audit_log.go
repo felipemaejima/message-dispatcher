@@ -32,10 +32,8 @@ func (a *AuditLog) ListAuditEntries(_ context.Context, f ports.AuditFilter, limi
 		return cmp.Or(y.OccurredAt.Compare(x.OccurredAt), cmp.Compare(y.ID, x.ID))
 	}
 	slices.SortFunc(out, newestFirst)
-	if f.After.ID != 0 {
-		after := domain.AuditItem{ID: f.After.ID, OccurredAt: f.After.OccurredAt}
-		out = slices.DeleteFunc(out, func(i domain.AuditItem) bool { return newestFirst(i, after) <= 0 })
-	}
+	after := domain.AuditItem{ID: f.After.ID, OccurredAt: f.After.OccurredAt}
+	out = slices.DeleteFunc(out, func(i domain.AuditItem) bool { return newestFirst(i, after) <= 0 })
 	return out[:min(limit, len(out))], nil
 }
 

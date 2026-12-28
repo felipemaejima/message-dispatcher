@@ -135,6 +135,32 @@ func TestOperatorReachingAnUnknownProjectOrAnotherProjectsKeyGetsNotFound(t *tes
 	}
 }
 
+func TestProjectKeyWhoseIDOrHashCollidesIsAnInternalErrorNotATakenName(t *testing.T) {
+	pool := migratedPool(t)
+	projectKeysOn(t, pool)
+	keys := NewKeys(pool)
+	ctx := context.Background()
+	key := domain.Key{ID: "00000000-0000-0000-0000-0000000000aa", Project: "acme", Scope: domain.ScopeAdmin, Prefix: "mdk_aaaaaaaa",
+		CreatedAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}
+	audit := domain.AuditEntry{Project: "acme", Actor: domain.ActorOf(operator), Action: "create", ResourceType: "project_key",
+		ResourceID: key.ID, After: key, OccurredAt: key.CreatedAt}
+	if err := keys.CreateProjectKey(ctx, key, []byte("hash-1"), audit); err != nil {
+		t.Fatalf("erro emitindo: %v", err)
+	}
+	sameHash := key
+	sameHash.ID = "00000000-0000-0000-0000-0000000000bb"
+
+	for name, c := range map[string]struct {
+		key  domain.Key
+		hash string
+	}{"mesmo id": {key, "hash-2"}, "mesmo hash": {sameHash, "hash-1"}} {
+		err := keys.CreateProjectKey(ctx, c.key, []byte(c.hash), audit)
+		if err == nil || errors.Is(err, ports.ErrAlreadyExists) {
+			t.Errorf("%s: erro %v, quer um erro interno (500), não ports.ErrAlreadyExists (409)", name, err)
+		}
+	}
+}
+
 func TestProjectKeyWhoseAuditRowFailsIsNeitherIssuedNorRevoked(t *testing.T) {
 	pool := migratedPool(t)
 	projectKeysOn(t, pool)

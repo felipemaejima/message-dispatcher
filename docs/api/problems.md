@@ -19,7 +19,7 @@ Cada spec acrescenta aqui os `type`s que usa.
 
 ## validation
 
-**400.** O request não passa. Num `limit` fora de 1–500, num `cursor` que não decodifica ou veio de outros filtros, ou num `from`/`to` ausente ou fora do RFC 3339 (`GET /v1/audit-log`), o `detail` diz qual, sem `errors`. Num corpo com JSON malformado, campo desconhecido, ou uma regra de forma ou de invariante quebrada, a extensão `errors` lista cada erro, com o caminho JSON do campo em `field` e a regra em `rule`:
+**400.** O request não passa. Num `limit` fora de 1–500, num `cursor` que não decodifica ou veio de outros filtros, ou, em `GET /v1/audit-log`, num `from` ausente ou num `from`/`to` fora do RFC 3339, o `detail` diz qual, sem `errors`. Num corpo com JSON malformado, campo desconhecido, ou uma regra de forma ou de invariante quebrada, a extensão `errors` lista cada erro, com o caminho JSON do campo em `field` e a regra em `rule`:
 
 ```json
 {

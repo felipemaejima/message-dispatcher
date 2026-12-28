@@ -1,6 +1,7 @@
 package http
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -28,6 +29,18 @@ func postAs(r http.Handler, path, authorization, body string) *httptest.Response
 		req.Header.Set("Authorization", authorization)
 	}
 	return do(r, req)
+}
+
+func TestOperatorListingProjectsWithAForgedCursorGets400(t *testing.T) {
+	r := withProjects(&portstest.Projects{})
+	req := httptest.NewRequest(http.MethodGet, "/v1/projects", nil)
+	forged, _ := json.Marshal(cursor{Filters: filters(&gin.Context{Request: req}), Key: json.RawMessage(`"not a slug\u0000"`)})
+
+	w := get(r, "/v1/projects?cursor="+base64.RawURLEncoding.EncodeToString(forged), "Bearer "+instanceKey)
+
+	if w.Code != http.StatusBadRequest || problemBody(t, w)["detail"] != "cursor does not decode" {
+		t.Errorf("status %d, body %s, want 400 cursor does not decode", w.Code, w.Body.String())
+	}
 }
 
 func TestOperatorCreatesAProjectAndGetsItBackWithoutLocation(t *testing.T) {
@@ -70,6 +83,7 @@ func TestOperatorCreatingAProjectLeavesItsAuditEntryInTheProject(t *testing.T) {
 		ResourceID:   "acme-2",
 		Before:       nil,
 		After:        projects.Stored[0],
+		OccurredAt:   projects.Stored[0].CreatedAt, // one clock for the row and its entry
 	}
 	if got := projects.Audit[0]; got != want {
 		t.Errorf("audit entry %+v, want %+v", got, want)

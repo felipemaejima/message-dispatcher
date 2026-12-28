@@ -1,6 +1,6 @@
 # Spec: tenancy
 
-Status: planejada
+Status: implementada (PR #95)
 
 Segunda das 12 specs do v2, depois de [`foundation`](foundation.md). Ela entrega quem pode falar com a API e o que fica registrado das escritas:
 - os **Projects** e o isolamento por coluna `project`;
@@ -78,14 +78,14 @@ Todas sob `/v1`, com as regras gerais de [`foundation`](foundation.md#api-regras
 | Rota | Chave | Resposta |
 |---|---|---|
 | `POST /projects` | Instance key | 201 com o Project; 409 se o slug já existe |
-| `GET /projects` | Instance key | página de Projects, por `slug` asc, byte a byte (`COLLATE "C"`: `a-b` antes de `a0`), a ordem do cursor qualquer que seja a collation do banco |
+| `GET /projects` | Instance key | página de Projects, por `slug` asc, byte a byte (`a-b` antes de `a0`), a ordem do cursor qualquer que seja a collation do banco: a coluna é `COLLATE "C"`, e a listagem anda pelo índice da PK. Um cursor cuja chave não é um slug válido responde 400 `validation` ("cursor does not decode") |
 | `POST /projects/{project}/keys` | Instance key | 201 com `{id, prefix, scope, key, created_at}`; o `key` só aparece aqui |
 | `GET /projects/{project}/keys` | Instance key | página de `{id, prefix, scope, created_at, revoked_at}`, por (`created_at`, `id`) asc, revogadas incluídas |
 | `DELETE /projects/{project}/keys/{key_id}` | Instance key | 204, inclusive para chave já revogada |
 | `GET /audit-log` | Project key `manage`/`admin` | página da auditoria do Project da chave (ver [`audit_log`](#audit_log)) |
 
 - **Corpos**: `POST /projects` recebe `{"slug": "…"}`; `POST /projects/{project}/keys` recebe `{"scope": "publish" | "manage" | "admin"}`. Slug ou escopo fora da regra responde 400; o slug (inclusive ausente ou vazio) vem em `errors` como `{"field": "slug", "rule": "pattern"}`, e o escopo (inclusive ausente ou vazio) como `{"field": "scope", "rule": "oneof"}`.
-- **`created_at` do Project**: a `application` o carimba (relógio da API, truncado em microssegundos, a precisão do `timestamptz`) antes da escrita, porque o `after` da linha de auditoria já o leva; o adapter grava esse valor, e a resposta do 201 é o mesmo Project.
+- **`created_at` do Project**: a `application` o carimba (relógio da API, truncado em microssegundos, a precisão do `timestamptz`) antes da escrita, porque o `after` da linha de auditoria já o leva; o adapter grava esse valor, e a resposta do 201 é o mesmo Project. O mesmo instante é o `occurred_at` da linha de auditoria.
 - **Sem `Location`** nas duas criações. **Desvio**: o [Contrato da API HTTP](https://github.com/felipemaejima/message-dispatcher/issues/21#issuecomment-8125991421) diz que a criação "responde 201 com o recurso e `Location`", mas nem Project nem Project key têm rota de item no v2, então o header apontaria para uma rota inexistente.
 - **404**: Project inexistente nas rotas de chave, e `key_id` inexistente, malformado (não é UUID), de outro Project ou de uma Instance key no `DELETE`.
 
@@ -116,8 +116,8 @@ Uma linha por escrita da API de gestão, gravada **na mesma transação** da esc
 - **Transação no adapter**: o port de persistência de cada escrita recebe a entrada de auditoria junto com o dado, e o adapter Postgres grava os dois numa transação. A `application` monta a entrada (ator, ação, recurso, `before`/`after` redigidos), e nenhuma transação atravessa o port.
   - Ordem na transação: o dado primeiro, a linha depois (`audit_log.project` tem chave estrangeira para `projects.slug`). Falhou qualquer uma das duas, nenhuma fica.
   - `before` de uma criação (e `after` de uma remoção) é SQL `NULL`, não o jsonb `null`.
-  - Unique violation na escrita vira o erro de chave natural repetida do port, que a API responde 409 `already-exists` em qualquer rota.
-  - O `occurred_at` é o `now()` do Postgres.
+  - Unique violation da chave natural da escrita (aqui, a PK `projects_pkey`, o slug) vira o erro de chave natural repetida do port, que a API responde 409 `already-exists` em qualquer rota. Outra unique violation (colisão de `id` ou de `hash` de chave) continua erro interno, 500.
+  - O `occurred_at` vem do relógio da API, não do `now()` do Postgres: a `application` carimba a entrada com o mesmo instante que o `after` leva (o `created_at` numa criação, o `revoked_at` numa revogação), e o adapter o grava. Assim o instante que o `after` leva e o `occurred_at` da mesma linha nunca divergem.
 
 ### `GET /v1/audit-log`
 
@@ -125,8 +125,8 @@ Uma linha por escrita da API de gestão, gravada **na mesma transação** da esc
 - Filtros: `from` (obrigatório, RFC 3339), `to` (padrão "agora"), `resource_type`, `resource_id` e `actor_id`. Sem `from`: 400.
   - O intervalo é `from` ≤ `occurred_at` < `to`. Filtro vazio vale como ausente, como `limit` e `cursor`.
   - `from` ausente ou vazio, ou `from`/`to` fora do RFC 3339, respondem 400 `validation` com o `detail` dizendo qual, sem `errors` (como `limit` e `cursor`).
-  - `resource_type`, `resource_id` e `actor_id` comparam por igualdade. Um `actor_id` que não é UUID não casa com linha nenhuma: página vazia, não 400.
-- Ordem por (`occurred_at`, `id`) desc, com o cursor de `foundation`. Índice (`project`, `occurred_at`, `id`).
+  - `resource_type`, `resource_id` e `actor_id` comparam por igualdade. Um `actor_id` que não é UUID não casa com linha nenhuma: página vazia, não 400. O mesmo vale para um `resource_type`/`resource_id` com byte NUL ou UTF-8 inválido, que o Postgres não guarda.
+- Ordem por (`occurred_at`, `id`) desc, com o cursor de `foundation`. Índice (`project`, `occurred_at`, `id`). A query não tem `OR` no keyset, que o plano genérico de um prepared statement não simplificaria: a primeira página parte de (`to`, maior `bigint`).
 - Item: `{id, occurred_at, actor: {type, id}, action, resource_type, resource_id, before, after}`. O `id` é o inteiro da linha; `before`/`after` vêm como o JSON gravado, `null` onde a coluna é `NULL`.
 
 ## Postgres
@@ -137,10 +137,10 @@ O que `foundation` deixou para cá:
 - **sqlc**: `sqlc.yaml` na raiz, com `engine: postgresql`, `sql_package: pgx/v5`, o schema lido de `internal/providers/postgres/migrations/` e as queries de `internal/providers/postgres/queries/`. O código gerado entra no repo, num subpacote de `internal/providers/postgres/`. `make sqlc` roda a imagem `sqlc/sqlc` fixada por versão.
 - **`make ci`** ganha o passo 3 de `foundation`: `sqlc generate` sem diff.
 - **Primeira migration** (`001_tenancy.sql`):
-  - `projects` (`slug` PK, `created_at`), com `check` do formato do slug;
+  - `projects` (`slug` PK `COLLATE "C"`, `created_at`), com `check` do formato do slug;
   - `keys` (`id` uuid PK, `project` nulo para a Instance key, `scope`, `prefix`, `hash` bytea único, `created_at`, `revoked_at`), com um `check` que exige `project` e `scope` juntos (Project key) ou nenhum dos dois (Instance key), e o `scope` em `publish`/`manage`/`admin`;
   - `audit_log`, como acima;
-  - `keys.project` e `audit_log.project` com chave estrangeira para `projects.slug`: Projects nunca são apagados, e o slug de uma linha sempre existe.
+  - `keys.project` e `audit_log.project` com chave estrangeira para `projects.slug`, também `COLLATE "C"`: Projects nunca são apagados, e o slug de uma linha sempre existe.
 - **Ports** em `internal/ports`, estreitos, implementados em `internal/providers/postgres/`: um para Projects, um para chaves (inclusive a busca pelo hash) e um para ler a auditoria. Os fakes em memória dos testes unitários fazem as vezes da segunda implementação.
 
 ## OpenAPI e erros

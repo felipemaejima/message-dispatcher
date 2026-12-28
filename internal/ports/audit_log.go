@@ -20,7 +20,7 @@ type AuditFilter struct {
 	Project                           string
 	From, To                          time.Time
 	ResourceType, ResourceID, ActorID string
-	After                             AuditPosition // ID 0 on the first page
+	After                             AuditPosition // (To, math.MaxInt64) on the first page
 }
 
 // AuditPosition is a row's place in the order, the keyset of the cursor.

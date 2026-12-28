@@ -32,7 +32,7 @@ func (s *Projects) Create(ctx context.Context, actor domain.Key, slug string) (d
 	}
 	project := domain.Project{Slug: slug, CreatedAt: now()}
 	audit := domain.AuditEntry{Project: slug, Actor: domain.ActorOf(actor), Action: domain.ActionCreate,
-		ResourceType: domain.ResourceProject, ResourceID: slug, After: project}
+		ResourceType: domain.ResourceProject, ResourceID: slug, After: project, OccurredAt: project.CreatedAt}
 	if err := s.projects.CreateProject(ctx, project, audit); err != nil {
 		return domain.Project{}, err
 	}

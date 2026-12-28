@@ -3,6 +3,7 @@ package http
 
 import (
 	"log/slog"
+	"math"
 	"net/http"
 	"regexp"
 	"time"
@@ -103,6 +104,9 @@ func listProjects(projects *application.Projects) gin.HandlerFunc {
 		if err != nil {
 			return err
 		}
+		if after != "" && !domain.ValidProjectSlug(after) { // the cursor is not signed
+			return newProblem(http.StatusBadRequest, slugValidation, "cursor does not decode")
+		}
 		rows, err := projects.List(c.Request.Context(), after, limit+1)
 		if err != nil {
 			return err
@@ -140,14 +144,10 @@ func createProject(projects *application.Projects) gin.HandlerFunc {
 // Project, newest first. The Project is always the key's.
 func listAuditLog(audit ports.AuditLog) gin.HandlerFunc {
 	return handle(func(c *gin.Context) error {
-		var after ports.AuditPosition
-		limit, err := readPage(c, &after)
-		if err != nil {
-			return err
-		}
 		k, _ := principal(c)
-		f := ports.AuditFilter{Project: k.Project, To: time.Now(), After: after, ResourceType: c.Query("resource_type"),
+		f := ports.AuditFilter{Project: k.Project, To: time.Now(), ResourceType: c.Query("resource_type"),
 			ResourceID: c.Query("resource_id"), ActorID: c.Query("actor_id")}
+		var err error
 		if f.From, err = time.Parse(time.RFC3339, c.Query("from")); err != nil {
 			return newProblem(http.StatusBadRequest, slugValidation, "from is required, in RFC 3339")
 		}
@@ -155,6 +155,11 @@ func listAuditLog(audit ports.AuditLog) gin.HandlerFunc {
 			if f.To, err = time.Parse(time.RFC3339, s); err != nil {
 				return newProblem(http.StatusBadRequest, slugValidation, "to must be RFC 3339")
 			}
+		}
+		f.After = ports.AuditPosition{OccurredAt: f.To, ID: math.MaxInt64} // before every row of the interval
+		limit, err := readPage(c, &f.After)
+		if err != nil {
+			return err
 		}
 		rows, err := audit.ListAuditEntries(c.Request.Context(), f, limit+1)
 		if err != nil {

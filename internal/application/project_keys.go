@@ -33,7 +33,7 @@ func (s *ProjectKeys) Create(ctx context.Context, actor domain.Key, project stri
 	// id stamped here, not by the database, because After carries it
 	key := domain.Key{ID: domain.NewUUID(), Project: project, Scope: scope, Prefix: domain.KeyPrefix(secret), CreatedAt: now()}
 	audit := domain.AuditEntry{Project: project, Actor: domain.ActorOf(actor), Action: domain.ActionCreate,
-		ResourceType: domain.ResourceProjectKey, ResourceID: key.ID, After: key}
+		ResourceType: domain.ResourceProjectKey, ResourceID: key.ID, After: key, OccurredAt: key.CreatedAt}
 	if err := s.keys.CreateProjectKey(ctx, key, domain.HashKey(secret), audit); err != nil {
 		return domain.Key{}, "", err
 	}
@@ -64,7 +64,7 @@ func (s *ProjectKeys) Revoke(ctx context.Context, actor domain.Key, project, id 
 	at := now()
 	revoked.RevokedAt = &at
 	return s.keys.RevokeProjectKey(ctx, revoked, domain.AuditEntry{Project: project, Actor: domain.ActorOf(actor),
-		Action: domain.ActionRevoke, ResourceType: domain.ResourceProjectKey, ResourceID: key.ID, Before: key, After: revoked})
+		Action: domain.ActionRevoke, ResourceType: domain.ResourceProjectKey, ResourceID: key.ID, Before: key, After: revoked, OccurredAt: at})
 }
 
 // exists returns ports.ErrNotFound for an unknown Project, without asking the

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
 	"github.com/felipemaejima/message-dispatcher/internal/ports"
@@ -17,9 +19,10 @@ import (
 
 // audited runs write and then stores entry, in one transaction: both rows or
 // neither. The write goes first, for audit_log.project references the Project.
-// A unique violation is ports.ErrAlreadyExists.
+// A unique violation of a natural key is ports.ErrAlreadyExists; any other (an
+// id or hash collision) stays an internal error.
 func audited(ctx context.Context, pool *pgxpool.Pool, entry domain.AuditEntry, write func(*db.Queries) error) error {
-	params := db.CreateAuditEntryParams{Project: entry.Project, ActorType: entry.Actor.Type,
+	params := db.CreateAuditEntryParams{Project: entry.Project, OccurredAt: pgtype.Timestamptz{Time: entry.OccurredAt, Valid: true}, ActorType: entry.Actor.Type,
 		Action: entry.Action, ResourceType: entry.ResourceType, ResourceID: entry.ResourceID}
 	if err := params.ActorID.Scan(entry.Actor.ID); err != nil {
 		return fmt.Errorf("audit actor id %q: %w", entry.Actor.ID, err)
@@ -38,11 +41,15 @@ func audited(ctx context.Context, pool *pgxpool.Pool, entry domain.AuditEntry, w
 		}
 		return q.CreateAuditEntry(ctx, params)
 	})
-	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "23505" {
+	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "23505" && naturalKeys[pgErr.ConstraintName] {
 		return ports.ErrAlreadyExists
 	}
 	return err
 }
+
+// naturalKeys are the unique constraints a client picks the value of; later
+// specs add theirs.
+var naturalKeys = map[string]bool{"projects_pkey": true}
 
 // jsonb is v as JSON, or SQL NULL for nil (never the jsonb null).
 func jsonb(v any) ([]byte, error) {
@@ -51,6 +58,9 @@ func jsonb(v any) ([]byte, error) {
 	}
 	return json.Marshal(v)
 }
+
+// storable says whether a text column can hold s: UTF-8 without NUL.
+func storable(s string) bool { return utf8.ValidString(s) && !strings.ContainsRune(s, 0) }
 
 // AuditLog implements ports.AuditLog.
 type AuditLog struct{ pool *pgxpool.Pool }
@@ -65,6 +75,9 @@ func (a *AuditLog) ListAuditEntries(ctx context.Context, f ports.AuditFilter, li
 		AfterID: f.After.ID, AfterOccurredAt: pgtype.Timestamptz{Time: f.After.OccurredAt, Valid: true}, MaxRows: int32(limit)}
 	if f.ActorID != "" && params.ActorID.Scan(f.ActorID) != nil {
 		return nil, nil // no row has an actor_id that is not a UUID
+	}
+	if !storable(f.ResourceType) || !storable(f.ResourceID) {
+		return nil, nil // nor a text Postgres cannot store
 	}
 	rows, err := db.New(a.pool).ListAuditEntries(ctx, params)
 	if err != nil {

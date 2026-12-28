@@ -65,7 +65,9 @@ paths:
           $ref: "#/components/responses/Problem"
     get:
       summary: Lista os Projects, por slug
-      description: So a Instance key. Ordem por slug asc, byte a byte (a-b antes de a0).
+      description: |
+        So a Instance key. Ordem por slug asc, byte a byte (a-b antes de a0). Um cursor
+        cuja chave nao e um slug valido: 400 validation.
       security:
         - bearer: []
       parameters:
@@ -225,11 +227,12 @@ paths:
             format: date-time
         - name: resource_type
           in: query
-          description: project, project_key, ...
+          description: project, project_key, ...; um valor com NUL ou UTF-8 invalido nao casa com linha nenhuma
           schema:
             type: string
         - name: resource_id
           in: query
+          description: Um valor com NUL ou UTF-8 invalido nao casa com linha nenhuma
           schema:
             type: string
         - name: actor_id
