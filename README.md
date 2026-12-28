@@ -32,7 +32,7 @@ O projeto segue a **Arquitetura Hexagonal (Ports & Adapters)**: o domínio e a l
 
 ```
 message-dispatcher/
-├── compose.yml                             # Prod: infra, migrate e worker pela imagem publicada
+├── compose.yml                             # Prod: infra, migrate, api e worker pela imagem publicada
 ├── compose.dev.yml                         # Overlay de dev: build do fonte, portas no localhost
 ├── Dockerfile                              # Imagem distroless do binário
 ├── .github/                                # CI (job check) e Dependabot
@@ -40,6 +40,10 @@ message-dispatcher/
 ├── cmd/
 │   ├── main.go                             # Entrypoint: subcomandos, config e fiação
 │   └── main_test.go
+├── docs/
+│   └── api/
+│       ├── openapi.yaml                    # Contrato da API, escrito à mão e embutido no binário
+│       └── problems.md                     # Os type dos erros (Problem Details)
 ├── internal/
 │   ├── application/
 │   │   └── dispatcher.go                   # Orquestra o roteamento das mensagens
@@ -49,6 +53,7 @@ message-dispatcher/
 │   │   ├── consumer.go                     # Interface: broker de filas
 │   │   └── notifier.go                     # Interface: serviço de disparo
 │   └── providers/
+│       ├── http/                           # A API (Gin), subcomando serve
 │       ├── consumers/
 │       │   └── rabbitmq/
 │       │       ├── consumer.go             # Implementação: RabbitMQ
@@ -74,7 +79,7 @@ message-dispatcher/
 | `domain` | Entidades e regras de negócio puras, sem dependências externas |
 | `ports` | Interfaces (contratos) que definem o que consumers e notifiers devem implementar |
 | `application` | Orquestra o fluxo: recebe a notificação e despacha para o notifier correto |
-| `providers` | Implementações concretas dos ports (RabbitMQ, Resend, etc.) |
+| `providers` | Implementações concretas dos ports (RabbitMQ, Resend, etc.) e a API HTTP |
 
 ---
 
@@ -86,6 +91,7 @@ message-dispatcher/
 | [RabbitMQ (amqp091-go)](https://github.com/rabbitmq/amqp091-go) | Consumer provider (implementação atual) |
 | [Resend](https://github.com/resend/resend-go) | Notifier provider de e-mail (implementação atual) |
 | [pgx](https://github.com/jackc/pgx) e [goose](https://github.com/pressly/goose) | Driver do Postgres e migrations |
+| [Gin](https://github.com/gin-gonic/gin) | API HTTP |
 
 ---
 
@@ -123,7 +129,7 @@ make up
 ```
 
 O `make up` empilha `compose.yml` e `compose.dev.yml`, constrói a imagem do fonte e
-espera o Postgres e o RabbitMQ `healthy`, o `migrate` concluído e o `worker` de pé.
+espera o Postgres e o RabbitMQ `healthy`, o `migrate` concluído e a `api` e o `worker` de pé.
 Mudou código, rode de novo: não há hot reload.
 
 O `work` declara a fila (quorum queue) ao subir e fica aguardando mensagens. Para
@@ -132,10 +138,28 @@ publicar uma mensagem v1, use o management em http://localhost:15672 (`app` / `a
 `payload.json` (troque o `channel` por `resend`). `make logs` mostra o `worker`
 recebendo e entregando.
 
-O binário tem um subcomando por papel (`dispatcher work`, `dispatcher migrate`); sem
-subcomando, imprime o uso e sai com 2. A config vem só do ambiente: faltando variável
+O binário tem um subcomando por papel (`dispatcher serve`, `dispatcher work`,
+`dispatcher migrate`); sem subcomando, imprime o uso e sai com 2. A config vem só do ambiente: faltando variável
 obrigatória, o boot falha listando todas. O log sai em JSON no stdout (`slog`), sem o corpo da mensagem.
 No SIGTERM, o `work` termina a mensagem em andamento e sai.
+
+### API
+
+O `serve` escuta em `:8080` no container, publicado no host em `API_PORT` (padrão
+`8080`). Toda rota fica sob `/v1`, e o contrato sai da própria API:
+
+```bash
+curl localhost:8080/v1/openapi.yaml
+```
+
+Todo erro responde `application/problem+json` (RFC 9457), com um `type` de
+[`docs/api/problems.md`](docs/api/problems.md) e o `request_id`. O header
+`X-Request-Id` sempre volta na resposta: o enviado pelo cliente, se casar com
+`^[A-Za-z0-9._-]{1,128}$`, senão um UUID gerado. No SIGTERM, a API para de aceitar
+conexões e termina os requests em andamento antes dos 10 s do Compose.
+
+Quem contribui escreve o `docs/api/openapi.yaml` à mão, junto com a rota: um teste
+unitário falha quando uma rota não tem path no arquivo, ou um path não tem rota.
 
 Os dados ficam em volumes nomeados e sobrevivem ao `make down`. Para zerar o
 ambiente (por exemplo, quando uma spec nova muda os argumentos da fila e o `work`
@@ -165,7 +189,7 @@ docker compose pull && docker compose up -d
 ```
 
 Para atualizar, troque o `DISPATCHER_VERSION` e repita o último comando: o `migrate`
-roda antes do `worker` novo subir. As senhas entram nas URLs que o `compose.yml` monta,
+roda antes da `api` e do `worker` novos subirem. As senhas entram nas URLs que o `compose.yml` monta,
 sem escape: use as hexadecimais. Para Postgres ou RabbitMQ gerenciado, defina
 `DATABASE_URL` ou `RABBITMQ_BROKER_URL` no `.env`, o que sobrescreve a URL montada, e
 não suba o serviço local: `docker compose up -d --scale postgres=0` (ou
@@ -209,7 +233,7 @@ O teste de integração do `migrate` cria e apaga um banco próprio no servidor 
 
 | Comando | Descrição |
 |---|---|
-| `make up` | Sobe infra, `migrate` e `worker`, construídos do fonte |
+| `make up` | Sobe infra, `migrate`, `api` e `worker`, construídos do fonte |
 | `make down` | Derruba o ambiente (os volumes ficam) |
 | `make logs` | Acompanha os logs dos serviços |
 | `make migrate` | Roda o `migrate` |
@@ -285,6 +309,7 @@ Crie uma pasta em `internal/providers/consumers/<nome>/` implementando a interfa
 | Variável | Descrição |
 |---|---|
 | `DISPATCHER_VERSION` | Tag da imagem no `compose.yml`, obrigatória. Vazia até a `v2.0.0`, sem imagem publicada: o `make up` usa `dev` |
+| `API_PORT` | Porta da API no host (padrão `8080`) |
 | `BROKER_BIND` | Interface em que o AMQP é publicado (padrão `127.0.0.1`) |
 | `POSTGRES_PASSWORD`, `RABBITMQ_PASSWORD` | Senhas da infra, obrigatórias no `compose.yml`; o `make up` usa `app` |
 | `DATABASE_URL` | Opcional: sobrescreve a URL do Postgres que o `compose.yml` monta (`postgres://app:<senha>@postgres:5432/app`), para serviço gerenciado. Obrigatória no `migrate` fora do Compose |

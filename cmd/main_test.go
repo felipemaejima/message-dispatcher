@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"log/slog"
 	"strings"
@@ -18,7 +19,7 @@ func TestOperatorWithoutKnownSubcommandSeesUsageAndExitCode2(t *testing.T) {
 	for _, args := range [][]string{nil, {"bogus"}} {
 		var stdout, stderr bytes.Buffer
 
-		code := run(args, noEnv, &stdout, &stderr)
+		code := run(context.Background(), args, noEnv, &stdout, &stderr)
 
 		if code != 2 {
 			t.Errorf("args %v: exit %d, want 2", args, code)
@@ -36,7 +37,7 @@ func env(vars map[string]string) func(string) string {
 func TestOperatorBootingWorkWithBadEnvSeesEveryProblemAtOnce(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 
-	code := run([]string{"work"}, env(map[string]string{"LOG_LEVEL": "loud"}), &stdout, &stderr)
+	code := run(context.Background(), []string{"work"}, env(map[string]string{"LOG_LEVEL": "loud"}), &stdout, &stderr)
 
 	if code != 1 {
 		t.Errorf("exit %d, want 1", code)
@@ -149,7 +150,7 @@ func TestOperatorBootingWorkWithLogLevelOutsideTheFourNamesIsRefused(t *testing.
 func TestOperatorMigratingWithBadEnvSeesEveryProblemAtOnce(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 
-	code := run([]string{"migrate"}, env(map[string]string{"LOG_LEVEL": "loud"}), &stdout, &stderr)
+	code := run(context.Background(), []string{"migrate"}, env(map[string]string{"LOG_LEVEL": "loud"}), &stdout, &stderr)
 
 	if code != 1 {
 		t.Errorf("exit %d, want 1", code)
@@ -165,7 +166,7 @@ func TestOperatorMigratingAnUnreachableDatabaseSeesTheFailureWithoutThePassword(
 	var stdout, stderr bytes.Buffer
 
 	// Port 1 on loopback refuses at once: no network leaves the host.
-	code := run([]string{"migrate"}, env(map[string]string{"DATABASE_URL": "postgres://app:s3cret@127.0.0.1:1/app"}), &stdout, &stderr)
+	code := run(context.Background(), []string{"migrate"}, env(map[string]string{"DATABASE_URL": "postgres://app:s3cret@127.0.0.1:1/app"}), &stdout, &stderr)
 
 	if code != 1 {
 		t.Errorf("exit %d, want 1", code)
@@ -175,5 +176,18 @@ func TestOperatorMigratingAnUnreachableDatabaseSeesTheFailureWithoutThePassword(
 	}
 	if strings.Contains(stdout.String()+stderr.String(), "s3cret") {
 		t.Errorf("output leaks the password: %s %s", stdout.String(), stderr.String())
+	}
+}
+
+func TestOperatorBootingServeWithBadLogLevelSeesTheProblem(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+
+	code := run(context.Background(), []string{"serve"}, env(map[string]string{"LOG_LEVEL": "loud"}), &stdout, &stderr)
+
+	if code != 1 {
+		t.Errorf("exit %d, want 1", code)
+	}
+	if !strings.Contains(stderr.String(), "LOG_LEVEL") {
+		t.Errorf("stderr %q does not mention LOG_LEVEL", stderr.String())
 	}
 }

@@ -1,0 +1,56 @@
+openapi: 3.1.0
+info:
+  title: message-dispatcher
+  version: v1
+  description: |
+    API do message-dispatcher. Todo erro responde application/problem+json (RFC 9457),
+    com os type listados em https://github.com/felipemaejima/message-dispatcher/blob/main/docs/api/problems.md.
+    O header X-Request-Id sempre volta na resposta: o do cliente, se casar com
+    ^[A-Za-z0-9._-]{1,128}$, senao um UUID gerado.
+  license:
+    name: MIT
+    identifier: MIT
+servers:
+  - url: /v1
+paths:
+  /openapi.yaml:
+    get:
+      summary: Este contrato
+      security: []
+      responses:
+        "200":
+          description: O OpenAPI da API
+          content:
+            application/yaml:
+              schema:
+                type: string
+components:
+  schemas:
+    Problem:
+      type: object
+      required: [type, title, status, request_id]
+      properties:
+        type:
+          type: string
+          format: uri
+          description: URL de uma ancora de docs/api/problems.md
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        request_id:
+          type: string
+          description: O mesmo valor do header X-Request-Id
+    Page:
+      description: Pagina de toda listagem; cada uma restringe items de data com allOf.
+      type: object
+      required: [data, next_cursor]
+      properties:
+        data:
+          type: array
+          items: {}
+        next_cursor:
+          type: [string, "null"]
+          description: Cursor opaco para ?cursor=, null na ultima pagina

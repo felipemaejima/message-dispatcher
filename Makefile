@@ -24,7 +24,7 @@ help: ## Lista os comandos
 
 # --- ambiente ---------------------------------------------------------------
 
-up: ## Sobe infra, migrate e worker, construidos do fonte
+up: ## Sobe infra, migrate, api e worker, construidos do fonte
 	$(COMPOSE) up -d --build --wait
 
 down: ## Derruba o ambiente (os volumes ficam)
