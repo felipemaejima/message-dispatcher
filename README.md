@@ -37,6 +37,7 @@ message-dispatcher/
 ├── Dockerfile                              # Imagem distroless do binário
 ├── .github/                                # CI (jobs check e integration), release e Dependabot
 ├── Makefile                                # Comandos de desenvolvimento
+├── sqlc.yaml                               # Config do sqlc (queries -> Go em postgres/db/)
 ├── cmd/
 │   ├── main.go                             # Entrypoint: subcomandos, config e fiação
 │   └── main_test.go
@@ -46,12 +47,22 @@ message-dispatcher/
 │       └── problems.md                     # Os type dos erros (Problem Details)
 ├── internal/
 │   ├── application/
-│   │   └── dispatcher.go                   # Orquestra o roteamento das mensagens
+│   │   ├── dispatcher.go                   # Orquestra o roteamento das mensagens
+│   │   ├── instance_keys.go                # Cria, lista e revoga Instance keys
+│   │   ├── project_keys.go                 # Emite, lista e revoga Project keys (com a linha de auditoria)
+│   │   └── projects.go                     # Cria (com a linha de auditoria) e lista os Projects
 │   ├── domain/
-│   │   └── notification.go                 # Entidade central do domínio
+│   │   ├── audit.go                        # Entrada e item da auditoria, e o ator de uma escrita
+│   │   ├── key.go                          # Formato, hash, prefix e escopo das chaves
+│   │   ├── notification.go                 # Entidade central do domínio
+│   │   └── project.go                      # Project e a regra do slug
 │   ├── ports/
+│   │   ├── audit_log.go                    # Interface: leitura da auditoria
 │   │   ├── consumer.go                     # Interface: broker de filas
-│   │   └── notifier.go                     # Interface: serviço de disparo
+│   │   ├── keys.go                         # Interface: persistência das chaves
+│   │   ├── notifier.go                     # Interface: serviço de disparo
+│   │   ├── projects.go                     # Interface: persistência dos Projects
+│   │   └── portstest/                      # Fakes em memória dos ports, para os testes unitários
 │   └── providers/
 │       ├── http/                           # A API (Gin), subcomando serve
 │       ├── consumers/
@@ -64,8 +75,12 @@ message-dispatcher/
 │       │       └── notifier_integration_test.go
 │       └── postgres/
 │           ├── migrate.go                  # Subcomando migrate (goose)
-│           ├── migrate_integration_test.go
-│           └── migrations/                 # Migrations SQL embutidas no binário
+│           ├── audit.go                    # Escrita + linha de audit_log numa transação; leitura da auditoria
+│           ├── keys.go                     # Pool (pgxpool) e implementação do port de chaves
+│           ├── projects.go                 # Implementação do port de Projects
+│           ├── migrations/                 # Migrations SQL embutidas no binário
+│           ├── queries/                    # Queries SQL que o sqlc lê
+│           └── db/                         # Código gerado pelo sqlc (commitado, não edite)
 ├── .env.example
 ├── payload.json                            # Exemplo de payload para testes
 ├── go.mod
@@ -90,7 +105,7 @@ message-dispatcher/
 | [Go](https://golang.org) | Linguagem principal |
 | [RabbitMQ (amqp091-go)](https://github.com/rabbitmq/amqp091-go) | Consumer provider (implementação atual) |
 | [Resend](https://github.com/resend/resend-go) | Notifier provider de e-mail (implementação atual) |
-| [pgx](https://github.com/jackc/pgx) e [goose](https://github.com/pressly/goose) | Driver do Postgres e migrations |
+| [pgx](https://github.com/jackc/pgx), [goose](https://github.com/pressly/goose) e [sqlc](https://sqlc.dev) | Driver e pool do Postgres, migrations e queries tipadas |
 | [Gin](https://github.com/gin-gonic/gin) | API HTTP |
 
 ---
@@ -139,9 +154,37 @@ publicar uma mensagem v1, use o management em http://localhost:15672 (`app` / `a
 recebendo e entregando.
 
 O binário tem um subcomando por papel (`dispatcher serve`, `dispatcher work`,
-`dispatcher migrate`); sem subcomando, imprime o uso e sai com 2. A config vem só do ambiente: faltando variável
+`dispatcher migrate`, `dispatcher instance-key`); sem subcomando, imprime o uso e sai com 2. A config vem só do ambiente: faltando variável
 obrigatória, o boot falha listando todas. O log sai em JSON no stdout (`slog`), sem o corpo da mensagem.
 No SIGTERM, o `work` termina a mensagem em andamento e sai.
+
+### Instance key
+
+Numa instância nova, o primeiro passo depois de subir é criar a **Instance key**, a
+credencial de quem opera (cria Projects e emite Project keys):
+
+```bash
+make instance-key ARGS=create                                 # dev
+docker compose run --rm migrate instance-key create           # prod
+```
+
+A chave (`mdi_` + 43 caracteres) sai sozinha numa linha do stdout e **não volta a
+aparecer**: o banco guarda só o SHA-256 dela e os 12 primeiros caracteres (`prefix`).
+O aviso vai para o stderr, então `key=$(make -s instance-key ARGS=create 2>/dev/null)`
+pega só a chave.
+
+| Uso | Saída |
+|---|---|
+| `instance-key create` | a chave, sozinha numa linha do stdout; o aviso no stderr |
+| `instance-key list` | uma linha por chave, ativas e revogadas: `id`, `prefix`, `created_at` e `revoked_at` (vazio se ativa), separados por tab, datas em RFC 3339 UTC |
+| `instance-key revoke <id>` | nada, sai com 0, também para uma chave já revogada (o `revoked_at` original fica). Id inexistente sai com 1 e uma mensagem no stderr |
+
+Uso inválido imprime o uso e sai com 2. Não há expiração: para trocar a chave, crie
+a nova e revogue a velha. Revogar a última é permitido: a CLI cria outra. O
+`instance-key` só precisa do `DATABASE_URL`, não loga a chave e não entra na auditoria.
+Pelo `make`, qualquer falha sai com 2 (é o `make` que sai); os códigos acima são os do
+comando direto. O serviço `migrate` é só o veículo: tem a imagem, o `DATABASE_URL` e a
+dependência do Postgres, e o comando dado no `run` substitui o `migrate`.
 
 ### API
 
@@ -161,6 +204,74 @@ conexões e termina os requests em andamento antes dos 10 s do Compose.
 Todo corpo vai até 1 MiB (413 `payload-too-large` acima disso). JSON malformado,
 campo desconhecido ou regra quebrada respondem 400 `validation`, com a extensão
 `errors` trazendo o caminho JSON de cada campo (`to[3].external_id`) e a regra.
+
+Toda rota, menos o `openapi.yaml`, exige `Authorization: Bearer <chave>`. Sem chave,
+com outro esquema, com chave desconhecida ou revogada, a resposta é 401 `unauthorized`,
+com `WWW-Authenticate: Bearer` e o mesmo corpo nos quatro casos. A chave errada para a
+rota responde 403 `forbidden`: as rotas de `/v1/projects` só aceitam a Instance key, e as
+rotas de Project só aceitam a Project key cujo escopo cobre o da rota (`admin` cobre
+`publish` e `manage`). Cada request consulta a chave no banco, então a revogação vale no
+request seguinte. A linha de log do request leva o `key_id` (e o `project`, na Project
+key), nunca a chave nem o header.
+
+```bash
+curl -H "Authorization: Bearer $key" localhost:8080/v1/projects   # Projects, por slug
+curl -H "Authorization: Bearer $key" -d '{"slug": "acme"}' localhost:8080/v1/projects   # cria
+```
+
+`POST /v1/projects` responde 201 com `{slug, created_at}`, sem `Location`; slug fora de
+`^[a-z0-9-]{1,64}$` responde 400 `validation` e slug repetido, 409 `already-exists`. Toda
+escrita da API de gestão grava, na mesma transação, a sua linha no `audit_log`: quem
+escreveu (o tipo e o `id` da chave), a ação, o recurso e o antes e depois, sem segredos.
+
+```bash
+curl -H "Authorization: Bearer $project_key" "localhost:8080/v1/audit-log?from=2026-01-01T00:00:00Z"
+```
+
+`GET /v1/audit-log`, com uma Project key `manage` ou `admin`, pagina a auditoria do Project
+da chave (inclusive o que a Instance key fez nele), da mais nova para a mais antiga. O
+Project é sempre o da chave. `from` é obrigatório e, com `to` (padrão agora), dá o
+intervalo `from` ≤ `occurred_at` < `to`, em RFC 3339; sem `from`, ou com data fora do
+formato, a resposta é 400 `validation`. `resource_type`, `resource_id` e `actor_id`
+filtram por igualdade. Cada item é `{id, occurred_at, actor: {type, id}, action,
+resource_type, resource_id, before, after}`.
+
+### Project keys
+
+O bootstrap continua com a Instance key: criar o Project e emitir a **Project key** que o
+sistema integrado vai usar.
+
+```bash
+curl -H "Authorization: Bearer $key" -d '{"slug": "acme"}' localhost:8080/v1/projects
+curl -H "Authorization: Bearer $key" -d '{"scope": "publish"}' localhost:8080/v1/projects/acme/keys
+curl -H "Authorization: Bearer $key" localhost:8080/v1/projects/acme/keys   # lista
+curl -H "Authorization: Bearer $key" -X DELETE localhost:8080/v1/projects/acme/keys/<id>   # revoga
+```
+
+A emissão responde 201 com `{id, prefix, scope, key, created_at}`, sem `Location`, e o
+`key` (`mdk_` + 43 caracteres) **não volta a aparecer**: o banco guarda só o SHA-256 dele.
+Escopo fora da lista responde 400 `validation` (`{"field": "scope", "rule": "oneof"}`), e
+Project inexistente, 404 `not-found`. A listagem traz `{id, prefix, scope, created_at,
+revoked_at}` por (`created_at`, `id`), revogadas incluídas. A revogação responde 204,
+também para uma chave já revogada (o `revoked_at` original fica); `id` inexistente ou de
+outro Project responde 404. A chave revogada continua listada e responde 401 já no
+request seguinte. Emitir e revogar ficam no `audit_log` do Project, com a chave como
+`{id, prefix, scope, created_at, revoked_at}`; revogar de novo não grava outra linha.
+
+Cada Project key tem um escopo só, fixo na emissão. Só a Instance key emite chaves.
+
+| Escopo | Pode |
+|---|---|
+| `publish` | publicar e consultar o que publicou |
+| `manage` | gerir o cadastro e consultar o histórico e a auditoria |
+| `admin` | `publish` + `manage` |
+
+Não há expiração. Para trocar uma chave, emita a nova, troque-a no sistema integrado e
+revogue a velha: um Project pode ter várias chaves ativas ao mesmo tempo.
+
+**A credencial do broker equivale a acesso total** ([ADR 0001](docs/adr/0001-multi-project-tenancy.md)):
+publicar direto na fila não passa pela API nem por chave, e o payload pode afirmar qualquer
+`project`. Guarde-a como a do Postgres.
 
 Quem contribui escreve o `docs/api/openapi.yaml` à mão, junto com a rota: um teste
 unitário falha quando uma rota não tem path no arquivo, ou um path não tem rota.
@@ -226,13 +337,12 @@ Ou, com a instância parada, um snapshot do volume `postgres`.
 
 `dispatcher migrate` aplica as migrations pendentes no `DATABASE_URL` e sai: rode-o
 antes de subir a versão nova. Nenhum outro subcomando migra no boot. Dois `migrate`
-ao mesmo tempo se revezam por um lock de sessão no Postgres. Ainda não há migration
-(a primeira chega com os Projects): o `migrate` só cria a tabela de versão do goose
-(`goose_db_version`) e sai com 0.
+ao mesmo tempo se revezam por um lock de sessão no Postgres. A versão aplicada fica na
+tabela `goose_db_version`.
 
 Para quem contribui, as migrations ficam em `internal/providers/postgres/migrations/`,
 em SQL, só para frente (`-- +goose Up`), com prefixo de zeros à esquerda
-(`001_create_projects.sql`). Valem as regras de **expand/contract**:
+(`001_tenancy.sql`). Valem as regras de **expand/contract**:
 
 - toda migration é compatível com o binário anterior, porque o `migrate` roda com a
   versão antiga ainda de pé;
@@ -242,6 +352,11 @@ em SQL, só para frente (`-- +goose Up`), com prefixo de zeros à esquerda
 
 O teste de integração do `migrate` cria e apaga um banco próprio no servidor do
 `DATABASE_URL`, o Postgres do `make up`.
+
+As queries ficam em `internal/providers/postgres/queries/`, e o sqlc gera o Go delas em
+`internal/providers/postgres/db/`, lendo o schema das migrations. Mudou query ou
+migration, rode `make sqlc` e commite o gerado: o `make ci` falha se ele estiver velho.
+O `serve` e o `instance-key` abrem um `pgxpool` só por processo, a partir do `DATABASE_URL`.
 
 ### Comandos disponíveis
 
@@ -253,6 +368,8 @@ O teste de integração do `migrate` cria e apaga um banco próprio no servidor 
 | `make down` | Derruba o ambiente (os volumes ficam) |
 | `make logs` | Acompanha os logs dos serviços |
 | `make migrate` | Roda o `migrate` |
+| `make instance-key ARGS=…` | Roda o `instance-key` (`ARGS=create`, `list` ou `"revoke <id>"`) pelos dois Compose |
+| `make sqlc` | Gera o código do sqlc (imagem `sqlc/sqlc` fixada) |
 | `make test` | Testes unitários (sem rede) |
 | `make test-integration` | Testes de integração na rede do Compose (exige `make up`; com `RESEND_API_KEY`, envia e-mail real) |
 | `make ci` | Roda localmente o que o job `check` do CI roda |
@@ -329,7 +446,7 @@ Crie uma pasta em `internal/providers/consumers/<nome>/` implementando a interfa
 | `API_BIND` | Interface em que a API é publicada (padrão `127.0.0.1`; `0.0.0.0` abre para a rede, sem TLS) |
 | `BROKER_BIND` | Interface em que o AMQP é publicado (padrão `127.0.0.1`) |
 | `POSTGRES_PASSWORD`, `RABBITMQ_PASSWORD` | Senhas da infra, obrigatórias no `compose.yml`; o `make up` usa `app` |
-| `DATABASE_URL` | Montada pelo `compose.yml` (`postgres://app:<senha>@postgres:5432/app`), sem sobrescrita: o Postgres é sempre o interno. Não vai no `.env`. Obrigatória no `migrate` fora do Compose |
+| `DATABASE_URL` | Montada pelo `compose.yml` (`postgres://app:<senha>@postgres:5432/app`), sem sobrescrita: o Postgres é sempre o interno. Não vai no `.env`. Obrigatória no `migrate`, no `serve` e no `instance-key` fora do Compose |
 | `RABBITMQ_BROKER_URL` | Opcional: sobrescreve a URL do RabbitMQ que o `compose.yml` monta (`amqp://app:<senha>@rabbitmq:5672/`). Obrigatória no `work` fora do Compose |
 | `MESSAGES_QUEUE` | Nome da fila a ser consumida (padrão `messages`) |
 | `LOG_LEVEL` | Nível do log: `debug`, `info`, `warn` ou `error` (padrão `info`) |

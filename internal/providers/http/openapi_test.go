@@ -53,11 +53,11 @@ func TestContributorSeesRoutesAndOpenAPIAgree(t *testing.T) {
 
 func TestContributorAddingARouteWithoutItsPathSeesTheDrift(t *testing.T) {
 	r := newTestRouter()
-	r.DELETE("/v1/projects/:id", func(*gin.Context) {})
+	r.DELETE("/v1/projects/:project", func(*gin.Context) {})
 
 	d := drift(t, r.Routes(), api.OpenAPI)
 
-	if !slices.Equal(d, []string{"route without path: DELETE /projects/{id}"}) {
+	if !slices.Equal(d, []string{"route without path: DELETE /projects/{project}"}) {
 		t.Errorf("got %q", d)
 	}
 }

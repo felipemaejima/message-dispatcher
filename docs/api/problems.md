@@ -19,7 +19,7 @@ Cada spec acrescenta aqui os `type`s que usa.
 
 ## validation
 
-**400.** O request não passa. Num `limit` fora de 1–500 ou num `cursor` que não decodifica ou veio de outros filtros, o `detail` diz qual, sem `errors`. Num corpo com JSON malformado, campo desconhecido, ou uma regra de forma ou de invariante quebrada, a extensão `errors` lista cada erro, com o caminho JSON do campo em `field` e a regra em `rule`:
+**400.** O request não passa. Num `limit` fora de 1–500, num `cursor` que não decodifica ou veio de outros filtros, ou, em `GET /v1/audit-log`, num `from` ausente ou num `from`/`to` fora do RFC 3339, o `detail` diz qual, sem `errors`. Num corpo com JSON malformado, campo desconhecido, ou uma regra de forma ou de invariante quebrada, a extensão `errors` lista cada erro, com o caminho JSON do campo em `field` e a regra em `rule`:
 
 ```json
 {
@@ -31,11 +31,23 @@ Cada spec acrescenta aqui os `type`s que usa.
 }
 ```
 
-JSON malformado (sintaxe, tipo errado, corpo vazio, algo depois do valor) vem como um erro só, sem `field`: `{"rule": "json"}`. Campo desconhecido também, com `rule` `unknown`.
+JSON malformado (sintaxe, tipo errado, corpo vazio, algo depois do valor) vem como um erro só, sem `field`: `{"rule": "json"}`. Campo desconhecido também, com `rule` `unknown`. Um valor fora do formato exigido (o slug de um Project) vem com `rule` `pattern`, e um valor fora da lista permitida (o `scope` de uma Project key) com `rule` `oneof`.
+
+## unauthorized
+
+**401.** A rota exige `Authorization: Bearer <chave>` e o request veio sem header, com outro esquema, com a chave vazia, ou com uma chave desconhecida ou revogada. Todo 401 leva `WWW-Authenticate: Bearer` e o mesmo corpo, sem `detail`, para não dizer se a chave existiu.
+
+## forbidden
+
+**403.** A chave autentica, mas não serve para a rota: Project key numa rota da Instance key (`/projects`), Instance key numa rota de Project (`/audit-log`), ou Project key de escopo que não cobre o exigido (`admin` cobre `publish` e `manage`). O `detail` diz o que a rota aceita.
 
 ## not-found
 
 **404.** O recurso não existe, existe em outro Project, ou a rota não existe.
+
+## already-exists
+
+**409.** A chave natural do que o request cria já existe (em `POST /v1/projects`, o slug). Nada é gravado. As criações das specs seguintes reaproveitam este `type`.
 
 ## payload-too-large
 

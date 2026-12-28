@@ -1,6 +1,6 @@
 # Spec: tenancy
 
-Status: planejada
+Status: implementada (PR #95)
 
 Segunda das 12 specs do v2, depois de [`foundation`](foundation.md). Ela entrega quem pode falar com a API e o que fica registrado das escritas:
 - os **Projects** e o isolamento por coluna `project`;
@@ -33,7 +33,7 @@ As duas são chaves de máquina, em `Authorization: Bearer <chave>`. Não há JW
 
 - **Formato**: `mdi_` (Instance key) ou `mdk_` (Project key) seguido de 32 bytes de `crypto/rand` em base64url sem padding (43 caracteres).
 - **Mostrada uma vez**: a chave em claro só aparece na saída do `instance-key create` ou na resposta de criação da Project key. O banco guarda o SHA-256 da chave inteira e um `prefix` visível, os 12 primeiros caracteres (`mdk_` + 8), para quem opera reconhecer a chave numa listagem.
-- **Id**: UUID gerado pelo Postgres (`gen_random_uuid()`). É o que aparece na URL de revogação, no ator da auditoria e nos logs.
+- **Id**: UUID. É o que aparece na URL de revogação, no ator da auditoria e nos logs. O da Instance key é gerado pelo Postgres (`gen_random_uuid()`); o da Project key, como o seu `created_at` (truncado em microssegundos), é carimbado pela `application` antes da escrita, porque o `after` da linha de auditoria já os leva, e o adapter grava esses valores.
 - **Sem expiração**: uma chave vale até ser revogada. A rotação é criar a nova e revogar a velha, e um Project pode ter n chaves ativas.
 - **Revogação**: grava `revoked_at`. A chave revogada continua listada e deixa de autenticar no request seguinte, porque cada request consulta o banco (ver [Middleware](#middleware-de-autenticação)). Revogar de novo uma chave já revogada responde como sucesso e não muda o `revoked_at` original.
 
@@ -62,12 +62,13 @@ Entra no `switch` do `cmd/main.go` e chama a mesma `application` que o HTTP. Pre
 | Uso | Saída |
 |---|---|
 | `instance-key create` | a chave em claro, sozinha numa linha do stdout, para caber num script; o aviso de que ela não volta a aparecer vai para o stderr |
-| `instance-key list` | uma linha por chave, ativas e revogadas: `id`, `prefix`, `created_at` e `revoked_at` (vazio se ativa), separados por tab |
+| `instance-key list` | uma linha por chave, ativas e revogadas, das mais antigas para as mais novas: `id`, `prefix`, `created_at` e `revoked_at` (vazio se ativa), separados por tab, com as datas em RFC 3339 UTC |
 | `instance-key revoke <id>` | nada; sai com 0. Id inexistente sai com 1 e uma mensagem no stderr |
 
 - Uso inválido imprime o uso e sai com 2, como os demais subcomandos.
 - Revogar a última Instance key é permitido: a CLI cria outra.
 - **Não entra no `audit_log`**: a auditoria cobre as escritas da API de gestão, e a CLI não tem uma chave como ator. O `instance-key list` já mostra `created_at` e `revoked_at`. A CLI não loga a chave em nenhum nível, e o stdout do `create` leva só ela.
+- Um id que não é UUID conta como inexistente (sai com 1). As chamadas da CLI só alcançam Instance keys: uma Project key não aparece no `list` nem é revogável por ela.
 - **Como rodar**: em prod, `docker compose run --rm migrate instance-key create` (o serviço `migrate` já tem a imagem, o `DATABASE_URL` e a dependência do Postgres). Em dev, `make instance-key ARGS=create`, que roda o mesmo comando com os dois Compose.
 
 ## Rotas
@@ -77,28 +78,29 @@ Todas sob `/v1`, com as regras gerais de [`foundation`](foundation.md#api-regras
 | Rota | Chave | Resposta |
 |---|---|---|
 | `POST /projects` | Instance key | 201 com o Project; 409 se o slug já existe |
-| `GET /projects` | Instance key | página de Projects, por `slug` asc |
+| `GET /projects` | Instance key | página de Projects, por `slug` asc, byte a byte (`a-b` antes de `a0`), a ordem do cursor qualquer que seja a collation do banco: a coluna é `COLLATE "C"`, e a listagem anda pelo índice da PK. Um cursor cuja chave não é um slug válido responde 400 `validation` ("cursor does not decode") |
 | `POST /projects/{project}/keys` | Instance key | 201 com `{id, prefix, scope, key, created_at}`; o `key` só aparece aqui |
 | `GET /projects/{project}/keys` | Instance key | página de `{id, prefix, scope, created_at, revoked_at}`, por (`created_at`, `id`) asc, revogadas incluídas |
 | `DELETE /projects/{project}/keys/{key_id}` | Instance key | 204, inclusive para chave já revogada |
 | `GET /audit-log` | Project key `manage`/`admin` | página da auditoria do Project da chave (ver [`audit_log`](#audit_log)) |
 
-- **Corpos**: `POST /projects` recebe `{"slug": "…"}`; `POST /projects/{project}/keys` recebe `{"scope": "publish" | "manage" | "admin"}`. Slug ou escopo fora da regra responde 400.
+- **Corpos**: `POST /projects` recebe `{"slug": "…"}`; `POST /projects/{project}/keys` recebe `{"scope": "publish" | "manage" | "admin"}`. Slug ou escopo fora da regra responde 400; o slug (inclusive ausente ou vazio) vem em `errors` como `{"field": "slug", "rule": "pattern"}`, e o escopo (inclusive ausente ou vazio) como `{"field": "scope", "rule": "oneof"}`.
+- **`created_at` do Project**: a `application` o carimba (relógio da API, truncado em microssegundos, a precisão do `timestamptz`) antes da escrita, porque o `after` da linha de auditoria já o leva; o adapter grava esse valor, e a resposta do 201 é o mesmo Project. O mesmo instante é o `occurred_at` da linha de auditoria.
 - **Sem `Location`** nas duas criações. **Desvio**: o [Contrato da API HTTP](https://github.com/felipemaejima/message-dispatcher/issues/21#issuecomment-8125991421) diz que a criação "responde 201 com o recurso e `Location`", mas nem Project nem Project key têm rota de item no v2, então o header apontaria para uma rota inexistente.
-- **404**: Project inexistente nas rotas de chave, e `key_id` inexistente ou de outro Project no `DELETE`.
+- **404**: Project inexistente nas rotas de chave, e `key_id` inexistente, malformado (não é UUID), de outro Project ou de uma Instance key no `DELETE`.
 
 ## Middleware de autenticação
 
 Fica em `internal/providers/http/` e é aplicado por grupo de rota, não globalmente: `GET /v1/openapi.yaml` continua sem auth, e a rota de webhook de `delivery-reports` também fica fora do Bearer.
 
-1. Lê `Authorization: Bearer <chave>`. Header ausente, outro esquema ou chave vazia: **401**.
+1. Lê `Authorization: Bearer <chave>` (o esquema sem distinção de maiúsculas, como manda a RFC 9110). Header ausente, outro esquema ou chave vazia: **401**.
 2. Calcula o SHA-256 e busca a chave pelo hash (índice único). Não encontrada ou revogada: **401**. O corpo é o mesmo nos três casos, para não dizer se a chave existiu.
 3. Põe no contexto do request o principal: tipo (Instance ou Project key), `id` da chave e, na Project key, o `project` e o escopo.
 4. O grupo confere o tipo e o escopo: Instance key em rota de Project, Project key em `/projects` ou escopo insuficiente: **403**.
 
 - Todo 401 leva `WWW-Authenticate: Bearer`.
 - A checagem de escopo é uma função de `internal/domain` (o escopo da chave cobre o escopo exigido pela rota, com `admin` cobrindo `publish` e `manage`), para valer igual onde mais for chamada.
-- **Uma query por request**, pelo índice único do hash, sem cache. Assim a revogação vale na hora. `// ponytail: lookup por request; cache com TTL curto se o benchmark acusar a autenticação.`
+- **Uma query por request**, pelo índice único do hash, sem cache. Assim a revogação vale na hora. `// ponytail: one lookup per request; a short-TTL cache if the benchmark blames authentication.`
 - **Log**: a chave e o header `Authorization` nunca entram em log, em nenhum nível. O `id` da chave e o `project` entram no contexto de log do request. Os demais campos e níveis são de `telemetry`.
 
 ## `audit_log`
@@ -108,16 +110,24 @@ Uma linha por escrita da API de gestão, gravada **na mesma transação** da esc
 - **Colunas**: `id` (bigint identity), `project`, `occurred_at`, `actor_type` (`instance_key`/`project_key`), `actor_id`, `action` (`create`/`revoke` aqui; `update`/`delete` nas specs seguintes), `resource_type` (`project`/`project_key` aqui), `resource_id` e `before`/`after` em jsonb.
 - **Project da linha**: o Project de que a escrita trata. A criação do Project leva o próprio slug; a emissão e a revogação de chave levam o Project da chave. Assim a coluna é `not null`, e o `manage` do Project lê também o que a Instance key fez nele.
 - **Segredos sempre redigidos**: hash de chave, chave em claro e credenciais de Channel nunca entram em `before`/`after`. A Project key aparece como `{id, prefix, scope, created_at, revoked_at}`.
+- **Revogação**: a linha `revoke` leva em `before` a chave ativa e em `after` a mesma chave com o `revoked_at`, que a `application` carimba. Revogar uma chave já revogada não muda nada e **não** grava outra linha; duas revogações concorrentes da mesma chave gravam uma linha só.
 - **Fora da auditoria**: o `save` de Recipient feito por Event e as escritas da CLI `instance-key`.
 - Sem partição e sem retenção: fica fora do `HISTORY_RETENTION_DAYS`.
 - **Transação no adapter**: o port de persistência de cada escrita recebe a entrada de auditoria junto com o dado, e o adapter Postgres grava os dois numa transação. A `application` monta a entrada (ator, ação, recurso, `before`/`after` redigidos), e nenhuma transação atravessa o port.
+  - Ordem na transação: o dado primeiro, a linha depois (`audit_log.project` tem chave estrangeira para `projects.slug`). Falhou qualquer uma das duas, nenhuma fica.
+  - `before` de uma criação (e `after` de uma remoção) é SQL `NULL`, não o jsonb `null`.
+  - Unique violation da chave natural da escrita (aqui, a PK `projects_pkey`, o slug) vira o erro de chave natural repetida do port, que a API responde 409 `already-exists` em qualquer rota. Outra unique violation (colisão de `id` ou de `hash` de chave) continua erro interno, 500.
+  - O `occurred_at` vem do relógio da API, não do `now()` do Postgres: a `application` carimba a entrada com o mesmo instante que o `after` leva (o `created_at` numa criação, o `revoked_at` numa revogação), e o adapter o grava. Assim o instante que o `after` leva e o `occurred_at` da mesma linha nunca divergem.
 
 ### `GET /v1/audit-log`
 
 - Só `manage`/`admin`, sempre do Project da chave. A leitura pela Instance key fica para a UI.
 - Filtros: `from` (obrigatório, RFC 3339), `to` (padrão "agora"), `resource_type`, `resource_id` e `actor_id`. Sem `from`: 400.
-- Ordem por (`occurred_at`, `id`) desc, com o cursor de `foundation`. Índice (`project`, `occurred_at`, `id`).
-- Item: `{id, occurred_at, actor: {type, id}, action, resource_type, resource_id, before, after}`.
+  - O intervalo é `from` ≤ `occurred_at` < `to`. Filtro vazio vale como ausente, como `limit` e `cursor`.
+  - `from` ausente ou vazio, ou `from`/`to` fora do RFC 3339, respondem 400 `validation` com o `detail` dizendo qual, sem `errors` (como `limit` e `cursor`).
+  - `resource_type`, `resource_id` e `actor_id` comparam por igualdade. Um `actor_id` que não é UUID não casa com linha nenhuma: página vazia, não 400. O mesmo vale para um `resource_type`/`resource_id` com byte NUL ou UTF-8 inválido, que o Postgres não guarda.
+- Ordem por (`occurred_at`, `id`) desc, com o cursor de `foundation`. Índice (`project`, `occurred_at`, `id`). A query não tem `OR` no keyset, que o plano genérico de um prepared statement não simplificaria: a primeira página parte de (`to`, maior `bigint`).
+- Item: `{id, occurred_at, actor: {type, id}, action, resource_type, resource_id, before, after}`. O `id` é o inteiro da linha; `before`/`after` vêm como o JSON gravado, `null` onde a coluna é `NULL`.
 
 ## Postgres
 
@@ -127,9 +137,10 @@ O que `foundation` deixou para cá:
 - **sqlc**: `sqlc.yaml` na raiz, com `engine: postgresql`, `sql_package: pgx/v5`, o schema lido de `internal/providers/postgres/migrations/` e as queries de `internal/providers/postgres/queries/`. O código gerado entra no repo, num subpacote de `internal/providers/postgres/`. `make sqlc` roda a imagem `sqlc/sqlc` fixada por versão.
 - **`make ci`** ganha o passo 3 de `foundation`: `sqlc generate` sem diff.
 - **Primeira migration** (`001_tenancy.sql`):
-  - `projects` (`slug` PK, `created_at`), com `check` do formato do slug;
+  - `projects` (`slug` PK `COLLATE "C"`, `created_at`), com `check` do formato do slug;
   - `keys` (`id` uuid PK, `project` nulo para a Instance key, `scope`, `prefix`, `hash` bytea único, `created_at`, `revoked_at`), com um `check` que exige `project` e `scope` juntos (Project key) ou nenhum dos dois (Instance key), e o `scope` em `publish`/`manage`/`admin`;
-  - `audit_log`, como acima.
+  - `audit_log`, como acima;
+  - `keys.project` e `audit_log.project` com chave estrangeira para `projects.slug`, também `COLLATE "C"`: Projects nunca são apagados, e o slug de uma linha sempre existe.
 - **Ports** em `internal/ports`, estreitos, implementados em `internal/providers/postgres/`: um para Projects, um para chaves (inclusive a busca pelo hash) e um para ler a auditoria. Os fakes em memória dos testes unitários fazem as vezes da segunda implementação.
 
 ## OpenAPI e erros
@@ -142,7 +153,7 @@ O que `foundation` deixou para cá:
 
 ## `.env.example`
 
-Nenhuma variável nova: o `instance-key` usa o `DATABASE_URL` que `foundation` já documenta.
+Nenhuma variável nova: o `serve` e o `instance-key` usam o `DATABASE_URL` que `foundation` já documenta. O `serve` passa a exigi-lo no boot, e o `compose.yml` o entrega também ao serviço `api`.
 
 ## Docs que mudam junto
 

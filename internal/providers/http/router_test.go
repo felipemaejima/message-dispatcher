@@ -19,12 +19,14 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func newTestRouter() *gin.Engine { return router(slog.New(slog.NewJSONHandler(io.Discard, nil))) }
+func newTestLogger() *slog.Logger { return slog.New(slog.NewJSONHandler(io.Discard, nil)) }
+
+func newTestRouter() *gin.Engine { return router(newTestLogger(), testServices()) }
 
 // newLoggedRouter is newTestRouter with its JSON log kept in the returned buffer.
 func newLoggedRouter() (*gin.Engine, *bytes.Buffer) {
 	var logs bytes.Buffer
-	return router(slog.New(slog.NewJSONHandler(&logs, nil))), &logs
+	return router(slog.New(slog.NewJSONHandler(&logs, nil)), testServices()), &logs
 }
 
 func do(r http.Handler, req *http.Request) *httptest.ResponseRecorder {
@@ -215,7 +217,7 @@ func (h panicsOnRequestLine) Handle(ctx context.Context, r slog.Record) error {
 
 func TestIntegratedSystemGets500CorrelatedByRequestIDWhenTheRequestLogPanics(t *testing.T) {
 	var logs bytes.Buffer
-	r := router(slog.New(panicsOnRequestLine{slog.NewJSONHandler(&logs, nil)}))
+	r := router(slog.New(panicsOnRequestLine{slog.NewJSONHandler(&logs, nil)}), testServices())
 	r.GET("/v1/silent", func(*gin.Context) {})
 	req := httptest.NewRequest(http.MethodGet, "/v1/silent", nil)
 	req.Header.Set("X-Request-Id", "req-log-panic")

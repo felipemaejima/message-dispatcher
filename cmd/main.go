@@ -42,9 +42,11 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 			return work(ctx, args[1:], getenv, stdout, stderr)
 		case "migrate":
 			return migrate(ctx, args[1:], getenv, stdout, stderr)
+		case "instance-key":
+			return instanceKey(ctx, args[1:], getenv, stdout, stderr)
 		}
 	}
-	fmt.Fprintf(stderr, "dispatcher %s\nusage: dispatcher work|migrate|serve\n", version)
+	fmt.Fprintf(stderr, "dispatcher %s\nusage: dispatcher work|migrate|serve|instance-key\n", version)
 	return 2
 }
 
@@ -99,16 +101,17 @@ func loadWorkConfig(getenv func(string) string) (workConfig, error) {
 	return cfg, errors.Join(missing, err)
 }
 
-type migrateConfig struct {
+// databaseConfig is what serve and migrate read.
+type databaseConfig struct {
 	databaseURL string
 	logLevel    slog.Level
 }
 
-// loadMigrateConfig reports every missing or invalid variable at once.
-func loadMigrateConfig(getenv func(string) string) (migrateConfig, error) {
+// loadDatabaseConfig reports every missing or invalid variable at once.
+func loadDatabaseConfig(getenv func(string) string) (databaseConfig, error) {
 	databaseURL, missing := required(getenv, "DATABASE_URL")
 	level, err := loadLogLevel(getenv)
-	return migrateConfig{databaseURL: databaseURL, logLevel: level}, errors.Join(missing, err)
+	return databaseConfig{databaseURL: databaseURL, logLevel: level}, errors.Join(missing, err)
 }
 
 // required reads a variable that must be set.
@@ -135,16 +138,27 @@ func loadLogLevel(getenv func(string) string) (slog.Level, error) {
 
 // serve runs the API on :8080 until ctx ends, then lets in-flight requests finish.
 func serve(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
-	level, err := loadLogLevel(getenv)
+	cfg, err := loadDatabaseConfig(getenv)
 	if code := boot("serve", args, stderr, err); code != 0 {
 		return code
 	}
 
-	logger := newLogger(stdout, level)
+	logger := newLogger(stdout, cfg.logLevel)
+	pool, err := postgres.Open(ctx, cfg.databaseURL)
+	if err != nil {
+		logger.Error("api stopped", "error", err)
+		return 1
+	}
+	defer pool.Close()
 	// Timeouts bound a slow or idle client: the body is at most 1 MiB, so 30 s to read it is ample.
 	srv := &http.Server{
-		Addr:              ":8080",
-		Handler:           httpapi.New(logger),
+		Addr: ":8080",
+		Handler: httpapi.New(logger, httpapi.Services{
+			Keys:        postgres.NewKeys(pool),
+			Projects:    application.NewProjects(postgres.NewProjects(pool)),
+			ProjectKeys: application.NewProjectKeys(postgres.NewKeys(pool), postgres.NewProjects(pool)),
+			AuditLog:    postgres.NewAuditLog(pool),
+		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       120 * time.Second,
@@ -195,7 +209,7 @@ func work(ctx context.Context, args []string, getenv func(string) string, stdout
 
 // migrate applies the pending migrations and exits; no other subcommand migrates.
 func migrate(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
-	cfg, err := loadMigrateConfig(getenv)
+	cfg, err := loadDatabaseConfig(getenv)
 	if code := boot("migrate", args, stderr, err); code != 0 {
 		return code
 	}
@@ -208,6 +222,60 @@ func migrate(ctx context.Context, args []string, getenv func(string) string, std
 		return 1
 	}
 	logger.Info("migrate finished")
+	return 0
+}
+
+// instanceKey is the operator's bootstrap and emergency access. It reads only
+// DATABASE_URL, logs nothing, and prints a created key on stdout alone.
+func instanceKey(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
+	if !(len(args) == 1 && (args[0] == "create" || args[0] == "list") || len(args) == 2 && args[0] == "revoke") {
+		fmt.Fprintln(stderr, "usage: dispatcher instance-key create|list|revoke <id>")
+		return 2
+	}
+	databaseURL, err := required(getenv, "DATABASE_URL")
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	pool, err := postgres.Open(ctx, databaseURL)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	defer pool.Close()
+	return instanceKeyWith(ctx, args, application.NewInstanceKeys(postgres.NewKeys(pool)), stdout, stderr)
+}
+
+// instanceKeyWith runs a well-formed instance-key command.
+func instanceKeyWith(ctx context.Context, args []string, keys *application.InstanceKeys, stdout, stderr io.Writer) int {
+	var err error
+	switch args[0] {
+	case "create":
+		var key string
+		if key, err = keys.Create(ctx); err == nil {
+			fmt.Fprintln(stdout, key)
+			fmt.Fprintln(stderr, "Instance key created: store it now, it will not be shown again.")
+		}
+	case "list":
+		var listed []domain.Key
+		if listed, err = keys.List(ctx); err == nil {
+			for _, k := range listed {
+				revoked := ""
+				if k.RevokedAt != nil {
+					revoked = k.RevokedAt.UTC().Format(time.RFC3339)
+				}
+				fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\n", k.ID, k.Prefix, k.CreatedAt.UTC().Format(time.RFC3339), revoked)
+			}
+		}
+	case "revoke":
+		if err = keys.Revoke(ctx, args[1]); errors.Is(err, ports.ErrNotFound) {
+			err = fmt.Errorf("no Instance key with id %q", args[1])
+		}
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, "instance-key "+args[0]+":", err)
+		return 1
+	}
 	return 0
 }
 
