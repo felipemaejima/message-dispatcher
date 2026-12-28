@@ -20,6 +20,7 @@ import (
 	"github.com/felipemaejima/message-dispatcher/internal/ports"
 	"github.com/felipemaejima/message-dispatcher/internal/providers/consumers/rabbitmq"
 	httpapi "github.com/felipemaejima/message-dispatcher/internal/providers/http"
+	"github.com/felipemaejima/message-dispatcher/internal/providers/notifiers/fake"
 	"github.com/felipemaejima/message-dispatcher/internal/providers/notifiers/resend"
 	"github.com/felipemaejima/message-dispatcher/internal/providers/postgres"
 )
@@ -191,6 +192,7 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 		logger.Error("api stopped", "error", err)
 		return 1
 	}
+	registry := notifiers(getenv)
 	// Timeouts bound a slow or idle client: the body is at most 1 MiB, so 30 s to read it is ample.
 	srv := &http.Server{
 		Addr: ":8080",
@@ -199,7 +201,8 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 			Projects:    application.NewProjects(postgres.NewProjects(pool)),
 			ProjectKeys: application.NewProjectKeys(postgres.NewKeys(pool), postgres.NewProjects(pool)),
 			AuditLog:    postgres.NewAuditLog(pool),
-			Channels:    application.NewChannels(channels, notifiers()),
+			Channels:    application.NewChannels(channels, registry),
+			Notifiers:   registry,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
@@ -238,7 +241,7 @@ func work(ctx context.Context, args []string, getenv func(string) string, stdout
 
 	consumer := rabbitmq.NewConsumer(cfg.brokerURL, cfg.queue)
 	// WithoutCancel: SIGTERM lets the send in flight finish, bounded by the adapter's timeout.
-	if err := consumer.Consume(ctx, handleV1(context.WithoutCancel(ctx), logger, v1Dispatcher(cfg, notifiers()))); err != nil {
+	if err := consumer.Consume(ctx, handleV1(context.WithoutCancel(ctx), logger, v1Dispatcher(cfg, notifiers(getenv)))); err != nil {
 		logger.Error("worker stopped", "error", err)
 		return 1
 	}
@@ -247,8 +250,13 @@ func work(ctx context.Context, args []string, getenv func(string) string, stdout
 }
 
 // notifiers is the Provider registry, keyed by Provider name, that serve and work use.
-func notifiers() map[string]ports.Notifier {
-	return map[string]ports.Notifier{"resend": resend.NewNotifier()}
+// The fake exists only with FAKE_PROVIDER_ENABLED=true, exactly.
+func notifiers(getenv func(string) string) map[string]ports.Notifier {
+	registry := map[string]ports.Notifier{"resend": resend.NewNotifier()}
+	if getenv("FAKE_PROVIDER_ENABLED") == "true" {
+		registry["fake"] = fake.NewNotifier()
+	}
+	return registry
 }
 
 // v1Dispatcher routes the v1 payload's only channel, resend, with the

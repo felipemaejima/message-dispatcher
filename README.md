@@ -33,7 +33,7 @@ O projeto segue a **Arquitetura Hexagonal (Ports & Adapters)**: o domínio e a l
 ```
 message-dispatcher/
 ├── compose.yml                             # Prod: infra, migrate, api e worker pela imagem publicada
-├── compose.dev.yml                         # Overlay de dev: build do fonte, portas no localhost
+├── compose.dev.yml                         # Overlay de dev: build do fonte, portas no localhost, Provider fake
 ├── Dockerfile                              # Imagem distroless do binário
 ├── .github/                                # CI (jobs check e integration), release e Dependabot
 ├── Makefile                                # Comandos de desenvolvimento
@@ -73,6 +73,8 @@ message-dispatcher/
 │       │       ├── consumer.go             # Implementação: RabbitMQ
 │       │       └── consumer_integration_test.go
 │       ├── notifiers/
+│       │   ├── fake/
+│       │   │   └── notifier.go             # Implementação: fake, sem rede (FAKE_PROVIDER_ENABLED)
 │       │   └── resend/
 │       │       ├── notifier.go             # Implementação: Resend (e-mail)
 │       │       └── notifier_integration_test.go
@@ -241,6 +243,20 @@ formato, a resposta é 400 `validation`. `resource_type`, `resource_id` e `actor
 filtram por igualdade. Cada item é `{id, occurred_at, actor: {type, id}, action,
 resource_type, resource_id, before, after}`.
 
+```bash
+curl -H "Authorization: Bearer $project_key" localhost:8080/v1/providers
+```
+
+`GET /v1/providers`, com uma Project key `manage` ou `admin` (403 para a `publish`), lista o
+que cada Provider registrado no processo declara, por `name`: `{data: [{name, settings,
+credentials, content}], next_cursor: null}`. Cada lista traz os campos `{name, kind,
+required}` na ordem da declaração, e uma lista sem campos vem `[]`. A rota não pagina:
+`limit` e `cursor` são ignorados. Os Providers são o `resend` e, só com
+`FAKE_PROVIDER_ENABLED=true`, o `fake`: ele envia sem rede, esperando `latency_ms` ±
+`jitter_ms` (inteiros ≥ 0) e falhando com probabilidade `error_rate` (de 0 a 1), todos
+`settings` opcionais com padrão 0, sem `credentials` e com o mesmo conteúdo do Resend. O
+`make up` o liga (`compose.dev.yml`), e o `compose.yml` de prod não repassa a variável.
+
 ### Project keys
 
 O bootstrap continua com a Instance key: criar o Project e emitir a **Project key** que o
@@ -276,8 +292,8 @@ revogue a velha: um Project pode ter várias chaves ativas ao mesmo tempo.
 
 ### Channels
 
-Um **Channel** é uma rota de entrega nomeada do Project, ligada a um Provider (hoje, o
-`resend`): o `name` que o Project escolhe, o Provider, o rótulo de Address que ele lê
+Um **Channel** é uma rota de entrega nomeada do Project, ligada a um dos Providers que
+`GET /v1/providers` lista: o `name` que o Project escolhe, o Provider, o rótulo de Address que ele lê
 (`address_label`), os `settings` (o que não é segredo, no Resend o `from`), as
 `credentials` (os segredos, no Resend a `api_key`) e o `rate_limit` opcional, em req/s por
 réplica. Com uma Project key `manage` ou `admin`:
@@ -497,6 +513,7 @@ Crie uma pasta em `internal/providers/consumers/<nome>/` implementando a interfa
 | `LOG_LEVEL` | Nível do log: `debug`, `info`, `warn` ou `error` (padrão `info`) |
 | `CREDENTIALS_KEY` | Chave de cifragem das credenciais de Channel, 32 bytes em base64 (`openssl rand -base64 32`). Obrigatória no `serve` e no `compose.yml`; o `make up` usa a de dev. Perdê-la invalida as credenciais gravadas |
 | `CREDENTIALS_KEY_PREVIOUS` | Opcional, só durante a rotação: a chave anterior, tentada quando a atual não decifra. Vazia conta como ausente |
+| `FAKE_PROVIDER_ENABLED` | `true` (exatamente) liga o Provider `fake` no `serve` e no `work`; com outro valor ou ausente, ele não existe. Ligado no `compose.dev.yml`; o `compose.yml` não o repassa |
 | `RESEND_API_KEY` | Chave de API do Resend. Só do v1; sem ela o `work` sobe e o Resend recusa o envio |
 | `EMAIL_FROM` | Domínio verificado para envio de e-mails (ex: `email@seudominio.com`). Só do v1, opcional como a anterior |
 

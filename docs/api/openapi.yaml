@@ -260,6 +260,33 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Problem"
+  /providers:
+    get:
+      summary: Lista o que cada Provider registrado no processo declara
+      description: |
+        So Project key manage ou admin. Os Providers sao os do registro do processo
+        (o fake so com FAKE_PROVIDER_ENABLED=true), por name asc, com os campos de cada
+        lista na ordem da declaracao; uma lista sem campos vem [], nunca null. Usa o
+        formato de pagina, mas nao pagina: limit e cursor sao ignorados e next_cursor
+        e sempre null. A UI monta o formulario do Channel a partir daqui.
+      security:
+        - bearer: []
+      responses:
+        "200":
+          description: Os Providers registrados
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - properties:
+                      data:
+                        items:
+                          $ref: "#/components/schemas/Provider"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
   /channels:
     post:
       summary: Cria um Channel no Project da chave
@@ -463,6 +490,41 @@ components:
         updated_at:
           type: string
           format: date-time
+    Provider:
+      type: object
+      description: O que um Provider declara para os seus Channels e para o conteudo de uma Delivery por ele
+      required: [name, settings, credentials, content]
+      properties:
+        name:
+          type: string
+          description: O nome do Provider, o mesmo do campo provider do Channel (resend, fake)
+        settings:
+          type: array
+          description: Campos de settings do Channel, que nao sao segredo
+          items:
+            $ref: "#/components/schemas/ProviderField"
+        credentials:
+          type: array
+          description: Campos de credentials do Channel, os segredos
+          items:
+            $ref: "#/components/schemas/ProviderField"
+        content:
+          type: array
+          description: Campos de conteudo de uma Delivery pelo Provider
+          items:
+            $ref: "#/components/schemas/ProviderField"
+    ProviderField:
+      type: object
+      required: [name, kind, required]
+      properties:
+        name:
+          type: string
+        kind:
+          type: string
+          enum: [string, number, boolean, html, text, line]
+          description: string, number e boolean em settings e credentials; html, text e line em content
+        required:
+          type: boolean
     AuditItem:
       type: object
       required: [id, occurred_at, actor, action, resource_type, resource_id, before, after]

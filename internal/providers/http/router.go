@@ -3,9 +3,11 @@ package http
 
 import (
 	"log/slog"
+	"maps"
 	"math"
 	"net/http"
 	"regexp"
+	"slices"
 	"time"
 	"uuid"
 
@@ -25,6 +27,7 @@ type Services struct {
 	ProjectKeys *application.ProjectKeys
 	AuditLog    ports.AuditLog
 	Channels    *application.Channels
+	Notifiers   map[string]ports.Notifier // the Provider registry, keyed by Provider name
 }
 
 // New returns the API handler.
@@ -49,6 +52,7 @@ func router(logger *slog.Logger, s Services) *gin.Engine {
 	channels.POST("", createChannel(s.Channels))
 	channels.GET("", listChannels(s.Channels))
 	channels.GET("/:name", getChannel(s.Channels))
+	v1.GET("/providers", authenticate(s.Keys), projectKeyCovering(domain.ScopeManage), listProviders(s.Notifiers))
 	r.NoRoute(handle(func(*gin.Context) error { return newProblem(http.StatusNotFound, slugNotFound, "") }))
 	return r
 }
@@ -124,6 +128,27 @@ func listProjects(projects *application.Projects) gin.HandlerFunc {
 		c.JSON(http.StatusOK, p)
 		return nil
 	})
+}
+
+// listProviders is GET /v1/providers: what each registered Provider declares, by
+// name. The page is built once, from the process's memory, and ignores limit and
+// cursor. A list without fields is [], never null.
+func listProviders(notifiers map[string]ports.Notifier) gin.HandlerFunc {
+	type provider struct {
+		Name string `json:"name"`
+		domain.ProviderFields
+	}
+	p := page[provider]{Data: []provider{}}
+	for _, name := range slices.Sorted(maps.Keys(notifiers)) {
+		f := notifiers[name].Fields()
+		for _, list := range []*[]domain.Field{&f.Settings, &f.Credentials, &f.Content} {
+			if *list == nil {
+				*list = []domain.Field{}
+			}
+		}
+		p.Data = append(p.Data, provider{name, f})
+	}
+	return func(c *gin.Context) { c.JSON(http.StatusOK, p) }
 }
 
 // createProject is POST /v1/projects: 201 with the Project, no Location, for
