@@ -74,7 +74,7 @@ func TestConsumeMessage(t *testing.T) {
 		t.Fatalf("erro publish: %v", err)
 	}
 
-	consumer := NewConsumer(queue)
+	consumer := NewConsumer(os.Getenv("RABBITMQ_BROKER_URL"), queue)
 
 	received := make(chan []byte)
 

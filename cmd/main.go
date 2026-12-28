@@ -2,99 +2,114 @@ package main
 
 import (
 	"encoding/json"
-	"log"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
 	"os"
 
 	"github.com/felipemaejima/message-dispatcher/internal/application"
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
 	"github.com/felipemaejima/message-dispatcher/internal/ports"
 	"github.com/felipemaejima/message-dispatcher/internal/providers/consumers/rabbitmq"
-	"github.com/felipemaejima/message-dispatcher/internal/providers/logger"
 	"github.com/felipemaejima/message-dispatcher/internal/providers/notifiers/resend"
-	"github.com/joho/godotenv"
 )
 
+// version is set at build time with -ldflags "-X main.version=...".
+var version = "dev"
+
 func main() {
-	appLogger, err := logger.New()
+	os.Exit(run(os.Args[1:], os.Getenv, os.Stdout, os.Stderr))
+}
 
-	if err != nil {
-		log.Fatal(err)
+func run(args []string, getenv func(string) string, stdout, stderr io.Writer) int {
+	if len(args) > 0 {
+		switch args[0] {
+		case "work":
+			return work(args[1:], getenv, stdout, stderr)
+		}
+	}
+	fmt.Fprintf(stderr, "dispatcher %s\nusage: dispatcher work\n", version)
+	return 2
+}
+
+type workConfig struct {
+	brokerURL    string
+	queue        string
+	logLevel     slog.Level
+	resendAPIKey string
+	emailFrom    string
+}
+
+// loadWorkConfig reports every missing or invalid variable at once.
+// RESEND_API_KEY and EMAIL_FROM are optional: without them Resend refuses the send.
+func loadWorkConfig(getenv func(string) string) (workConfig, error) {
+	var errs []error
+	cfg := workConfig{
+		brokerURL:    getenv("RABBITMQ_BROKER_URL"),
+		queue:        getenv("MESSAGES_QUEUE"),
+		resendAPIKey: getenv("RESEND_API_KEY"),
+		emailFrom:    getenv("EMAIL_FROM"),
+	}
+	if cfg.brokerURL == "" {
+		errs = append(errs, errors.New("RABBITMQ_BROKER_URL is required"))
+	}
+	if cfg.queue == "" {
+		cfg.queue = "messages"
+	}
+	if lvl := getenv("LOG_LEVEL"); lvl != "" {
+		if err := cfg.logLevel.UnmarshalText([]byte(lvl)); err != nil {
+			errs = append(errs, fmt.Errorf("LOG_LEVEL: %w", err))
+		}
+	}
+	return cfg, errors.Join(errs...)
+}
+
+func work(args []string, getenv func(string) string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("work", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	if err := fs.Parse(args); err != nil {
+		return 2
 	}
 
-	appLogger.Println(
-		"application started",
-	)
-
-	err = godotenv.Load(".env")
-
+	cfg, err := loadWorkConfig(getenv)
 	if err != nil {
-		appLogger.Println(
-			"error loading env:",
-			err.Error(),
-		)
-		log.Fatal(err)
+		fmt.Fprintln(stderr, err)
+		return 1
 	}
 
-	consumer := rabbitmq.NewConsumer(
-		os.Getenv("MESSAGES_QUEUE"),
-	)
+	logger := slog.New(slog.NewJSONHandler(stdout, &slog.HandlerOptions{Level: cfg.logLevel}))
+	logger.Info("worker started", "version", version, "queue", cfg.queue)
 
-	dispatcher := application.NewDispatcher(
-		map[string]ports.Notifier{
-			/**
-			 * Lista de canais de envio da mensagem e suas implementações
-			 */
-			"resend": resend.NewNotifier(),
-		},
-	)
+	consumer := rabbitmq.NewConsumer(cfg.brokerURL, cfg.queue)
+	dispatcher := application.NewDispatcher(map[string]ports.Notifier{
+		"resend": resend.NewNotifier(cfg.resendAPIKey, cfg.emailFrom),
+	})
 
-	// todo adicionar retorno e envio em cima do retorno (ver se a abordagem eh valido ou se deve usar channel)
-	err = consumer.Consume(
-		func(body []byte) error {
-
-			appLogger.Printf(
-				"message received: %s",
-				string(body),
-			)
-
-			var notification domain.Notification
-
-			err := json.Unmarshal(
-				body,
-				&notification,
-			)
-
-			if err != nil {
-				appLogger.Printf(
-					"invalid payload: %s",
-					err.Error(),
-				)
-				return err
-			}
-
-			dispatchErr := dispatcher.Dispatch(notification)
-
-			if dispatchErr == nil {
-				appLogger.Printf(
-					"notification dispatched channel=%s",
-					notification.Channel,
-				)
-			} else {
-				appLogger.Println(
-					"error sending message:",
-					dispatchErr.Error(),
-				)
-			}
-
-			return dispatchErr
-		},
-	)
-
+	err = consumer.Consume(handleV1(logger, dispatcher))
 	if err != nil {
-		appLogger.Println(
-			"error in consumer:",
-			err.Error(),
-		)
-		log.Fatal(err)
+		logger.Error("consumer stopped", "error", err)
+		return 1
+	}
+	return 0
+}
+
+// handleV1 delivers a v1 payload and logs each step without the message content,
+// which carries recipient addresses.
+func handleV1(logger *slog.Logger, dispatcher *application.Dispatcher) func([]byte) error {
+	return func(body []byte) error {
+		var notification domain.Notification
+		if err := json.Unmarshal(body, &notification); err != nil {
+			logger.Warn("message refused", "error", err)
+			return err
+		}
+		logger.Info("message received", "channel", notification.Channel)
+		if err := dispatcher.Dispatch(notification); err != nil {
+			logger.Warn("message refused", "channel", notification.Channel, "error", err)
+			return err
+		}
+		logger.Info("message delivered", "channel", notification.Channel)
+		return nil
 	}
 }

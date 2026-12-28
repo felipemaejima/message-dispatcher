@@ -1,29 +1,23 @@
 package rabbitmq
 
 import (
-	"os"
-
 	amqp "github.com/rabbitmq/amqp091-go"
 )
 
 type Consumer struct {
+	url   string
 	queue string
 }
 
-func NewConsumer(
-	queue string,
-) *Consumer {
-
-	return &Consumer{
-		queue: queue,
-	}
+func NewConsumer(url, queue string) *Consumer {
+	return &Consumer{url: url, queue: queue}
 }
 
 func (c *Consumer) Consume(
 	handler func([]byte) error,
 ) error {
 
-	conn, ch, err := connect()
+	conn, ch, err := connect(c.url)
 
 	if err != nil {
 		return err
@@ -62,10 +56,8 @@ func (c *Consumer) Consume(
 	return nil
 }
 
-func connect() (*amqp.Connection, *amqp.Channel, error) {
-	brokerUrl := os.Getenv("RABBITMQ_BROKER_URL")
-
-	conn, err := amqp.Dial(brokerUrl)
+func connect(url string) (*amqp.Connection, *amqp.Channel, error) {
+	conn, err := amqp.Dial(url)
 
 	if err != nil {
 		return nil, nil, err

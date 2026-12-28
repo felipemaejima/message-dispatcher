@@ -1,23 +1,25 @@
 package resend
 
 import (
-	"os"
+	"net/http"
+	"time"
 
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
 	"github.com/resend/resend-go/v3"
 )
+
+// sendTimeout keeps an in-flight send inside the worker's 30 s shutdown grace.
+const sendTimeout = 20 * time.Second
 
 type Notifier struct {
 	client *resend.Client
 	from   string
 }
 
-func NewNotifier() *Notifier {
+func NewNotifier(apiKey, from string) *Notifier {
 	return &Notifier{
-		client: resend.NewClient(
-			os.Getenv("RESEND_API_KEY"),
-		),
-		from: os.Getenv("EMAIL_FROM"),
+		client: resend.NewCustomClient(&http.Client{Timeout: sendTimeout}, apiKey),
+		from:   from,
 	}
 }
 

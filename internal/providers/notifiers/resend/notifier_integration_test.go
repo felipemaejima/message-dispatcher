@@ -1,10 +1,10 @@
 package resend
 
 import (
+	"os"
 	"testing"
 
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
-	"github.com/joho/godotenv"
 )
 
 func TestSendEmail(t *testing.T) {
@@ -12,13 +12,11 @@ func TestSendEmail(t *testing.T) {
 		t.Skip("integracao: exige RESEND_API_KEY e envia e-mail real")
 	}
 
-	err := godotenv.Load("../../../.env")
-
-	if err != nil {
-		t.Fatalf("erro carregando env: %v", err)
+	if os.Getenv("RESEND_API_KEY") == "" {
+		t.Skip("integracao: sem RESEND_API_KEY no ambiente")
 	}
 
-	notifier := NewNotifier()
+	notifier := NewNotifier(os.Getenv("RESEND_API_KEY"), os.Getenv("EMAIL_FROM"))
 
 	message := domain.Message{
 		To: []string{
@@ -28,7 +26,7 @@ func TestSendEmail(t *testing.T) {
 		Body:    "<h1>Teste de integração</h1>",
 	}
 
-	err = notifier.Send(message)
+	err := notifier.Send(message)
 
 	if err != nil {
 		t.Fatalf("erro ao enviar email: %v", err)
