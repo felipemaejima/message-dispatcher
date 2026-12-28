@@ -35,7 +35,7 @@ message-dispatcher/
 ├── compose.yml                             # Prod: infra, migrate, api e worker pela imagem publicada
 ├── compose.dev.yml                         # Overlay de dev: build do fonte, portas no localhost
 ├── Dockerfile                              # Imagem distroless do binário
-├── .github/                                # CI (jobs check e integration) e Dependabot
+├── .github/                                # CI (jobs check e integration), release e Dependabot
 ├── Makefile                                # Comandos de desenvolvimento
 ├── cmd/
 │   ├── main.go                             # Entrypoint: subcomandos, config e fiação
@@ -164,6 +164,10 @@ campo desconhecido ou regra quebrada respondem 400 `validation`, com a extensão
 
 Quem contribui escreve o `docs/api/openapi.yaml` à mão, junto com a rota: um teste
 unitário falha quando uma rota não tem path no arquivo, ou um path não tem rota.
+
+Toda listagem pagina por cursor opaco: `?limit=` (de 1 a 500, padrão 50) e a resposta
+`{"data": [...], "next_cursor": "…" | null}`, cujo `next_cursor` volta em `?cursor=`
+até vir `null`. O cursor vale só com os mesmos filtros: trocá-los responde 400.
 
 Os dados ficam em volumes nomeados e sobrevivem ao `make down`. Para zerar o
 ambiente (por exemplo, quando uma spec nova muda os argumentos da fila e o `work`

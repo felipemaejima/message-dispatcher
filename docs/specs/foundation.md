@@ -83,9 +83,14 @@ Valem para toda rota pública que as specs seguintes criarem. Nesta spec, a úni
 - Cursor opaco (keyset) em **toda** listagem:
   - `?limit=` com padrão 50 e máximo 500, e `?cursor=` com o cursor;
   - resposta `{"data": [...], "next_cursor": "…" | null}`, sem `total`.
-- O cursor carrega os filtros da consulta, e um cursor usado com filtros diferentes, ou que não decodifica, responde 400.
+- `limit` fora de 1–500, ou que não é inteiro, responde 400 `validation`, sem ajuste silencioso ao teto. `limit` ou `cursor` vazio vale como ausente.
+- O cursor carrega os filtros da consulta, e um cursor usado com filtros diferentes, ou que não decodifica, responde 400 `validation`:
+  - os filtros são o caminho do request e todos os parâmetros de query, menos `limit` e `cursor`. Então o cliente troca o `limit` no meio da varredura, mas não o filtro nem o recurso pai (`/groups/a/members` ≠ `/groups/b/members`);
+  - o formato interno do cursor não é contrato. O cursor não é assinado: só dá a posição do keyset, e escopo e filtros vêm sempre do próprio request, nunca do cursor;
+  - os filtros viajam no cursor só como hash (SHA-256), porque o caminho pode carregar um `external_id`;
+  - o `detail` do 400 nunca ecoa o cursor nem os filtros.
 - A ordem é de cada listagem: o histórico ordena por `occurred_at` desc, o cadastro pela chave asc.
-- Esta spec entrega a codificação do cursor e a leitura de `limit`/`cursor`. A primeira listagem é `GET /v1/projects`, de `tenancy`.
+- Esta spec entrega a codificação do cursor e a leitura de `limit`/`cursor`, em `internal/providers/http/pagination.go`. A primeira listagem é `GET /v1/projects`, de `tenancy`.
 
 ### OpenAPI
 
@@ -199,7 +204,7 @@ O Go continua em container `golang:1.26`, sem nada além de Docker no host.
 
 GitHub Actions em `.github/workflows/`, runner `ubuntu-latest`.
 
-- **Gatilhos**: `pull_request` para qualquer branch base (o que inclui as branches de integração `spec/<slug>`) e `push` na `main`. Um `concurrency` por ref cancela a execução anterior quando chega commit novo.
+- **Gatilhos**: `pull_request` para qualquer branch base (o que inclui as branches de integração `spec/<slug>`) e `push` na `main`, além de `workflow_call`, pelo qual a [release](#release) o chama. Um `concurrency` por ref cancela a execução anterior quando chega commit novo. Chamado, o `github.workflow` é o da release, então o grupo vira um por tag, e a release não declara `concurrency`, para que o grupo do CI não a cancele.
 - **Toolchain**: os jobs chamam os alvos do `Makefile`, com o Go em container, sem `setup-go`. A versão do Go tem uma fonte só, e nenhum caminho existe só no CI. O `.cache/` (GOPATH e GOCACHE) vai para o `actions/cache`, com chave no hash do `go.sum`.
 - **Job `check`** = `make ci`, na ordem:
   1. `gofmt -l` sem saída;
@@ -242,6 +247,7 @@ Na tag `v*`:
 3. Publica no GHCR (`ghcr.io/felipemaejima/message-dispatcher`) em amd64 e arm64, com labels OCI (`source`, `licenses`, `version`) do `docker/metadata-action`. Só esse job tem `packages: write`.
    - A tag `v1.2.3` publica `1.2.3`, `1.2`, `1` e `latest`.
    - Uma tag com sufixo (`v1.0.0-rc.1`) publica só a tag exata, sem `latest`, e vira prerelease.
+   - O `VERSION` do build é a versão sem o `v` (`1.2.3`), a mesma tag da imagem e do `DISPATCHER_VERSION`. Sem QEMU: o `Dockerfile` faz cross-compile.
 4. Cria o GitHub Release com `gh release create --generate-notes`. Não há `CHANGELOG.md`: o aviso de migration de contract vai escrito à mão nas notas.
 
 Ficam fora, até alguém pedir: a assinatura com cosign e o SBOM.
