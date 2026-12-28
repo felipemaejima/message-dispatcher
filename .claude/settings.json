@@ -14,5 +14,13 @@
     "mattpocock-skills@claude-plugins-official": true,
     "ponytail@ponytail": true,
     "open-code-review@open-code-review": true
+  },
+  "hooks": {
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "sh \"$CLAUDE_PROJECT_DIR/.claude/hooks/docs-reminder.sh\"" }] }
+    ],
+    "SubagentStop": [
+      { "hooks": [{ "type": "command", "command": "sh \"$CLAUDE_PROJECT_DIR/.claude/hooks/docs-reminder.sh\"" }] }
+    ]
   }
 }
