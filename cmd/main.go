@@ -84,22 +84,40 @@ type workConfig struct {
 // loadWorkConfig reports every missing or invalid variable at once.
 // RESEND_API_KEY and EMAIL_FROM are optional: without them Resend refuses the send.
 func loadWorkConfig(getenv func(string) string) (workConfig, error) {
-	var errs []error
+	brokerURL, missing := required(getenv, "RABBITMQ_BROKER_URL")
+	level, err := loadLogLevel(getenv)
 	cfg := workConfig{
-		brokerURL:    getenv("RABBITMQ_BROKER_URL"),
+		brokerURL:    brokerURL,
 		queue:        getenv("MESSAGES_QUEUE"),
+		logLevel:     level,
 		resendAPIKey: getenv("RESEND_API_KEY"),
 		emailFrom:    getenv("EMAIL_FROM"),
-	}
-	if cfg.brokerURL == "" {
-		errs = append(errs, errors.New("RABBITMQ_BROKER_URL is required"))
 	}
 	if cfg.queue == "" {
 		cfg.queue = "messages"
 	}
+	return cfg, errors.Join(missing, err)
+}
+
+type migrateConfig struct {
+	databaseURL string
+	logLevel    slog.Level
+}
+
+// loadMigrateConfig reports every missing or invalid variable at once.
+func loadMigrateConfig(getenv func(string) string) (migrateConfig, error) {
+	databaseURL, missing := required(getenv, "DATABASE_URL")
 	level, err := loadLogLevel(getenv)
-	cfg.logLevel = level
-	return cfg, errors.Join(append(errs, err)...)
+	return migrateConfig{databaseURL: databaseURL, logLevel: level}, errors.Join(missing, err)
+}
+
+// required reads a variable that must be set.
+func required(getenv func(string) string, name string) (string, error) {
+	v := getenv(name)
+	if v == "" {
+		return "", fmt.Errorf("%s is required", name)
+	}
+	return v, nil
 }
 
 // loadLogLevel reads LOG_LEVEL, info when unset.
@@ -170,20 +188,15 @@ func work(ctx context.Context, args []string, getenv func(string) string, stdout
 
 // migrate applies the pending migrations and exits; no other subcommand migrates.
 func migrate(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
-	var errs []error
-	databaseURL := getenv("DATABASE_URL")
-	if databaseURL == "" {
-		errs = append(errs, errors.New("DATABASE_URL is required"))
-	}
-	level, err := loadLogLevel(getenv)
-	if code := boot("migrate", args, stderr, errors.Join(append(errs, err)...)); code != 0 {
+	cfg, err := loadMigrateConfig(getenv)
+	if code := boot("migrate", args, stderr, err); code != 0 {
 		return code
 	}
 
-	logger := newLogger(stdout, level)
+	logger := newLogger(stdout, cfg.logLevel)
 	logger.Info("migrate started", "version", version)
 
-	if err := postgres.Migrate(ctx, databaseURL); err != nil {
+	if err := postgres.Migrate(ctx, cfg.databaseURL); err != nil {
 		logger.Error("migrate failed", "error", err)
 		return 1
 	}
