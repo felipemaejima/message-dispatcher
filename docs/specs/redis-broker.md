@@ -49,9 +49,9 @@ Entre o 2 e o 3, uma réplica que cai deixa as mensagens que tinha em mãos pres
   - 6379 publicado em `${BROKER_BIND:-127.0.0.1}`, como o AMQP;
   - `logging` pela mesma âncora dos outros serviços.
 - **URL**: `api` e `worker` recebem `REDIS_URL: ${REDIS_URL:-redis://:${REDIS_PASSWORD:?}@redis:6379/0}`. Quem usa um Redis gerenciado define `REDIS_URL` no `.env` e não liga o profile `redis`.
-- **`BROKER`** chega pelo `env_file`.
+- **`BROKER`**: `api` e `worker` recebem `BROKER: ${BROKER:-rabbitmq}` em `environment`, não pelo `env_file`. O Compose passa o `env_file` literal, sem ver o shell, e o CI e o bench trocam o broker pelo shell (`BROKER=redis make up`).
 - **Desvio: as duas senhas de broker são obrigatórias**, mesmo a do broker que não sobe. O [Deploy](https://github.com/felipemaejima/message-dispatcher/issues/18#issuecomment-8123900185) quer o broker por profile e o Compose recusando subir sem senha. Mas o Compose interpola o arquivo inteiro antes de aplicar os profiles, e um `${VAR:?}` de um serviço desligado também barra o `up`. Isso foi conferido no Docker Compose v5.6: com `COMPOSE_PROFILES=pa`, um `${NEED_B:?}` do serviço do profile `pb` falha o `config`. Além disso, `api` e `worker` montam `RABBITMQ_BROKER_URL` com `${RABBITMQ_PASSWORD:?}` e estão sempre ativos. Quem roda só um broker preenche também a senha do outro. As alternativas foram descartadas porque quebram uma das duas decisões: senha vazia no broker desligado (senha padrão), checagem dentro do container (o Compose deixa de recusar) e um Compose por broker (profile).
-- **`Makefile`**: exporta `REDIS_PASSWORD` com padrão `app` quando o `.env` não a define, como já faz com as outras senhas.
+- **`Makefile`**: exporta `REDIS_PASSWORD` com padrão `app` e `COMPOSE_PROFILES` com padrão `rabbitmq` quando o `.env` não os define, como já faz com as senhas. Sem o padrão, um `.env` de dev anterior a esta spec ficaria sem broker, com `api` e `worker` em laço de restart. O `make bench` exporta os mesmos padrões ([`benchmark`](benchmark.md#benchcomposebenchyml)), então os cenários no RabbitMQ não mudam. Um `docker compose up` sem o `Makefile` e sem `COMPOSE_PROFILES` não sobe broker nenhum, e o README avisa.
 - **`compose.dev.yml`**: não muda. O 6379 já sai no localhost pelo `BROKER_BIND`.
 
 ## Streams e chaves
@@ -119,7 +119,7 @@ Os desfechos de [`delivery-guarantees`](delivery-guarantees.md#port-consumer), a
 - **O atraso sai de `n`**, como previsto em [`delivery-guarantees`](delivery-guarantees.md#port-consumer): 2, 4, …, 14 min para uma Delivery sozinha, o linear da resolução, e o mesmo do RabbitMQ.
 - **Fixado: toda outra devolução espera exatamente `RetryMinDelay`**, 2 min. É o piso que o RabbitMQ impõe a todo `nack` sob `x-delayed-retry-type: all` ([`delivery-guarantees`](delivery-guarantees.md#delayed-retry-no-rabbitmq-43)), com a mesma razão: o adiamento por rate limit não gira em laço quente. Diferente do RabbitMQ, um adiamento depois de um retry não espera mais que o mínimo, porque o Redis não tem `delivery-count` por mensagem. O README cita a diferença.
 - **Volta para o stream de onde veio**: cada stream tem o seu sorted set, então a chave guarda a origem, como pede o [Agendamento](https://github.com/felipemaejima/message-dispatcher/issues/23#issuecomment-8126897641). A dead-letter é uma só.
-- **Membro do sorted set é o `body`**. Dois corpos iguais no atraso ao mesmo tempo viram um só. Corpo igual é a mesma Publication (`project`, `id`, `occurred_at`), ou o mesmo lote, e uma volta já refaz tudo o que não está final. Então a cópia que some não faz falta.
+- **Membro do sorted set é o `body`**, inteiro. Um `flow_batch` não tem teto de 1 MiB, e o mover move até 100 por script. `// ponytail: body inteiro no sorted set e 100 por script; menos por script se um lote grande travar o Redis.` Dois corpos iguais no atraso ao mesmo tempo viram um só. Corpo igual é a mesma Publication (`project`, `id`, `occurred_at`), ou o mesmo lote, e uma volta já refaz tudo o que não está final. Então a cópia que some não faz falta.
 - **Não gasta o limite de poison**: a mensagem que volta pelo sorted set é uma entrada nova no stream, com o contador de entregas zerado. O adiamento, a pausa e o retry nunca a aproximam do [limite de entregas](#reclaim-e-poison). Isso cumpre a regra do [ADR 0004](../adr/0004-application-owned-retry.md) de que o adiamento e a pane de Postgres não gastam o `delivery-limit`.
 - O `retry(attempt, n)` no RabbitMQ decide entre `reject` e `nack` pelo `x-delivery-count`. No Redis não há essa escolha: todo retry é um `ZADD`.
 
@@ -181,7 +181,10 @@ Conferidos num `redis:8.4.10`, com `appendonly yes` e `appendfsync always`:
 - `XACKDEL … IDS` apaga a entrada (`XLEN` 0, PEL vazio);
 - `MULTI` com `ZADD` e `XACKDEL` aplica os dois, e o script do mover move do sorted set para o stream.
 
-E num Docker Compose v5.6: um `${VAR:?}` de um serviço fora dos profiles ativos falha o `config`.
+E num Docker Compose v5.6:
+- um `${VAR:?}` de um serviço fora dos profiles ativos falha o `config`;
+- uma variável do `env_file` não é trocada pelo shell, e uma de `environment` com `${…}` é;
+- `${REDIS_URL:-redis://:${REDIS_PASSWORD:?}@redis:6379/0}` monta a URL com a senha, aceita a `REDIS_URL` do ambiente sem pedir a senha e, sem as duas, falha o `config`.
 
 O ticket 3 reconfere o contador do `CLAIM` no go-redis (`XMessage.DeliveredCount`), que a [pesquisa](https://github.com/felipemaejima/message-dispatcher/blob/research/redis-streams-vs-rabbitmq/docs/research/redis-streams-vs-rabbitmq.md#clientes-go) diz vir só com `CLAIM`.
 
@@ -204,7 +207,7 @@ O comentário de `BROKER_BIND` passa a citar o 6379, e o de `MESSAGES_QUEUE` cit
 ## Para o S1 no Redis
 
 O [S1 no Redis de `benchmark`](benchmark.md#s1-no-redis-ticket-8) deixa para esta spec a env var que troca o broker:
-- `BROKER=redis` e `COMPOSE_PROFILES=redis` no overlay de bench;
+- `BROKER=redis` e `COMPOSE_PROFILES=redis` no shell do `make bench`. O `COMPOSE_PROFILES` é lido pelo CLI do Compose, nunca de um arquivo Compose;
 - a pré-carga do k6 faz `XADD messages * body <json>` pelo `sendCommand`;
 - a profundidade é `lag` + `pending` de `XINFO GROUPS messages`, mais o `ZCARD messages.delayed`, que no S1 fica em 0.
 
@@ -224,7 +227,9 @@ O [S1 no Redis de `benchmark`](benchmark.md#s1-no-redis-ticket-8) deixa para est
 - **`docs/specs/telemetry.md`**:
   - ticket 1: o `broker` do `/health` cita o `Ping` do Redis;
   - ticket 3: "Poison" ganha o caso do Redis, contado direto com `delivery_limit`; a lista de `reason` ganha o valor; e sai a linha de `redis-broker` de "Fora desta spec".
-- **`docs/specs/benchmark.md`** (ticket 2): o S1 no Redis aponta para [Para o S1 no Redis](#para-o-s1-no-redis), e sai a linha de `redis-broker` de "Constantes e atalhos".
+- **`docs/specs/benchmark.md`**:
+  - ticket 1: o `make bench` exporta também `REDIS_PASSWORD` e `COMPOSE_PROFILES`;
+  - ticket 2: o S1 no Redis aponta para [Para o S1 no Redis](#para-o-s1-no-redis), e sai a linha de `redis-broker` de "Constantes e atalhos".
 - **`.env.example`**: como acima.
 
 Sem mudança no `GLOSSARY.md`, nos ADRs, no `payload.json` nem no OpenAPI. Não há termo novo. O [ADR 0004](../adr/0004-application-owned-retry.md) já diz que o atraso no Redis é um sorted set e que a mensagem volta para a fila de onde veio. O envelope não muda.
