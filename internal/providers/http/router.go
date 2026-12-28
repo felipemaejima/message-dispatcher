@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"regexp"
 	"time"
+	"uuid"
 
 	"github.com/felipemaejima/message-dispatcher/docs/api"
 	"github.com/felipemaejima/message-dispatcher/internal/application"
@@ -55,7 +56,7 @@ var validRequestID = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 func requestID(c *gin.Context) {
 	id := c.GetHeader("X-Request-Id")
 	if !validRequestID.MatchString(id) {
-		id = domain.NewUUID()
+		id = uuid.New().String()
 	}
 	c.Set(requestIDKey, id)
 	c.Header("X-Request-Id", id)
@@ -194,8 +195,6 @@ func createProjectKey(keys *application.ProjectKeys) gin.HandlerFunc {
 	})
 }
 
-var validUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
-
 // listProjectKeys is GET /v1/projects/{project}/keys: the page of the Project's
 // keys, revoked ones included, by created_at then id.
 func listProjectKeys(keys *application.ProjectKeys) gin.HandlerFunc {
@@ -209,8 +208,12 @@ func listProjectKeys(keys *application.ProjectKeys) gin.HandlerFunc {
 		if err != nil {
 			return err
 		}
-		if after.ID != "" && !validUUID.MatchString(after.ID) { // the cursor is not signed
-			return newProblem(http.StatusBadRequest, slugValidation, "cursor does not decode")
+		if after.ID != "" { // the cursor is not signed: parse it, hand Postgres the canonical form
+			id, err := uuid.Parse(after.ID)
+			if err != nil {
+				return newProblem(http.StatusBadRequest, slugValidation, "cursor does not decode")
+			}
+			after.ID = id.String()
 		}
 		rows, err := keys.List(c.Request.Context(), c.Param("project"), after.CreatedAt, after.ID, limit+1)
 		if err != nil {
