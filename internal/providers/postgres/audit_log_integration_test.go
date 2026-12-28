@@ -69,6 +69,7 @@ func TestIntegratedSystemReadsTheAuditOfItsProjectNewestFirstAndNarrowed(t *test
 	}{
 		"primeira página":                 {acme, 2, []int64{5, 3}},
 		"depois do empate em occurred_at": {with(func(f *ports.AuditFilter) { f.After = ports.AuditPosition{OccurredAt: at(5), ID: 3} }), 2, []int64{2, 1}},
+		"id 0 é só uma posição":           {with(func(f *ports.AuditFilter) { f.After = ports.AuditPosition{OccurredAt: at(5), ID: 0} }), 10, []int64{1}},
 		"from inclusivo, to exclusivo":    {with(func(f *ports.AuditFilter) { f.From, f.To = at(5), at(6) }), 10, []int64{3, 2}},
 		"resource_type":                   {with(func(f *ports.AuditFilter) { f.ResourceType = "project_key" }), 10, []int64{5, 3, 2}},
 		"resource_id":                     {with(func(f *ports.AuditFilter) { f.ResourceID = "k1" }), 10, []int64{3, 2}},

@@ -46,8 +46,8 @@ func ActorOf(k Key) Actor {
 	return Actor{ActorProjectKey, k.ID}
 }
 
-// AuditItem is an audit_log row as GET /v1/audit-log shows it. ID and OccurredAt
-// are the database's; Before and After are the JSON stored, nil for NULL.
+// AuditItem is an audit_log row as GET /v1/audit-log shows it. ID is the
+// database's; Before and After are the JSON stored, nil for NULL.
 type AuditItem struct {
 	ID           int64           `json:"id"`
 	OccurredAt   time.Time       `json:"occurred_at"`
