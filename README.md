@@ -82,7 +82,7 @@ message-dispatcher/
 │       └── postgres/
 │           ├── migrate.go                  # Subcomando migrate (goose)
 │           ├── audit.go                    # Escrita + linha de audit_log numa transação; leitura da auditoria
-│           ├── channels.go                 # Implementação do port de Channels
+│           ├── channels.go                 # Implementação do port de Channels e a rotação das credenciais
 │           ├── credentials.go              # Cifragem AES-256-GCM das credenciais de Channel
 │           ├── keys.go                     # Pool (pgxpool) e implementação do port de chaves
 │           ├── projects.go                 # Implementação do port de Projects
@@ -162,7 +162,7 @@ publicar uma mensagem v1, use o management em http://localhost:15672 (`app` / `a
 recebendo e entregando.
 
 O binário tem um subcomando por papel (`dispatcher serve`, `dispatcher work`,
-`dispatcher migrate`, `dispatcher instance-key`); sem subcomando, imprime o uso e sai com 2. A config vem só do ambiente: faltando variável
+`dispatcher migrate`, `dispatcher instance-key`, `dispatcher rotate-credentials`); sem subcomando, imprime o uso e sai com 2. A config vem só do ambiente: faltando variável
 obrigatória, o boot falha listando todas. O log sai em JSON no stdout (`slog`), sem o corpo da mensagem.
 No SIGTERM, o `work` termina a mensagem em andamento e sai.
 
@@ -332,9 +332,28 @@ openssl rand -base64 32   # vai no CREDENTIALS_KEY do .env do prod
 ```
 
 O `make up` usa uma chave fixa de dev, pública no `Makefile`: nunca a use em prod. **Perder
-ou trocar a `CREDENTIALS_KEY` invalida as credenciais já gravadas**, sem barrar o boot:
-guarde-a junto com o backup do banco, que sem ela não serve para as credenciais. Nem as
-credenciais, nem as chaves, nem os `settings` entram em log.
+a `CREDENTIALS_KEY`, ou trocá-la sem a rotação abaixo, invalida as credenciais já gravadas**,
+sem barrar o boot: cada Channel volta a valer com um `PATCH` de `credentials` novas. Guarde-a
+junto com o backup do banco, que sem ela não serve para as credenciais. Nem as credenciais,
+nem as chaves, nem os `settings` entram em log.
+
+**Rotação da chave**, opcional:
+
+1. no `.env`, ponha a chave velha em `CREDENTIALS_KEY_PREVIOUS` e uma nova em `CREDENTIALS_KEY`;
+2. reinicie `api` e `worker` (`docker compose up -d`): eles decifram com qualquer das duas;
+3. rode `docker compose run --rm api rotate-credentials` (dev: `make rotate-credentials`);
+4. esvazie `CREDENTIALS_KEY_PREVIOUS` e reinicie de novo.
+
+O `rotate-credentials` recifra com a `CREDENTIALS_KEY` toda credencial que ela ou a
+`CREDENTIALS_KEY_PREVIOUS` decifram, cada Channel no seu `UPDATE`, que só grava se o blob
+ainda é o lido: um Channel cujas credenciais um `PATCH` trocou no meio é pulado (o `PATCH` já
+gravou com a chave nova). Não muda `credentials_updated_at` nem `updated_at` e não entra na
+auditoria. Uma credencial que nenhuma das duas decifra fica como está, num log `error`
+`credentials unreadable` com `project` e `channel`. No fim, o log `info`
+`rotate-credentials finished` traz `rotated` e `unreadable` (o pulado não conta em nenhum), e o
+comando sai com 0, ou com 1 se houve ilegível. Uma falha do banco no meio sai com 1 num log
+`rotate-credentials failed`: rodar de novo termina o resto, porque repetir não causa dano, só
+troca o nonce. Lê as mesmas variáveis do `serve`.
 
 **A credencial do broker equivale a acesso total** ([ADR 0001](docs/adr/0001-multi-project-tenancy.md)):
 publicar direto na fila não passa pela API nem por chave, e o payload pode afirmar qualquer
@@ -424,7 +443,7 @@ O teste de integração do `migrate` cria e apaga um banco próprio no servidor 
 As queries ficam em `internal/providers/postgres/queries/`, e o sqlc gera o Go delas em
 `internal/providers/postgres/db/`, lendo o schema das migrations. Mudou query ou
 migration, rode `make sqlc` e commite o gerado: o `make ci` falha se ele estiver velho.
-O `serve` e o `instance-key` abrem um `pgxpool` só por processo, a partir do `DATABASE_URL`.
+O `serve`, o `instance-key` e o `rotate-credentials` abrem um `pgxpool` só por processo, a partir do `DATABASE_URL`.
 
 ### Comandos disponíveis
 
@@ -437,6 +456,7 @@ O `serve` e o `instance-key` abrem um `pgxpool` só por processo, a partir do `D
 | `make logs` | Acompanha os logs dos serviços |
 | `make migrate` | Roda o `migrate` |
 | `make instance-key ARGS=…` | Roda o `instance-key` (`ARGS=create`, `list` ou `"revoke <id>"`) pelos dois Compose |
+| `make rotate-credentials` | Roda o `rotate-credentials` (rotação da `CREDENTIALS_KEY`) pelos dois Compose |
 | `make sqlc` | Gera o código do sqlc (imagem `sqlc/sqlc` fixada) |
 | `make test` | Testes unitários (sem rede) |
 | `make test-integration` | Testes de integração na rede do Compose (exige `make up`; com `RESEND_API_KEY`, envia e-mail real) |
@@ -514,12 +534,12 @@ Crie uma pasta em `internal/providers/consumers/<nome>/` implementando a interfa
 | `API_BIND` | Interface em que a API é publicada (padrão `127.0.0.1`; `0.0.0.0` abre para a rede, sem TLS) |
 | `BROKER_BIND` | Interface em que o AMQP é publicado (padrão `127.0.0.1`) |
 | `POSTGRES_PASSWORD`, `RABBITMQ_PASSWORD` | Senhas da infra, obrigatórias no `compose.yml`; o `make up` usa `app` |
-| `DATABASE_URL` | Montada pelo `compose.yml` (`postgres://app:<senha>@postgres:5432/app`), sem sobrescrita: o Postgres é sempre o interno. Não vai no `.env`. Obrigatória no `migrate`, no `serve` e no `instance-key` fora do Compose |
+| `DATABASE_URL` | Montada pelo `compose.yml` (`postgres://app:<senha>@postgres:5432/app`), sem sobrescrita: o Postgres é sempre o interno. Não vai no `.env`. Obrigatória no `migrate`, no `serve`, no `instance-key` e no `rotate-credentials` fora do Compose |
 | `RABBITMQ_BROKER_URL` | Opcional: sobrescreve a URL do RabbitMQ que o `compose.yml` monta (`amqp://app:<senha>@rabbitmq:5672/`). Obrigatória no `work` fora do Compose |
 | `MESSAGES_QUEUE` | Nome da fila a ser consumida (padrão `messages`) |
 | `LOG_LEVEL` | Nível do log: `debug`, `info`, `warn` ou `error` (padrão `info`) |
-| `CREDENTIALS_KEY` | Chave de cifragem das credenciais de Channel, 32 bytes em base64 (`openssl rand -base64 32`). Obrigatória no `serve` e no `compose.yml`; o `make up` usa a de dev. Perdê-la invalida as credenciais gravadas |
-| `CREDENTIALS_KEY_PREVIOUS` | Opcional, só durante a rotação: a chave anterior, tentada quando a atual não decifra. Vazia conta como ausente |
+| `CREDENTIALS_KEY` | Chave de cifragem das credenciais de Channel, 32 bytes em base64 (`openssl rand -base64 32`). Obrigatória no `serve`, no `rotate-credentials` e no `compose.yml`; o `make up` usa a de dev. Perdê-la invalida as credenciais gravadas |
+| `CREDENTIALS_KEY_PREVIOUS` | Opcional, só durante a rotação: a chave anterior, tentada quando a atual não decifra e recifrada pelo `rotate-credentials`. Vazia conta como ausente |
 | `FAKE_PROVIDER_ENABLED` | `true` (exatamente) liga o Provider `fake` no `serve` e no `work`; com outro valor ou ausente, ele não existe. Ligado no `compose.dev.yml`; o `compose.yml` não o repassa |
 | `RESEND_API_KEY` | Chave de API do Resend. Só do v1; sem ela o `work` sobe e o Resend recusa o envio |
 | `EMAIL_FROM` | Domínio verificado para envio de e-mails (ex: `email@seudominio.com`). Só do v1, opcional como a anterior |

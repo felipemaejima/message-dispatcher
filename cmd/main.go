@@ -46,9 +46,11 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 			return migrate(ctx, args[1:], getenv, stdout, stderr)
 		case "instance-key":
 			return instanceKey(ctx, args[1:], getenv, stdout, stderr)
+		case "rotate-credentials":
+			return rotateCredentials(ctx, args[1:], getenv, stdout, stderr)
 		}
 	}
-	fmt.Fprintf(stderr, "dispatcher %s\nusage: dispatcher work|migrate|serve|instance-key\n", version)
+	fmt.Fprintf(stderr, "dispatcher %s\nusage: dispatcher work|migrate|serve|instance-key|rotate-credentials\n", version)
 	return 2
 }
 
@@ -117,7 +119,7 @@ func loadDatabaseConfig(getenv func(string) string) (databaseConfig, error) {
 	return databaseConfig{databaseURL: databaseURL, logLevel: level}, errors.Join(missing, err)
 }
 
-// serveConfig is what serve reads: the database and the credentials keys, decoded.
+// serveConfig is what serve and rotate-credentials read: the database and the credentials keys, decoded.
 type serveConfig struct {
 	databaseConfig
 	credentialsKey         []byte
@@ -266,6 +268,47 @@ func v1Dispatcher(cfg workConfig, notifiers map[string]ports.Notifier) *applicat
 		Settings:    map[string]any{"from": cfg.emailFrom},
 		Credentials: map[string]any{"api_key": cfg.resendAPIKey},
 	}})
+}
+
+// rotateCredentials re-encrypts, with CREDENTIALS_KEY, every Channel credential
+// it or CREDENTIALS_KEY_PREVIOUS opens. Outside the audit_log, like instance-key.
+func rotateCredentials(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
+	cfg, err := loadServeConfig(getenv)
+	if code := boot("rotate-credentials", args, stderr, err); code != 0 {
+		return code
+	}
+
+	logger := newLogger(stdout, cfg.logLevel)
+	pool, err := postgres.Open(ctx, cfg.databaseURL)
+	if err != nil {
+		logger.Error("rotate-credentials failed", "error", err)
+		return 1
+	}
+	defer pool.Close()
+	channels, err := postgres.NewChannels(pool, cfg.credentialsKey, cfg.credentialsKeyPrevious)
+	if err != nil {
+		logger.Error("rotate-credentials failed", "error", err)
+		return 1
+	}
+	rotated, unreadable, err := channels.RotateCredentials(ctx)
+	return reportRotation(logger, rotated, unreadable, err)
+}
+
+// reportRotation logs each Channel no key opens and the counts, never a
+// credential or a key; 1 when one was unreadable or the rotation failed.
+func reportRotation(logger *slog.Logger, rotated int, unreadable []postgres.ChannelRef, err error) int {
+	for _, ch := range unreadable {
+		logger.Error("credentials unreadable", "project", ch.Project, "channel", ch.Name)
+	}
+	if err != nil {
+		logger.Error("rotate-credentials failed", "rotated", rotated, "error", err)
+		return 1
+	}
+	logger.Info("rotate-credentials finished", "rotated", rotated, "unreadable", len(unreadable))
+	if len(unreadable) > 0 {
+		return 1
+	}
+	return 0
 }
 
 // migrate applies the pending migrations and exits; no other subcommand migrates.

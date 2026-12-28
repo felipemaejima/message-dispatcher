@@ -21,6 +21,7 @@ import (
 	"github.com/felipemaejima/message-dispatcher/internal/ports"
 	"github.com/felipemaejima/message-dispatcher/internal/ports/portstest"
 	httpapi "github.com/felipemaejima/message-dispatcher/internal/providers/http"
+	"github.com/felipemaejima/message-dispatcher/internal/providers/postgres"
 )
 
 func noEnv(string) string { return "" }
@@ -46,9 +47,10 @@ func env(vars map[string]string) func(string) string {
 
 func TestOperatorBootingWithBadEnvSeesEveryProblemAtOnce(t *testing.T) {
 	for subcommand, wants := range map[string][]string{
-		"serve":   {"DATABASE_URL is required", "LOG_LEVEL", "CREDENTIALS_KEY is required"},
-		"work":    {"RABBITMQ_BROKER_URL is required", "LOG_LEVEL"},
-		"migrate": {"DATABASE_URL is required", "LOG_LEVEL"},
+		"serve":              {"DATABASE_URL is required", "LOG_LEVEL", "CREDENTIALS_KEY is required"},
+		"rotate-credentials": {"DATABASE_URL is required", "LOG_LEVEL", "CREDENTIALS_KEY is required"},
+		"work":               {"RABBITMQ_BROKER_URL is required", "LOG_LEVEL"},
+		"migrate":            {"DATABASE_URL is required", "LOG_LEVEL"},
 	} {
 		var stdout, stderr bytes.Buffer
 
@@ -265,6 +267,34 @@ func TestOperatorMigratingAnUnreachableDatabaseSeesTheFailureWithoutThePassword(
 	}
 	if strings.Contains(stdout.String()+stderr.String(), "s3cret") {
 		t.Errorf("output leaks the password: %s %s", stdout.String(), stderr.String())
+	}
+}
+
+func TestOperatorRotatingCredentialsSeesEachUnreadableChannelAndTheCountsAndExitsByThem(t *testing.T) {
+	for _, tc := range []struct {
+		unreadable []postgres.ChannelRef
+		err        error
+		code       int
+		wants      []string
+	}{
+		{nil, nil, 0, []string{`"level":"INFO","msg":"rotate-credentials finished","rotated":3,"unreadable":0`}},
+		{[]postgres.ChannelRef{{Project: "acme", Name: "lost"}}, nil, 1, []string{
+			`"level":"ERROR","msg":"credentials unreadable","project":"acme","channel":"lost"`,
+			`"level":"INFO","msg":"rotate-credentials finished","rotated":3,"unreadable":1`}},
+		{nil, errors.New("conn reset"), 1, []string{`"level":"ERROR","msg":"rotate-credentials failed","rotated":3,"error":"conn reset"`}},
+	} {
+		var stdout bytes.Buffer
+
+		code := reportRotation(newLogger(&stdout, slog.LevelInfo), 3, tc.unreadable, tc.err)
+
+		if code != tc.code {
+			t.Errorf("%v %v: exit %d, want %d", tc.unreadable, tc.err, code, tc.code)
+		}
+		for _, want := range tc.wants {
+			if !strings.Contains(stdout.String(), want) {
+				t.Errorf("%v %v: log %s lacks %s", tc.unreadable, tc.err, stdout.String(), want)
+			}
+		}
 	}
 }
 
