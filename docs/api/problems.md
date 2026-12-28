@@ -31,7 +31,7 @@ Cada spec acrescenta aqui os `type`s que usa.
 }
 ```
 
-JSON malformado (sintaxe, tipo errado, corpo vazio, algo depois do valor) vem como um erro só, sem `field`: `{"rule": "json"}`. Campo desconhecido também, com `rule` `unknown`.
+JSON malformado (sintaxe, tipo errado, corpo vazio, algo depois do valor) vem como um erro só, sem `field`: `{"rule": "json"}`. Campo desconhecido também, com `rule` `unknown`. Um valor fora do formato exigido (o slug de um Project) vem com `rule` `pattern`.
 
 ## unauthorized
 
@@ -44,6 +44,10 @@ JSON malformado (sintaxe, tipo errado, corpo vazio, algo depois do valor) vem co
 ## not-found
 
 **404.** O recurso não existe, existe em outro Project, ou a rota não existe.
+
+## already-exists
+
+**409.** A chave natural do que o request cria já existe (em `POST /v1/projects`, o slug). Nada é gravado. As criações das specs seguintes reaproveitam este `type`.
 
 ## payload-too-large
 

@@ -6,3 +6,6 @@ FROM projects
 WHERE slug COLLATE "C" > sqlc.arg(after)
 ORDER BY slug COLLATE "C"
 LIMIT sqlc.arg(max_rows);
+
+-- name: CreateProject :exec
+INSERT INTO projects (slug, created_at) VALUES ($1, $2);

@@ -49,8 +49,9 @@ message-dispatcher/
 │   ├── application/
 │   │   ├── dispatcher.go                   # Orquestra o roteamento das mensagens
 │   │   ├── instance_keys.go                # Cria, lista e revoga Instance keys
-│   │   └── projects.go                     # Lista os Projects
+│   │   └── projects.go                     # Cria (com a linha de auditoria) e lista os Projects
 │   ├── domain/
+│   │   ├── audit.go                        # Entrada de auditoria e o ator de uma escrita
 │   │   ├── key.go                          # Formato, hash, prefix e escopo das chaves
 │   │   ├── notification.go                 # Entidade central do domínio
 │   │   └── project.go                      # Project e a regra do slug
@@ -72,6 +73,7 @@ message-dispatcher/
 │       │       └── notifier_integration_test.go
 │       └── postgres/
 │           ├── migrate.go                  # Subcomando migrate (goose)
+│           ├── audit.go                    # Escrita + linha de audit_log numa transação
 │           ├── keys.go                     # Pool (pgxpool) e implementação do port de chaves
 │           ├── projects.go                 # Implementação do port de Projects
 │           ├── migrations/                 # Migrations SQL embutidas no binário
@@ -212,7 +214,13 @@ key), nunca a chave nem o header.
 
 ```bash
 curl -H "Authorization: Bearer $key" localhost:8080/v1/projects   # Projects, por slug
+curl -H "Authorization: Bearer $key" -d '{"slug": "acme"}' localhost:8080/v1/projects   # cria
 ```
+
+`POST /v1/projects` responde 201 com `{slug, created_at}`, sem `Location`; slug fora de
+`^[a-z0-9-]{1,64}$` responde 400 `validation` e slug repetido, 409 `already-exists`. Toda
+escrita da API de gestão grava, na mesma transação, a sua linha no `audit_log`: quem
+escreveu (o tipo e o `id` da chave), a ação, o recurso e o antes e depois, sem segredos.
 
 Quem contribui escreve o `docs/api/openapi.yaml` à mão, junto com a rota: um teste
 unitário falha quando uma rota não tem path no arquivo, ou um path não tem rota.

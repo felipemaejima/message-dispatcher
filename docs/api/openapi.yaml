@@ -29,6 +29,40 @@ paths:
               schema:
                 type: string
   /projects:
+    post:
+      summary: Cria um Project
+      description: |
+        So a Instance key. Grava a linha de auditoria (action create, resource_type project)
+        na mesma transacao. Sem Location: o Project nao tem rota de item.
+      security:
+        - bearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [slug]
+              properties:
+                slug:
+                  type: string
+                  pattern: "^[a-z0-9-]{1,64}$"
+      responses:
+        "201":
+          description: O Project criado
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Project"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "409":
+          $ref: "#/components/responses/Problem"
     get:
       summary: Lista os Projects, por slug
       description: So a Instance key. Ordem por slug asc, byte a byte (a-b antes de a0).

@@ -7,7 +7,23 @@ package db
 
 import (
 	"context"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
+
+const createProject = `-- name: CreateProject :exec
+INSERT INTO projects (slug, created_at) VALUES ($1, $2)
+`
+
+type CreateProjectParams struct {
+	Slug      string
+	CreatedAt pgtype.Timestamptz
+}
+
+func (q *Queries) CreateProject(ctx context.Context, arg CreateProjectParams) error {
+	_, err := q.db.Exec(ctx, createProject, arg.Slug, arg.CreatedAt)
+	return err
+}
 
 const listProjects = `-- name: ListProjects :many
 SELECT slug, created_at

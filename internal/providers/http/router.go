@@ -36,6 +36,7 @@ func router(logger *slog.Logger, s Services) *gin.Engine {
 	v1 := r.Group("/v1")
 	v1.GET("/openapi.yaml", func(c *gin.Context) { c.Data(http.StatusOK, "application/yaml", api.OpenAPI) })
 	projects := v1.Group("/projects", authenticate(s.Keys), onlyInstanceKey)
+	projects.POST("", createProject(s.Projects))
 	projects.GET("", listProjects(s.Projects))
 	r.NoRoute(handle(func(*gin.Context) error { return newProblem(http.StatusNotFound, slugNotFound, "") }))
 	return r
@@ -116,6 +117,26 @@ func listProjects(projects *application.Projects) gin.HandlerFunc {
 			return err
 		}
 		c.JSON(http.StatusOK, p)
+		return nil
+	})
+}
+
+// createProject is POST /v1/projects: 201 with the Project, no Location, for
+// a Project has no item route.
+func createProject(projects *application.Projects) gin.HandlerFunc {
+	return handle(func(c *gin.Context) error {
+		var body struct {
+			Slug string `json:"slug"`
+		}
+		if err := bind(c, &body); err != nil {
+			return err
+		}
+		actor, _ := principal(c)
+		p, err := projects.Create(c.Request.Context(), actor, body.Slug)
+		if err != nil {
+			return err
+		}
+		c.JSON(http.StatusCreated, p)
 		return nil
 	})
 }

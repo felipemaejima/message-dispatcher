@@ -6,18 +6,25 @@ import (
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
 	"github.com/felipemaejima/message-dispatcher/internal/ports"
 	"github.com/felipemaejima/message-dispatcher/internal/providers/postgres/db"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // Projects implements ports.Projects.
-type Projects struct{ q *db.Queries }
+type Projects struct{ pool *pgxpool.Pool }
 
 var _ ports.Projects = (*Projects)(nil)
 
-func NewProjects(pool *pgxpool.Pool) *Projects { return &Projects{db.New(pool)} }
+func NewProjects(pool *pgxpool.Pool) *Projects { return &Projects{pool} }
+
+func (p *Projects) CreateProject(ctx context.Context, project domain.Project, audit domain.AuditEntry) error {
+	return audited(ctx, p.pool, audit, func(q *db.Queries) error {
+		return q.CreateProject(ctx, db.CreateProjectParams{Slug: project.Slug, CreatedAt: pgtype.Timestamptz{Time: project.CreatedAt, Valid: true}})
+	})
+}
 
 func (p *Projects) ListProjects(ctx context.Context, after string, limit int) ([]domain.Project, error) {
-	rows, err := p.q.ListProjects(ctx, db.ListProjectsParams{After: after, MaxRows: int32(limit)})
+	rows, err := db.New(p.pool).ListProjects(ctx, db.ListProjectsParams{After: after, MaxRows: int32(limit)})
 	if err != nil {
 		return nil, err
 	}

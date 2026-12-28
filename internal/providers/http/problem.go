@@ -8,6 +8,7 @@ import (
 	"runtime/debug"
 
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
+	"github.com/felipemaejima/message-dispatcher/internal/ports"
 	"github.com/gin-gonic/gin"
 )
 
@@ -22,6 +23,7 @@ const (
 	slugUnauthorized    slug = "unauthorized"
 	slugForbidden       slug = "forbidden"
 	slugNotFound        slug = "not-found"
+	slugAlreadyExists   slug = "already-exists"
 	slugPayloadTooLarge slug = "payload-too-large"
 	slugInternal        slug = "internal"
 )
@@ -52,8 +54,9 @@ func invalid(errs ...domain.FieldError) problem {
 func (p problem) Error() string { return p.Type + ": " + p.Detail }
 
 // handle is the only error path of a handler: a problem keeps its status,
-// domain.FieldErrors is a 400 validation, a body over the cap is a 413, any other
-// error is a 500 whose message reaches the log, never the body.
+// domain.FieldErrors is a 400 validation, ports.ErrAlreadyExists a 409, a body
+// over the cap is a 413, any other error is a 500 whose message reaches the log,
+// never the body.
 func handle(h func(*gin.Context) error) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if err := h(c); err != nil {
@@ -93,6 +96,8 @@ func abort(c *gin.Context, err error) {
 	case errors.As(err, &p):
 	case errors.As(err, &broken):
 		p = invalid(broken...)
+	case errors.Is(err, ports.ErrAlreadyExists):
+		p = newProblem(http.StatusConflict, slugAlreadyExists, "")
 	case errors.As(err, &tooLarge): // the body passed limitBody's cap
 		p = newProblem(http.StatusRequestEntityTooLarge, slugPayloadTooLarge, "")
 	default:

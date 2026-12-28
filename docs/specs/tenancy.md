@@ -84,7 +84,8 @@ Todas sob `/v1`, com as regras gerais de [`foundation`](foundation.md#api-regras
 | `DELETE /projects/{project}/keys/{key_id}` | Instance key | 204, inclusive para chave já revogada |
 | `GET /audit-log` | Project key `manage`/`admin` | página da auditoria do Project da chave (ver [`audit_log`](#audit_log)) |
 
-- **Corpos**: `POST /projects` recebe `{"slug": "…"}`; `POST /projects/{project}/keys` recebe `{"scope": "publish" | "manage" | "admin"}`. Slug ou escopo fora da regra responde 400.
+- **Corpos**: `POST /projects` recebe `{"slug": "…"}`; `POST /projects/{project}/keys` recebe `{"scope": "publish" | "manage" | "admin"}`. Slug ou escopo fora da regra responde 400; o slug (inclusive ausente ou vazio) vem em `errors` como `{"field": "slug", "rule": "pattern"}`.
+- **`created_at` do Project**: a `application` o carimba (relógio da API, truncado em microssegundos, a precisão do `timestamptz`) antes da escrita, porque o `after` da linha de auditoria já o leva; o adapter grava esse valor, e a resposta do 201 é o mesmo Project.
 - **Sem `Location`** nas duas criações. **Desvio**: o [Contrato da API HTTP](https://github.com/felipemaejima/message-dispatcher/issues/21#issuecomment-8125991421) diz que a criação "responde 201 com o recurso e `Location`", mas nem Project nem Project key têm rota de item no v2, então o header apontaria para uma rota inexistente.
 - **404**: Project inexistente nas rotas de chave, e `key_id` inexistente ou de outro Project no `DELETE`.
 
@@ -112,6 +113,10 @@ Uma linha por escrita da API de gestão, gravada **na mesma transação** da esc
 - **Fora da auditoria**: o `save` de Recipient feito por Event e as escritas da CLI `instance-key`.
 - Sem partição e sem retenção: fica fora do `HISTORY_RETENTION_DAYS`.
 - **Transação no adapter**: o port de persistência de cada escrita recebe a entrada de auditoria junto com o dado, e o adapter Postgres grava os dois numa transação. A `application` monta a entrada (ator, ação, recurso, `before`/`after` redigidos), e nenhuma transação atravessa o port.
+  - Ordem na transação: o dado primeiro, a linha depois (`audit_log.project` tem chave estrangeira para `projects.slug`). Falhou qualquer uma das duas, nenhuma fica.
+  - `before` de uma criação (e `after` de uma remoção) é SQL `NULL`, não o jsonb `null`.
+  - Unique violation na escrita vira o erro de chave natural repetida do port, que a API responde 409 `already-exists` em qualquer rota.
+  - O `occurred_at` é o `now()` do Postgres.
 
 ### `GET /v1/audit-log`
 
