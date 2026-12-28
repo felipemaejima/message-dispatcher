@@ -143,7 +143,7 @@ Todas sob `/v1`, com as regras gerais de [`foundation`](foundation.md#api-regras
   - Um `PATCH` sem nenhum campo responde 200 com o Channel, sem escrita e sem linha de auditoria.
 - **`DELETE`**: físico, e o `name` fica livre na hora. O histórico guarda o nome do Channel como texto e o Provider na Attempt, e o `audit_log` guarda o `before`. Nesta spec, apagar e repontar não têm condição: a recusa por Template em uso chega com `templates` (ver [Fora desta spec](#fora-desta-spec)).
 - **404**: Channel inexistente no Project da chave, inclusive quando o nome existe em outro Project.
-- **`GET /providers`**: `{"data": [{"name", "settings", "credentials", "content"}], "next_cursor": null}`, por `name` asc, com a lista de campos de cada Provider na ordem da declaração. Usa o formato de página de toda listagem, mas não pagina: são poucos itens, que vêm da memória do processo, e `limit`/`cursor` são ignorados.
+- **`GET /providers`**: `{"data": [{"name", "settings", "credentials", "content"}], "next_cursor": null}`, por `name` asc, com a lista de campos de cada Provider na ordem da declaração. Usa o formato de página de toda listagem, mas não pagina: são poucos itens, que vêm da memória do processo, e `limit`/`cursor` são ignorados. Uma lista sem campos (as `credentials` do `fake`) sai `[]`, nunca `null`.
 
 ### Status
 
@@ -213,7 +213,7 @@ A `main` continua entregando o payload v1, como em [`foundation`](foundation.md#
 
 ## Compose, `Makefile` e CI
 
-- **`compose.yml`**: o `api` recebe `CREDENTIALS_KEY: ${CREDENTIALS_KEY:?}` e `CREDENTIALS_KEY_PREVIOUS: ${CREDENTIALS_KEY_PREVIOUS:-}`. Sem a primeira, o Compose recusa subir, como sem as senhas. O `worker` só as recebe em `direct-message`, quando passa a ler Channels. O `FAKE_PROVIDER_ENABLED` fica desligado.
+- **`compose.yml`**: o `api` recebe `CREDENTIALS_KEY: ${CREDENTIALS_KEY:?}` e `CREDENTIALS_KEY_PREVIOUS: ${CREDENTIALS_KEY_PREVIOUS:-}`. Sem a primeira, o Compose recusa subir, como sem as senhas. O `worker` só as recebe em `direct-message`, quando passa a ler Channels. O `FAKE_PROVIDER_ENABLED` fica desligado: o `compose.yml` não o repassa, então no Compose de prod o `fake` não existe nem com a variável no `.env`.
 - **`compose.dev.yml`**: `FAKE_PROVIDER_ENABLED=true` em `api` e `worker`.
 - **`Makefile`**: exporta `CREDENTIALS_KEY` com um valor fixo de dev quando o `.env` não a define, como já faz com `POSTGRES_PASSWORD`. O valor fica num comentário que diz que é só de dev.
 - **Job `integration`**: o ambiente do `make up` já sobe com o `fake` ligado e com a chave de dev, sem segredo no CI. Os testes de integração do adapter Postgres de Channels rodam ali, com chaves geradas pelo próprio teste. A partir de `direct-message`, os testes ponta a ponta enviam pelo `fake`.
