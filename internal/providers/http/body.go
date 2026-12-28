@@ -37,7 +37,8 @@ func init() {
 	})
 }
 
-// embedded marks a path segment that encoding/json flattens; it rejects a NUL in a tag name.
+// embedded marks a path segment that encoding/json flattens. No real JSON name
+// clashes with it: encoding/json ignores a tag name holding a NUL.
 const embedded = "\x00"
 
 // maxBody caps every request body.

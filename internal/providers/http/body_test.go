@@ -165,12 +165,12 @@ type listRequest struct {
 
 func TestIntegratedSystemBreakingARuleOnAnEmbeddedFieldGetsItsJSONPath(t *testing.T) {
 	r := newTestRouter()
-	r.POST("/v1/deliveries/search", handle(func(c *gin.Context) error {
+	r.POST("/v1/list", handle(func(c *gin.Context) error {
 		var req listRequest
 		return bind(c, &req)
 	}))
 
-	w := do(r, httptest.NewRequest(http.MethodPost, "/v1/deliveries/search", strings.NewReader(`{"limit":501,"order":"","owner":{}}`)))
+	w := do(r, httptest.NewRequest(http.MethodPost, "/v1/list", strings.NewReader(`{"limit":501,"order":"","owner":{}}`)))
 
 	want := `[{"field":"limit","rule":"max"},{"field":"order","rule":"required"},{"field":"owner.name","rule":"required"}]`
 	if got := validationErrors(t, w); got != want {

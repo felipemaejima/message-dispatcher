@@ -185,6 +185,7 @@ A profundidade das filas fica fora do app: o plugin `rabbitmq_prometheus` (porta
 - **De contexto, quando existem**: `project`, `publication_id`, `delivery_id`, `channel`, `provider`, `attempt` (o número), `reason`, `http_status` e `provider_code` (do erro do Provider) e `error`. O handler da Publication monta um `slog.With("project", …, "publication_id", …)` no começo e o estende por Delivery. O `publication_id` é a chave de correlação entre a API e o worker. `flows` acrescenta `flow_run_id`.
 - **Request da API**: uma linha por request, emitida pelo middleware de log de [`foundation`](foundation.md#api-regras-gerais) depois do handler, com `request_id` (o `X-Request-Id` de `foundation`), `method`, `route` (o mesmo template das métricas), `status`, `duration_ms` e, quando a chave autentica, `project` e `key_id` ([`tenancy`](tenancy.md#middleware-de-autenticação)). Nunca o caminho cru nem a query string: o `external_id` e os filtros de `GET /v1/deliveries` viajam neles.
 - **5xx**: o adaptador de erro de `foundation` guarda o erro interno no contexto do Gin (`c.Error`), e a linha do request o leva em `error`.
+- **Panic**: o recovery de `foundation` escreve uma linha `panic`, nível `error`, com `request_id`, o valor em `panic` e a `stack`. A linha do request desse request sai com status 500 (ou o já enviado), sem `error`: o `request_id` liga as duas.
 
 ### `error` e o erro do Provider
 
@@ -270,7 +271,7 @@ Fora do v2: tracing distribuído (OTel, com o `traceparent` num header do broker
   - o `Consumer`, com um canal falso: cada desfecho incrementa o seu `outcome`, o `dead_letter` incrementa `rejected_publications_total` com o `reason`, e o `dead_letter` cujo publish falha conta `requeued` e não conta rejeição;
   - o HTTP: `route` é o template do Gin, e uma rota inexistente vira `unmatched`;
   - o log, com um handler `slog` sobre um buffer em `debug`: uma Direct message com Address, `external_id`, `content` e um erro do Provider com texto conhecidos, e um request com `Authorization`, `Idempotency-Key` e `external_id` no caminho, não deixam nenhum desses valores na saída, e toda linha leva `cmd` e `version`;
-  - o nível da linha do request: 2xx em `debug`, 4xx em `info`, 5xx em `error` com o `error`.
+  - o nível da linha do request: 2xx em `debug`, 4xx em `info`, 5xx em `error` com o `error`, salvo num panic, que tem a linha `panic` ao lado.
 - O teste de integração do adapter Postgres do histórico prova que:
   - um `Record` repetido com o mesmo lote não incrementa `deliveries_total` nem `attempts_total` de novo;
   - um `Record` com `failed` sobre uma Delivery já `sent` não conta;

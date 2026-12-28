@@ -38,7 +38,7 @@ Termos em [`GLOSSARY.md`](../../GLOSSARY.md). Decisões de origem, no mapa [Mapa
 Valem para toda rota pública que as specs seguintes criarem. Nesta spec, a única rota é `GET /v1/openapi.yaml`, e cada regra é provada por teste unitário com rota registrada só no teste. Gin fica confinado em `internal/providers/http/`: nenhum `*gin.Context` entra em `internal/application`, e os handlers passam `c.Request.Context()` adiante.
 
 - **Montagem**: `gin.New()` com recovery e um middleware de log em `slog`, nessa ordem: o recovery é o mais externo, e um panic no próprio middleware de log, ou no do `X-Request-Id`, também cai nele. Os campos e níveis desse log são de `telemetry`.
-  - O recovery responde 500 `internal` em Problem Details, com o `request_id` e sem stack nem detalhe interno no corpo. O valor do panic e a stack vão para uma linha `panic` em `slog`, nível `error`, com o `request_id`, nunca em texto solto no stderr.
+  - O recovery responde 500 `internal` em Problem Details, com o `request_id` e sem stack nem detalhe interno no corpo. O valor do panic e a stack vão para uma linha `panic` em `slog`, nível `error`, com `request_id`, `panic` (o valor) e `stack`, nunca em texto solto no stderr.
   - A linha do request de um handler em panic sai com status 500, ou com o status já enviado, se a resposta já tinha sido escrita.
   - Resposta já escrita: o recovery não escreve outro corpo, só registra o panic.
   - `http.ErrAbortHandler` volta a subir com `panic`: é a convenção do `net/http` para abortar a resposta sem registrar o panic.

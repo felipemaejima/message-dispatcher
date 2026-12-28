@@ -21,6 +21,12 @@ import (
 
 func newTestRouter() *gin.Engine { return router(slog.New(slog.NewJSONHandler(io.Discard, nil))) }
 
+// newLoggedRouter is newTestRouter with its JSON log kept in the returned buffer.
+func newLoggedRouter() (*gin.Engine, *bytes.Buffer) {
+	var logs bytes.Buffer
+	return router(slog.New(slog.NewJSONHandler(&logs, nil))), &logs
+}
+
 func do(r http.Handler, req *http.Request) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
@@ -101,8 +107,7 @@ func TestIntegratedSystemCallingAMissingRouteGetsNotFoundCorrelatedByRequestID(t
 }
 
 func TestIntegratedSystemHittingAnInternalFailureGets500WithoutTheInternalMessage(t *testing.T) {
-	var logs bytes.Buffer
-	r := router(slog.New(slog.NewJSONHandler(&logs, nil)))
+	r, logs := newLoggedRouter()
 	r.GET("/v1/boom", handle(func(*gin.Context) error { return errors.New("dial postgres://app:s3cret@db") }))
 
 	w := do(r, httptest.NewRequest(http.MethodGet, "/v1/boom", nil))
@@ -123,8 +128,7 @@ func TestIntegratedSystemHittingAnInternalFailureGets500WithoutTheInternalMessag
 }
 
 func TestIntegratedSystemHittingAPanicGets500WithoutTheInternalDetail(t *testing.T) {
-	var logs bytes.Buffer
-	r := router(slog.New(slog.NewJSONHandler(&logs, nil)))
+	r, logs := newLoggedRouter()
 	r.GET("/v1/panic", func(*gin.Context) { panic("api_key=re_s3cret") })
 	req := httptest.NewRequest(http.MethodGet, "/v1/panic", nil)
 	req.Header.Set("X-Request-Id", "req-panic")
@@ -144,7 +148,7 @@ func TestIntegratedSystemHittingAPanicGets500WithoutTheInternalDetail(t *testing
 	if !strings.Contains(logs.String(), "re_s3cret") || !strings.Contains(logs.String(), "router_test.go") {
 		t.Errorf("operator cannot find the panic and its stack in the log: %s", logs.String())
 	}
-	if line := requestLine(t, &logs); line["status"] != 500.0 || line["request_id"] != "req-panic" {
+	if line := requestLine(t, logs); line["status"] != 500.0 || line["request_id"] != "req-panic" {
 		t.Errorf("request line %v, want status 500 and request_id req-panic", line)
 	}
 }
@@ -209,7 +213,7 @@ func (h panicsOnRequestLine) Handle(ctx context.Context, r slog.Record) error {
 	return h.Handler.Handle(ctx, r)
 }
 
-func TestIntegratedSystemGets500WhenTheRequestLogItselfPanics(t *testing.T) {
+func TestIntegratedSystemGets500CorrelatedByRequestIDWhenTheRequestLogPanics(t *testing.T) {
 	var logs bytes.Buffer
 	r := router(slog.New(panicsOnRequestLine{slog.NewJSONHandler(&logs, nil)}))
 	r.GET("/v1/silent", func(*gin.Context) {})
@@ -232,9 +236,8 @@ func TestIntegratedSystemGets500WhenTheRequestLogItselfPanics(t *testing.T) {
 	}
 }
 
-func TestIntegratedSystemWhoseHandlerAbortsGetsTheAbortPassedOnToNetHTTP(t *testing.T) {
-	var logs bytes.Buffer
-	r := router(slog.New(slog.NewJSONHandler(&logs, nil)))
+func TestIntegratedSystemCallingARouteThatAbortsGetsTheConnectionDroppedByNetHTTP(t *testing.T) {
+	r, logs := newLoggedRouter()
 	r.GET("/v1/abort", func(*gin.Context) { panic(http.ErrAbortHandler) })
 	w := httptest.NewRecorder()
 
@@ -249,9 +252,8 @@ func TestIntegratedSystemWhoseHandlerAbortsGetsTheAbortPassedOnToNetHTTP(t *test
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/abort", nil))
 }
 
-func TestIntegratedSystemWhoseHandlerPanicsAfterAnsweringGetsOnlyTheAnswer(t *testing.T) {
-	var logs bytes.Buffer
-	r := router(slog.New(slog.NewJSONHandler(&logs, nil)))
+func TestIntegratedSystemCallingARouteThatPanicsAfterAnsweringGetsOnlyThatAnswer(t *testing.T) {
+	r, logs := newLoggedRouter()
 	r.GET("/v1/partial", func(c *gin.Context) {
 		c.String(http.StatusOK, "partial")
 		panic("after the answer")
@@ -265,7 +267,7 @@ func TestIntegratedSystemWhoseHandlerPanicsAfterAnsweringGetsOnlyTheAnswer(t *te
 	if !strings.Contains(logs.String(), "after the answer") {
 		t.Errorf("operator cannot find the panic in the log: %s", logs.String())
 	}
-	if line := requestLine(t, &logs); line["status"] != 200.0 {
+	if line := requestLine(t, logs); line["status"] != 200.0 {
 		t.Errorf("request line %v, want the status already sent, 200", line)
 	}
 }

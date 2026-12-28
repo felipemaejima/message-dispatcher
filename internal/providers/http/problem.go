@@ -76,7 +76,7 @@ func recovery(logger *slog.Logger) gin.HandlerFunc {
 			if !c.Writer.Written() { // else the client already has its status and part of the body
 				abort(c, newProblem(http.StatusInternalServerError, slugInternal, ""))
 			}
-			logger.Log(c.Request.Context(), slog.LevelError, "panic", "error", fmt.Sprint(v),
+			logger.Log(c.Request.Context(), slog.LevelError, "panic", "panic", fmt.Sprint(v),
 				"stack", string(debug.Stack()), requestIDKey, c.GetString(requestIDKey))
 		}()
 		c.Next()
