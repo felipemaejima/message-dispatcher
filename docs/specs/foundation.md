@@ -255,7 +255,7 @@ Depois desta spec:
 | `LOG_LEVEL` | nível do `slog` (padrão `info`) |
 | `RESEND_API_KEY`, `EMAIL_FROM` | só o v1, removidas por `direct-message` |
 
-As specs seguintes acrescentam as suas: `TELEMETRY_ADDR` (`telemetry`), `HISTORY_RETENTION_DAYS` (`direct-message`), `CREDENTIALS_KEY`/`CREDENTIALS_KEY_PREVIOUS` e `FAKE_PROVIDER_ENABLED` (`channels`), e `BROKER`, `REDIS_URL` e `COMPOSE_PROFILES` (`redis-broker`, que também põe cada broker no seu profile).
+As specs seguintes acrescentam as suas: `TELEMETRY_ADDR` (`telemetry`), `HISTORY_RETENTION_DAYS` (`direct-message`), `CREDENTIALS_KEY`/`CREDENTIALS_KEY_PREVIOUS` e `FAKE_PROVIDER_ENABLED` (`channels`), e `BROKER`, `COMPOSE_FILE`, `REDIS_PASSWORD` e `REDIS_URL` (`redis-broker`, que também tira o `rabbitmq` do `compose.yml` e põe cada broker num arquivo Compose próprio).
 
 ## Docs que mudam junto
 
@@ -280,7 +280,7 @@ As specs seguintes acrescentam as suas: `TELEMETRY_ADDR` (`telemetry`), `HISTORY
 | Retry, rate limit e `Idempotency-Key` | `delivery-guarantees` |
 | `/metrics`, `/health`, `TELEMETRY_ADDR`, subcomando `healthcheck`, healthchecks de `api`/`worker` e os campos de log | `telemetry` |
 | `bench/compose.bench.yml`, k6 e `make bench` | `benchmark` |
-| Redis Streams, `BROKER`, `REDIS_URL` e os profiles por broker | `redis-broker` |
+| Redis Streams, `BROKER`, `COMPOSE_FILE`, `REDIS_PASSWORD`, `REDIS_URL` e um arquivo Compose por broker | `redis-broker` |
 
 Fora do v2: Kubernetes, AWS Lambda, rate limit da API (fica com o proxy do operador) e CORS (chega com a UI).
 
