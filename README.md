@@ -378,7 +378,9 @@ O `serve` e o `instance-key` abrem um `pgxpool` só por processo, a partir do `D
 
 O Go do `Makefile` roda em container `golang:1.27`, fora da rede do host. Só o
 `make test-integration` entra na rede do Compose, com o `.env` (se existir) e as
-URLs que o `compose.yml` monta (ou as do `.env`, se definidas).
+URLs que o `compose.yml` monta (ou as do `.env`, se definidas). Ele não usa as
+portas publicadas: dois `make up` ao mesmo tempo (worktrees paralelos) só precisam de
+`API_PORT`, `BROKER_PORT`, `POSTGRES_PORT` e `RABBITMQ_MANAGEMENT_PORT` diferentes em cada um.
 
 ---
 
@@ -445,6 +447,8 @@ Crie uma pasta em `internal/providers/consumers/<nome>/` implementando a interfa
 | `API_PORT` | Porta da API no host (padrão `8080`) |
 | `API_BIND` | Interface em que a API é publicada (padrão `127.0.0.1`; `0.0.0.0` abre para a rede, sem TLS) |
 | `BROKER_BIND` | Interface em que o AMQP é publicado (padrão `127.0.0.1`) |
+| `BROKER_PORT` | Porta do AMQP no host (padrão `5672`) |
+| `POSTGRES_PORT`, `RABBITMQ_MANAGEMENT_PORT` | Só no `make up`: portas do Postgres e do management no localhost (padrão `5432` e `15672`) |
 | `POSTGRES_PASSWORD`, `RABBITMQ_PASSWORD` | Senhas da infra, obrigatórias no `compose.yml`; o `make up` usa `app` |
 | `DATABASE_URL` | Montada pelo `compose.yml` (`postgres://app:<senha>@postgres:5432/app`), sem sobrescrita: o Postgres é sempre o interno. Não vai no `.env`. Obrigatória no `migrate`, no `serve` e no `instance-key` fora do Compose |
 | `RABBITMQ_BROKER_URL` | Opcional: sobrescreve a URL do RabbitMQ que o `compose.yml` monta (`amqp://app:<senha>@rabbitmq:5672/`). Obrigatória no `work` fora do Compose |
