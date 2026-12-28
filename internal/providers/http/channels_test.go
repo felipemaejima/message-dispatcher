@@ -425,6 +425,7 @@ func TestIntegratedSystemPatchingAChannelOutOfTheRulesGets400ListingEachFieldAnd
 		`{"provider": "bare", "credentials": {"api_key": "x"}}`: {"settings required"},
 		`{"address_label": "E-mail", "rate_limit": 0}`:          {"address_label pattern", "rate_limit gt"},
 		`{"address_label": null}`:                               {"address_label pattern"},
+		`{"address_label": "E-mail", "provider": "bare"}`:       {"address_label pattern"},
 		`{"rate_limit": "fast"}`:                                {"<nil> json"},
 	} {
 		channels := &portstest.Channels{Stored: []domain.Channel{storedChannel("acme", "email")}}
