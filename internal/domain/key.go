@@ -19,6 +19,9 @@ type Key struct {
 	RevokedAt *time.Time `json:"revoked_at"` // nil while active
 }
 
+// IsInstanceKey says whether k is an Instance key, which has no Project.
+func (k Key) IsInstanceKey() bool { return k.Project == "" }
+
 // Scope is what a Project key may do.
 type Scope string
 

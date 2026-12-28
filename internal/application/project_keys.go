@@ -30,11 +30,10 @@ func (s *ProjectKeys) Create(ctx context.Context, actor domain.Key, project stri
 		return domain.Key{}, "", err
 	}
 	secret := domain.NewProjectKey()
-	// id and created_at stamped here, not by the database, because After carries them
-	key := domain.Key{ID: domain.NewUUID(), Project: project, Scope: scope, Prefix: domain.KeyPrefix(secret),
-		CreatedAt: time.Now().UTC().Truncate(time.Microsecond)}
-	audit := domain.AuditEntry{Project: project, Actor: domain.ActorOf(actor), Action: "create",
-		ResourceType: "project_key", ResourceID: key.ID, After: key}
+	// id stamped here, not by the database, because After carries it
+	key := domain.Key{ID: domain.NewUUID(), Project: project, Scope: scope, Prefix: domain.KeyPrefix(secret), CreatedAt: now()}
+	audit := domain.AuditEntry{Project: project, Actor: domain.ActorOf(actor), Action: domain.ActionCreate,
+		ResourceType: domain.ResourceProjectKey, ResourceID: key.ID, After: key}
 	if err := s.keys.CreateProjectKey(ctx, key, domain.HashKey(secret), audit); err != nil {
 		return domain.Key{}, "", err
 	}
@@ -62,10 +61,10 @@ func (s *ProjectKeys) Revoke(ctx context.Context, actor domain.Key, project, id 
 		return err
 	}
 	revoked := key
-	at := time.Now().UTC().Truncate(time.Microsecond) // stamped here because After carries it
+	at := now()
 	revoked.RevokedAt = &at
 	return s.keys.RevokeProjectKey(ctx, revoked, domain.AuditEntry{Project: project, Actor: domain.ActorOf(actor),
-		Action: "revoke", ResourceType: "project_key", ResourceID: key.ID, Before: key, After: revoked})
+		Action: domain.ActionRevoke, ResourceType: domain.ResourceProjectKey, ResourceID: key.ID, Before: key, After: revoked})
 }
 
 // exists returns ports.ErrNotFound for an unknown Project, without asking the

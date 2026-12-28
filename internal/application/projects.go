@@ -8,6 +8,11 @@ import (
 	"github.com/felipemaejima/message-dispatcher/internal/ports"
 )
 
+// now is the API clock as the database stores it (timestamptz keeps
+// microseconds). Writes stamp their times here, not in the database, because
+// the audit entry's After carries them before the write.
+func now() time.Time { return time.Now().UTC().Truncate(time.Microsecond) }
+
 // Projects creates and lists the Projects for the operator's Instance key.
 type Projects struct{ projects ports.Projects }
 
@@ -25,10 +30,9 @@ func (s *Projects) Create(ctx context.Context, actor domain.Key, slug string) (d
 	if !domain.ValidProjectSlug(slug) {
 		return domain.Project{}, domain.FieldErrors{{Field: "slug", Rule: "pattern"}}
 	}
-	// stamped here, not by the database, because After carries it; timestamptz keeps microseconds
-	project := domain.Project{Slug: slug, CreatedAt: time.Now().UTC().Truncate(time.Microsecond)}
-	audit := domain.AuditEntry{Project: slug, Actor: domain.ActorOf(actor), Action: "create",
-		ResourceType: "project", ResourceID: slug, After: project}
+	project := domain.Project{Slug: slug, CreatedAt: now()}
+	audit := domain.AuditEntry{Project: slug, Actor: domain.ActorOf(actor), Action: domain.ActionCreate,
+		ResourceType: domain.ResourceProject, ResourceID: slug, After: project}
 	if err := s.projects.CreateProject(ctx, project, audit); err != nil {
 		return domain.Project{}, err
 	}

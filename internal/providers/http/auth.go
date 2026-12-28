@@ -16,7 +16,7 @@ const principalKey = "principal"
 // and puts that key in the context as the principal. Every 401 has the same
 // body, so it never tells whether the key existed. Neither the key nor the
 // header reaches a log.
-// ponytail: lookup por request; cache com TTL curto se o benchmark acusar a autenticação.
+// ponytail: one lookup per request; a short-TTL cache if the benchmark blames authentication.
 func authenticate(keys ports.Keys) gin.HandlerFunc {
 	return handle(func(c *gin.Context) error {
 		scheme, key, _ := strings.Cut(c.GetHeader("Authorization"), " ")
@@ -52,7 +52,7 @@ func principal(c *gin.Context) (k domain.Key, ok bool) {
 // onlyInstanceKey, after authenticate, answers 403 to a Project key, and to a
 // request that authenticate did not see.
 func onlyInstanceKey(c *gin.Context) {
-	if k, ok := principal(c); !ok || k.Project != "" {
+	if k, ok := principal(c); !ok || !k.IsInstanceKey() {
 		abort(c, newProblem(http.StatusForbidden, slugForbidden, "this route takes the Instance key"))
 	}
 }
@@ -61,7 +61,7 @@ func onlyInstanceKey(c *gin.Context) {
 // Project key whose scope does not cover scope.
 func projectKeyCovering(scope domain.Scope) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if k, ok := principal(c); !ok || k.Project == "" || !k.Scope.Covers(scope) {
+		if k, ok := principal(c); !ok || k.IsInstanceKey() || !k.Scope.Covers(scope) {
 			abort(c, newProblem(http.StatusForbidden, slugForbidden, "this route takes a Project key with scope "+string(scope)))
 		}
 	}

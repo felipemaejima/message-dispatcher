@@ -12,25 +12,37 @@ import (
 type AuditEntry struct {
 	Project      string // the Project the write is about
 	Actor        Actor
-	Action       string // create, revoke, update, delete
-	ResourceType string // project, project_key, …
+	Action       string // an Action… constant
+	ResourceType string // a Resource… constant
 	ResourceID   string
 	Before       any
 	After        any
 }
 
+// The audit_log's actions, resource types and actor types; later specs add theirs.
+const (
+	ActionCreate = "create"
+	ActionRevoke = "revoke"
+
+	ResourceProject    = "project"
+	ResourceProjectKey = "project_key"
+
+	ActorInstanceKey = "instance_key"
+	ActorProjectKey  = "project_key"
+)
+
 // Actor is the key that made a write.
 type Actor struct {
-	Type string `json:"type"` // instance_key or project_key
+	Type string `json:"type"` // ActorInstanceKey or ActorProjectKey
 	ID   string `json:"id"`
 }
 
 // ActorOf is the actor of a write made with key k.
 func ActorOf(k Key) Actor {
-	if k.Project == "" {
-		return Actor{"instance_key", k.ID}
+	if k.IsInstanceKey() {
+		return Actor{ActorInstanceKey, k.ID}
 	}
-	return Actor{"project_key", k.ID}
+	return Actor{ActorProjectKey, k.ID}
 }
 
 // AuditItem is an audit_log row as GET /v1/audit-log shows it. ID and OccurredAt

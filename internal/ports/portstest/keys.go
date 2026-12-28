@@ -73,7 +73,7 @@ func (k *Keys) CreateProjectKey(_ context.Context, key domain.Key, hash []byte, 
 
 func (k *Keys) ProjectKey(_ context.Context, project, id string) (domain.Key, error) {
 	for _, s := range k.Stored {
-		if s.ID == id && s.Project == project && project != "" {
+		if s.ID == id && s.Project == project && !s.IsInstanceKey() {
 			return s.Key, nil
 		}
 	}
@@ -93,7 +93,7 @@ func (k *Keys) RevokeProjectKey(_ context.Context, key domain.Key, audit domain.
 func (k *Keys) ListProjectKeys(_ context.Context, project string, afterCreatedAt time.Time, afterID string, limit int) ([]domain.Key, error) {
 	var keys []domain.Key
 	for _, s := range k.Stored {
-		if s.Project == project && project != "" {
+		if s.Project == project && !s.IsInstanceKey() {
 			keys = append(keys, s.Key)
 		}
 	}

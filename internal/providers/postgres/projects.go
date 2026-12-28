@@ -42,5 +42,8 @@ func (p *Projects) Project(ctx context.Context, slug string) (domain.Project, er
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Project{}, ports.ErrNotFound
 	}
-	return domain.Project{Slug: r.Slug, CreatedAt: r.CreatedAt.Time}, err
+	if err != nil {
+		return domain.Project{}, err
+	}
+	return domain.Project{Slug: r.Slug, CreatedAt: r.CreatedAt.Time}, nil
 }

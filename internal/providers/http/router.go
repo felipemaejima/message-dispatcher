@@ -2,8 +2,6 @@
 package http
 
 import (
-	"crypto/rand"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"regexp"
@@ -56,19 +54,10 @@ var validRequestID = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 func requestID(c *gin.Context) {
 	id := c.GetHeader("X-Request-Id")
 	if !validRequestID.MatchString(id) {
-		id = newUUID()
+		id = domain.NewUUID()
 	}
 	c.Set(requestIDKey, id)
 	c.Header("X-Request-Id", id)
-}
-
-// newUUID returns a random (version 4) UUID.
-func newUUID() string {
-	b := make([]byte, 16)
-	rand.Read(b)
-	b[6] = b[6]&0x0f | 0x40
-	b[8] = b[8]&0x3f | 0x80
-	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
 }
 
 // logRequests writes one line per request, also when a panic passes through on
@@ -88,7 +77,7 @@ func logRequests(logger *slog.Logger) gin.HandlerFunc {
 				"duration_ms", time.Since(start).Milliseconds(), requestIDKey, c.GetString(requestIDKey)}
 			if k, ok := principal(c); ok {
 				attrs = append(attrs, "key_id", k.ID)
-				if k.Project != "" {
+				if !k.IsInstanceKey() {
 					attrs = append(attrs, "project", k.Project)
 				}
 			}

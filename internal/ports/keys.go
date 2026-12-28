@@ -2,17 +2,10 @@ package ports
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
 )
-
-// ErrNotFound: the resource the call names does not exist.
-var ErrNotFound = errors.New("not found")
-
-// ErrAlreadyExists: the natural key of what the call creates is taken.
-var ErrAlreadyExists = errors.New("already exists")
 
 // Keys stores Instance keys and Project keys by their SHA-256 hash, never the key itself.
 type Keys interface {
