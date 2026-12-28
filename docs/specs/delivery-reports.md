@@ -35,7 +35,8 @@ O core passa ao Provider, no `Send`, uma referência que identifica a Delivery. 
 
 - **Conteúdo**: o `occurred_at` da Publication em microssegundos Unix (int64 big-endian, 8 bytes) seguido dos 16 bytes do id da Delivery, 24 bytes ao todo.
 - **Codificação**: base64url sem padding, sempre 32 caracteres em `[A-Za-z0-9_-]`. Cabe no charset e nos 256 caracteres da tag do Resend.
-- **Funções**: `domain.EncodeDeliveryRef(id, occurredAt) string` e `domain.DecodeDeliveryRef(string) (id, occurredAt, error)`. A decodificação recusa outro tamanho ou caractere fora do alfabeto.
+- **Funções**: `domain.EncodeDeliveryRef(id, occurredAt) string` e `domain.DecodeDeliveryRef(string) (id, occurredAt, error)`. A decodificação recusa outro tamanho, caractere fora do alfabeto e um `occurred_at` fora de [`1970-01-01T00:00:00Z`, `9999-12-31T23:59:59.999999Z`].
+- **Por que o intervalo**: a referência vem de fora. Um Project com conta própria no Resend assina o webhook e escolhe a tag, então os 8 bytes podem ser qualquer int64. Fora do intervalo do `timestamptz`, o `UPDATE` falharia no Postgres, e o worker trataria a falha como pane: `retry(postgres)` pausaria as duas filas, e a mensagem voltaria para sempre sem gastar `delivery-limit`. Com o intervalo na decodificação, a API descarta o report e o worker o manda para a dead-letter `invalid`. Um valor dentro do intervalo e sem partição só toca 0 linhas.
 - **Desvio**: a [resolução](https://github.com/felipemaejima/message-dispatcher/issues/22#issuecomment-8126285074) dava o `occurred_at` em milissegundos, e o adendo deixava o formato do id em aberto. Depois, [`direct-message`](direct-message.md#identidade-da-delivery) fixou o id como UUID e a chave (`id`, `occurred_at`) em microssegundos. Com milissegundos, o `WHERE` por igualdade na chave nunca acharia a linha. Por isso a referência leva microssegundos, e com o UUID ela tem tamanho fixo.
 - **Sem assinatura própria**: quem forja uma referência só alcança Deliveries do Project e do Channel da URL, que já autenticou o pedido pela assinatura (ver [Gravação](#worker-o-delivery_report)).
 
@@ -113,13 +114,14 @@ type Notifier interface {
 
 ### Ordem
 
-1. **Channel**: lido do banco a cada pedido, pelo port de Channels de [`channels`](channels.md#postgres), sem cache. Project ou Channel inexistente: 404. Credencial ilegível: 404, com o log `error` de `channels`.
-2. **Provider**: o `Notifier` do Provider do Channel, do registro do processo. Fora do registro: 404.
-3. **Corpo**: lido até 1 MiB.
-4. **`ParseReports`**, com a tabela de erros [acima](#o-port-notifier-parsereports).
-5. **Referência**: cada `Ref` passa por `domain.DecodeDeliveryRef`. Um report com `Ref` vazio ou que não decodifica (um e-mail enviado por fora do serviço) é descartado, com log `debug`.
-6. **Publicação**: um `delivery_report` por report que sobrou, na ordem, em `domain.QueueBulk`, pelo port `Publisher` de [`flows`](flows.md#port-publisher) (`mandatory` + confirms, timeout de 5 s no confirm).
-7. **Resposta**: 204 sem corpo, depois do último confirm.
+1. **Formato da URL**: `{project}` na regra de slug de Project e `{channel}` na regra de nome de Channel, pelas funções de `internal/domain`. Fora da regra: 404, sem consulta.
+2. **Channel**: lido do banco a cada pedido, pelo port de Channels de [`channels`](channels.md#postgres), sem cache. Project ou Channel inexistente: 404. Credencial ilegível: 404, com o log `error` de `channels`.
+3. **Provider**: o `Notifier` do Provider do Channel, do registro do processo. Fora do registro: 404.
+4. **Corpo**: lido até 1 MiB.
+5. **`ParseReports`**, com a tabela de erros [acima](#o-port-notifier-parsereports).
+6. **Referência**: cada `Ref` passa por `domain.DecodeDeliveryRef`. Um report com `Ref` vazio ou que não decodifica (um e-mail enviado por fora do serviço, ou uma tag forjada) é descartado, com log `debug`.
+7. **Publicação**: um `delivery_report` por report que sobrou, na ordem, em `domain.QueueBulk`, pelo port `Publisher` de [`flows`](flows.md#port-publisher) (`mandatory` + confirms, timeout de 5 s no confirm).
+8. **Resposta**: 204 sem corpo, depois do último confirm.
 
 - **Nada que nunca será aceito recebe erro**: evento fora do enum, `Ref` ausente ou ilegível e corpo assinado que o adapter não entende respondem 204. O Resend refaz por cerca de 27,5 h e depois desativa o endpoint, então um erro permanente desligaria os reports de toda a conta.
 - **Falha ao publicar** (broker fora, confirm negativo, sem rota, timeout): 503 `unavailable`. Os reports já publicados no mesmo pedido voltam na repetição do Provider, e o "primeiro vence" os torna inofensivos.
@@ -129,7 +131,7 @@ type Notifier interface {
 |---|---|---|
 | aceito, inclusive o descartado | 204 | |
 | assinatura ausente ou inválida, timestamp fora de 5 min | 401 | `unauthorized`, **sem** `WWW-Authenticate` |
-| Project ou Channel inexistente, credencial ilegível, Provider fora do registro, Provider sem reports, Channel sem segredo | 404 | `not-found` |
+| `{project}` ou `{channel}` fora da regra, Project ou Channel inexistente, credencial ilegível, Provider fora do registro, Provider sem reports, Channel sem segredo | 404 | `not-found` |
 | corpo acima de 1 MiB | 413 | `payload-too-large` |
 | falha de Postgres | 500 | `internal` |
 | falha ao publicar | 503 | `unavailable` |
@@ -137,6 +139,7 @@ type Notifier interface {
 - **O 401 não leva `WWW-Authenticate: Bearer`**, porque a rota não aceita Bearer. O `type` `unauthorized` de [`tenancy`](tenancy.md#openapi-e-erros) passa a cobrir também a assinatura inválida.
 - **404 × 401 revela que o par existe** para quem não assina. Isso foi aceito: os slugs não são segredo, e a URL fica no painel do Provider. O conteúdo do Project continua inalcançável sem o segredo.
 - **Repontar um Channel para outro Provider** invalida os reports do Provider antigo: o 401 aparece, e o Resend acaba desistindo. Isso foi aceito.
+- **Credencial ilegível** gera o log `error` de [`channels`](channels.md#cifragem-das-credenciais) a cada pedido, sem o cache de 30 s do worker. O volume é o do Provider refazendo. Quem chama sem assinar também dispara o log, mas só num Channel que já está quebrado e precisa de `credentials` novas. `// ponytail: log de credencial ilegível por pedido na rota; amostrar se um Channel quebrado inundar o log.`
 - **Cadastro do webhook**: à mão, no painel do Resend, apontando para a URL pública. Não há registro automático pela API do Resend.
 
 ## `delivery_report` na fila
@@ -169,7 +172,7 @@ Objeto interno da fila, fora do contrato público, como o `flow_batch`. Não é 
 
 ### Ordem
 
-1. **Validação** com a função de `internal/domain`. Falhou: `dead_letter(invalid)`, ou `unsupported_version`, com os motivos de [`direct-message`](direct-message.md#motivos-de-dead-letter). Não há linha em `rejected_publications`: não é Publication, e quem o publicou foi a própria API.
+1. **Validação** com a função de `internal/domain`, inclusive o `DecodeDeliveryRef` com o intervalo do `occurred_at`. Falhou: `dead_letter(invalid)`, ou `unsupported_version`, com os motivos de [`direct-message`](direct-message.md#motivos-de-dead-letter). Não há linha em `rejected_publications`: não é Publication, e quem o publicou foi a própria API. Como a API já valida, só um `delivery_report` publicado direto na fila chega aqui inválido.
 2. **Gravação**: `RecordReport` do port `History`.
 3. **Desfecho**: `ack`. Uma falha de Postgres devolve `retry(postgres)`, que pausa o consumo como em [`delivery-guarantees`](delivery-guarantees.md#pausa-por-pane-de-postgres).
 
@@ -230,7 +233,7 @@ Sem filtro novo em `GET /deliveries`. Os escopos não mudam.
 - **Rótulo `type`** entra na lista de rótulos fechados de [`telemetry`](telemetry.md#cardinalidade).
 - **O descarte na API** (evento fora do enum, `Ref` ilegível) não conta nesta métrica: o volume de pedidos aparece em `dispatcher_http_requests_total` pela `route` do webhook. `// ponytail: descarte na API só no log debug; contador próprio se um Channel mal configurado precisar de alerta.`
 - **Log**:
-  - a linha do request leva `project` e `channel` da URL;
+  - a linha do request leva `project` e `channel` da URL só depois que o Channel foi achado. Um segmento fora da regra ou inexistente não vai para o log, porque a rota não é autenticada;
   - descarte de report: `debug`, com `project`, `channel` e `provider`;
   - corpo assinado que o adapter não entende: `warn`, com `project`, `channel` e `provider`, sinal de que o formato do Provider mudou;
   - no worker, `recorded` e `ignored` em `debug`, com `project`, `channel`, `delivery_id` e `type`;
@@ -266,6 +269,7 @@ O [S10 de `benchmark`](benchmark.md#s10-ticket-7) deixa para esta spec a assinat
   - ticket 1: "`Send`" troca "a referência opaca dos Delivery reports entra em `delivery-reports`" pelo link para a [referência](#referência-opaca-da-delivery);
   - ticket 2: o port ganha `ParseReports`; a tabela do Resend ganha `webhook_secret`, e a frase "o segredo de webhook entra em `credentials` com `delivery-reports`" aponta para cá; a linha do `fake` sobre o 404 aponta para cá; sai a linha de `delivery-reports` de "Fora desta spec".
 - **`docs/specs/flows.md`** (ticket 2): "Quem vai para ela" na fila `bulk` aponta para o [`delivery_report`](#delivery_report-na-fila), e sai a linha de `delivery-reports` de "Fora desta spec".
+- **`docs/adr/0004-application-owned-retry.md`** (ticket 1): a consequência do `delivery_report` passa a dizer que o handler grava o report e dá `ack`, `retry` por pane de Postgres, ou dead-letter quando a mensagem é inválida.
 - **`docs/specs/delivery-guarantees.md`** (ticket 1): sai a linha de `delivery-reports` de "Fora desta spec".
 - **`docs/specs/telemetry.md`** (tickets 1 e 2): `dispatcher_delivery_reports_total` entra na lista, o rótulo `type` na cardinalidade, o log da rota de webhook nos campos e níveis, e sai a linha de `delivery-reports` de "Fora desta spec".
 - **`docs/specs/tenancy.md`** (ticket 2): o middleware cita a rota daqui, o `unauthorized` cita a assinatura sem `WWW-Authenticate`, e sai a linha de `delivery-reports` de "Fora desta spec".
@@ -273,7 +277,7 @@ O [S10 de `benchmark`](benchmark.md#s10-ticket-7) deixa para esta spec a assinat
 - **`docs/specs/benchmark.md`** (ticket 2): o S10 aponta para [Para o S10](#para-o-s10).
 - **`docs/api/openapi.yaml`** e **`docs/api/problems.md`**: como acima.
 
-Sem mudança no `GLOSSARY.md`, nos ADRs, no `.env.example` nem no `payload.json`: o **Delivery report** já está no glossário, a emenda já está no [ADR 0005](../adr/0005-outcome-history.md), o `delivery_report` na fila e na `bulk` já está no [ADR 0004](../adr/0004-application-owned-retry.md), e o `payload.json` continua sendo a Direct message.
+Sem mudança no `GLOSSARY.md`, no [ADR 0005](../adr/0005-outcome-history.md), no `.env.example` nem no `payload.json`: o **Delivery report** já está no glossário, a emenda já está no ADR 0005, e o `payload.json` continua sendo a Direct message.
 
 ## Fora desta spec
 
@@ -289,11 +293,11 @@ Fora do v2: abertura e clique, supressão automática de Address, webhook de sa�
 - No `make up`, com uma chave `admin`, uma Direct message por um Channel `fake` termina `sent`. Depois de repontar o Channel para `resend` com um `webhook_secret`, um `POST /v1/webhooks/{project}/{channel}` com um `email.delivered` assinado e a referência da Delivery responde 204, e em poucos segundos o `GET /v1/deliveries/{id}` mostra `reports.delivered_at` preenchido com o `created_at` do evento e o `status` ainda `sent`. Um segundo `email.delivered` não muda o valor, e um `email.bounced` preenche `bounced_at`.
 - O mesmo `POST` com a assinatura errada responde 401 sem `WWW-Authenticate`, e para um Channel `fake` responde 404.
 - Os testes unitários provam, com os fakes em memória:
-  - a referência: ida e volta com o `occurred_at` em microssegundos, 32 caracteres no alfabeto da tag, e recusa de outro tamanho e de caractere fora do alfabeto;
+  - a referência: ida e volta com o `occurred_at` em microssegundos, 32 caracteres no alfabeto da tag, e recusa de outro tamanho, de caractere fora do alfabeto e de um `occurred_at` negativo ou acima de 9999-12-31;
   - o Resend: o pedido de envio leva a tag e o `Idempotency-Key` (um `RoundTripper` falso no `http.Client` do adapter); `ParseReports` aceita a assinatura certa e uma lista com uma entrada `v1` certa entre outras, e recusa a assinatura errada, o header ausente e o timestamp a 5 min e 1 s nos dois sentidos; `ErrNoReports` sem `webhook_secret`; cada linha da tabela de tradução, com o `created_at` do nível de cima; `Ref` vazio sem a tag; e o `ValidateChannel` recusando um `webhook_secret` sem `whsec_`;
   - o `fake`: `ParseReports` devolve `ErrNoReports`;
-  - a rota: 404 para Project, Channel e Provider inexistentes, credencial ilegível, `fake` e Channel sem segredo; 401 sem `WWW-Authenticate`; o Bearer não exigido; 413 acima de 1 MiB; 204 sem publicar para evento fora do enum, `Ref` ilegível e corpo assinado que não é JSON; um `delivery_report` por report em `QueueBulk`, com o `provider` do Channel; e 503 numa falha de publicar;
-  - o handler: `recorded` e `ignored` com a métrica, `dead_letter(invalid)` sem linha em `rejected_publications` para `report_type` fora do enum e `ref` ilegível, e `retry(postgres)` numa falha de Postgres.
+  - a rota: 404 sem consulta para `{project}` ou `{channel}` fora da regra; 404 para Project, Channel e Provider inexistentes, credencial ilegível, `fake` e Channel sem segredo; 401 sem `WWW-Authenticate`; o Bearer não exigido; 413 acima de 1 MiB; 204 sem publicar para evento fora do enum, `Ref` ilegível, `Ref` com `occurred_at` fora do intervalo e corpo assinado que não é JSON; um `delivery_report` por report em `QueueBulk`, com o `provider` do Channel; e 503 numa falha de publicar;
+  - o handler: `recorded` e `ignored` com a métrica, `dead_letter(invalid)` sem linha em `rejected_publications` para `report_type` fora do enum, `ref` ilegível e `ref` com `occurred_at` fora do intervalo, e `retry(postgres)` numa falha de Postgres.
 - O teste de integração do adapter Postgres prova que o primeiro report vence e o segundo toca 0 linhas, que um report com outro `project` ou `channel` toca 0 linhas, que um `occurred_at` sem partição toca 0 linhas sem erro, e que o `status` e o `updated_at` da Delivery não mudam.
 - O job `integration` ganha o teste ponta a ponta do primeiro critério, sem rede externa.
 - `make ci` passa, inclusive o `sqlc generate` sem diff e o drift do OpenAPI com a rota nova.
