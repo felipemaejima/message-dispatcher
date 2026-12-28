@@ -16,7 +16,7 @@ Steps, in order:
 1. **Spec**: write or update the change's spec in `docs/specs/` before any code.
 2. **TDD**: run the `tdd` skill; the implementation is written inside its red-green slices. Each test is a caller's intent: it names who acts (the system publishing to the queue, the recipient of a notification, using `GLOSSARY.md`'s terms once it exists), what they are trying to do, and asserts what they would observe.
 3. **Tests**: run `make test` and `make vet` on the whole module; both green.
-4. **Code review**: run the `code-review` skill on the change, fix every finding, and rerun step 3.
+4. **Code review**: run the `code-review` skill and Open Code Review's delegated review (`/open-code-review:delegate-review`, with `--from <base>` for a branch) on the change, fix every finding of both, and rerun step 3. The `ocr` CLI it calls lives on the host: `npm i -g @alibaba-group/open-code-review`.
 5. **Security review**: run the `security-review` skill on the change, fix every finding, and rerun step 3. A spec built as several tickets gets it once, on the integration branch, after the last code review fix.
 
 Done when the code matches its spec, `make test` and `make vet` are green, no code review or security finding is open, and every affected doc is updated.
