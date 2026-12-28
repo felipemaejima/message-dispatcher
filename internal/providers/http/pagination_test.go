@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -47,7 +48,7 @@ func listingRouter() *gin.Engine {
 				rows = append(rows, t)
 			}
 		}
-		p, err := newPage(c, rows, limit, func(t thing) string { return t.Name })
+		p, err := newPage(c, rows, limit, func(t thing) any { return t.Name })
 		if err != nil {
 			return err
 		}
@@ -59,15 +60,10 @@ func listingRouter() *gin.Engine {
 	return r
 }
 
-type thingPage struct {
-	Data       []thing `json:"data"`
-	NextCursor *string `json:"next_cursor"`
-}
-
-func list(t *testing.T, r http.Handler, query string) (*httptest.ResponseRecorder, thingPage) {
+func list(t *testing.T, r http.Handler, path, query string) (*httptest.ResponseRecorder, page[thing]) {
 	t.Helper()
-	w := do(r, httptest.NewRequest(http.MethodGet, "/v1/things?"+query, nil))
-	var p thingPage
+	w := do(r, httptest.NewRequest(http.MethodGet, path+"?"+query, nil))
+	var p page[thing]
 	if w.Code == http.StatusOK {
 		if err := json.Unmarshal(w.Body.Bytes(), &p); err != nil {
 			t.Fatalf("body %q is not a page: %v", w.Body.String(), err)
@@ -81,7 +77,7 @@ func TestIntegratedSystemWalksAListingByCursorUntilNull(t *testing.T) {
 	var names []string
 	query := url.Values{"color": {"red"}, "limit": {"2"}}
 	for range 10 {
-		w, p := list(t, r, query.Encode())
+		w, p := list(t, r, "/v1/things", query.Encode())
 		if w.Code != http.StatusOK {
 			t.Fatalf("status %d, body %s", w.Code, w.Body.String())
 		}
@@ -99,10 +95,10 @@ func TestIntegratedSystemWalksAListingByCursorUntilNull(t *testing.T) {
 	}
 }
 
-// firstCursor is the next_cursor of the first page of query.
-func firstCursor(t *testing.T, r http.Handler, query url.Values) string {
+// firstCursor is the next_cursor of the first page of path?query.
+func firstCursor(t *testing.T, r http.Handler, path string, query url.Values) string {
 	t.Helper()
-	w, p := list(t, r, query.Encode())
+	w, p := list(t, r, path, query.Encode())
 	if w.Code != http.StatusOK || p.NextCursor == nil {
 		t.Fatalf("status %d, body %s, want a page with next_cursor", w.Code, w.Body.String())
 	}
@@ -121,61 +117,83 @@ func wantValidation(t *testing.T, w *httptest.ResponseRecorder, query string) {
 
 func TestIntegratedSystemReusingACursorWithAnotherFilterGetsValidation(t *testing.T) {
 	r := listingRouter()
-	cur := firstCursor(t, r, url.Values{"color": {"red"}, "limit": {"2"}})
+	cur := firstCursor(t, r, "/v1/things", url.Values{"color": {"red"}, "limit": {"2"}})
 
 	for _, query := range []url.Values{
 		{"color": {"blue"}, "cursor": {cur}},
 		{"cursor": {cur}},
 		{"color": {"red"}, "size": {"big"}, "cursor": {cur}},
 	} {
-		w, _ := list(t, r, query.Encode())
+		w, _ := list(t, r, "/v1/things", query.Encode())
 		wantValidation(t, w, query.Encode())
 	}
 }
 
 func TestIntegratedSystemReusingACursorOnAnotherParentGetsValidation(t *testing.T) {
 	r := listingRouter()
-	w := do(r, httptest.NewRequest(http.MethodGet, "/v1/shelves/a/things?limit=1", nil))
-	var p thingPage
-	if err := json.Unmarshal(w.Body.Bytes(), &p); err != nil || p.NextCursor == nil {
-		t.Fatalf("status %d, body %s, want a page with next_cursor", w.Code, w.Body.String())
-	}
+	cur := firstCursor(t, r, "/v1/shelves/a/things", url.Values{"limit": {"1"}})
 
-	w = do(r, httptest.NewRequest(http.MethodGet, "/v1/shelves/b/things?cursor="+*p.NextCursor, nil))
+	w, _ := list(t, r, "/v1/shelves/b/things", url.Values{"cursor": {cur}}.Encode())
 
 	wantValidation(t, w, "cursor on another shelf")
 }
 
+func TestIntegratedSystemCannotReadThePathOrFiltersBackFromACursor(t *testing.T) {
+	cur := firstCursor(t, listingRouter(), "/v1/shelves/shelf-42/things", url.Values{"color": {"blue"}, "limit": {"1"}})
+
+	b, err := base64.RawURLEncoding.DecodeString(cur)
+	if err != nil {
+		t.Fatalf("cursor %q: %v", cur, err)
+	}
+	if s := string(b); strings.Contains(s, "shelf-42") || strings.Contains(s, "blue") {
+		t.Errorf("cursor carries the path or a filter in clear: %s", s)
+	}
+}
+
 func TestIntegratedSystemChangesTheLimitMidWalk(t *testing.T) {
 	r := listingRouter()
-	cur := firstCursor(t, r, url.Values{"color": {"red"}, "limit": {"2"}})
+	cur := firstCursor(t, r, "/v1/things", url.Values{"color": {"red"}, "limit": {"2"}})
 
-	w, p := list(t, r, url.Values{"color": {"red"}, "limit": {"3"}, "cursor": {cur}}.Encode())
+	w, p := list(t, r, "/v1/things", url.Values{"color": {"red"}, "limit": {"3"}, "cursor": {cur}}.Encode())
 
 	if w.Code != http.StatusOK || len(p.Data) != 3 || p.Data[0].Name != "t200" {
 		t.Errorf("status %d, body %s, want t200..t400", w.Code, w.Body.String())
 	}
 }
 
+// tamper rewrites the key of a cursor, the way a client forging one would.
+func tamper(t *testing.T, cur string, edit func(map[string]any)) string {
+	t.Helper()
+	b, _ := base64.RawURLEncoding.DecodeString(cur)
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatalf("cursor %q: %v", cur, err)
+	}
+	edit(m)
+	b, _ = json.Marshal(m)
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
 func TestIntegratedSystemSendingACursorThatDoesNotDecodeGetsValidation(t *testing.T) {
 	r := listingRouter()
-	b64 := base64.RawURLEncoding.EncodeToString
-	for _, cur := range []string{
+	cur := firstCursor(t, r, "/v1/things", url.Values{"limit": {"1"}})
+	for _, bad := range []string{
 		"not base64!",
-		b64([]byte("not json")),
-		b64([]byte(`{"f":"/v1/things?","k":5}`)),
-		b64([]byte(`{"f":"/v1/things?"}`)),
+		base64.RawURLEncoding.EncodeToString([]byte("not json")),
+		tamper(t, cur, func(m map[string]any) { m["k"] = 5 }),
+		tamper(t, cur, func(m map[string]any) { m["k"] = nil }),
+		tamper(t, cur, func(m map[string]any) { delete(m, "k") }),
 	} {
-		query := url.Values{"cursor": {cur}}.Encode()
-		w, _ := list(t, r, query)
+		query := url.Values{"cursor": {bad}}.Encode()
+		w, _ := list(t, r, "/v1/things", query)
 		wantValidation(t, w, query)
 	}
 }
 
-func TestIntegratedSystemGetsFiftyItemsWithoutALimitAndUpTo500WithOne(t *testing.T) {
+func TestIntegratedSystemGetsFiftyItemsByDefaultAndExactlyTheLimitItAsksFor(t *testing.T) {
 	r := listingRouter()
 	for query, want := range map[string]int{"": 50, "limit=": 50, "limit=1": 1, "limit=500": 500} {
-		w, p := list(t, r, query)
+		w, p := list(t, r, "/v1/things", query)
 		if w.Code != http.StatusOK || len(p.Data) != want || p.NextCursor == nil {
 			t.Errorf("?%s: status %d, %d items, next_cursor %v, want %d items and a next page", query, w.Code, len(p.Data), p.NextCursor, want)
 		}
@@ -185,13 +203,13 @@ func TestIntegratedSystemGetsFiftyItemsWithoutALimitAndUpTo500WithOne(t *testing
 func TestIntegratedSystemAskingForALimitOutsideOneTo500GetsValidation(t *testing.T) {
 	r := listingRouter()
 	for _, query := range []string{"limit=0", "limit=-1", "limit=501", "limit=abc", "limit=2.5", "limit=99999999999999999999"} {
-		w, _ := list(t, r, query)
+		w, _ := list(t, r, "/v1/things", query)
 		wantValidation(t, w, query)
 	}
 }
 
 func TestIntegratedSystemGetsAnEmptyLastPageWithoutTotal(t *testing.T) {
-	w, _ := list(t, listingRouter(), "color=green")
+	w, _ := list(t, listingRouter(), "/v1/things", "color=green")
 
 	if w.Code != http.StatusOK || w.Body.String() != `{"data":[],"next_cursor":null}` {
 		t.Errorf("status %d, body %s, want an empty page with next_cursor null", w.Code, w.Body.String())

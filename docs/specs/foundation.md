@@ -79,10 +79,11 @@ Valem para toda rota pública que as specs seguintes criarem. Nesta spec, a úni
 - Cursor opaco (keyset) em **toda** listagem:
   - `?limit=` com padrão 50 e máximo 500, e `?cursor=` com o cursor;
   - resposta `{"data": [...], "next_cursor": "…" | null}`, sem `total`.
-- `limit` fora de 1–500, ou que não é inteiro, responde 400 `validation`, sem ajuste silencioso ao teto.
+- `limit` fora de 1–500, ou que não é inteiro, responde 400 `validation`, sem ajuste silencioso ao teto. `limit` ou `cursor` vazio vale como ausente.
 - O cursor carrega os filtros da consulta, e um cursor usado com filtros diferentes, ou que não decodifica, responde 400 `validation`:
   - os filtros são o caminho do request e todos os parâmetros de query, menos `limit` e `cursor`. Então o cliente troca o `limit` no meio da varredura, mas não o filtro nem o recurso pai (`/groups/a/members` ≠ `/groups/b/members`);
   - o formato interno do cursor não é contrato. O cursor não é assinado: só dá a posição do keyset, e escopo e filtros vêm sempre do próprio request, nunca do cursor;
+  - os filtros viajam no cursor só como hash (SHA-256), porque o caminho pode carregar um `external_id`;
   - o `detail` do 400 nunca ecoa o cursor nem os filtros.
 - A ordem é de cada listagem: o histórico ordena por `occurred_at` desc, o cadastro pela chave asc.
 - Esta spec entrega a codificação do cursor e a leitura de `limit`/`cursor`, em `internal/providers/http/pagination.go`. A primeira listagem é `GET /v1/projects`, de `tenancy`.
