@@ -51,7 +51,7 @@ Se o gate de [`benchmark`](benchmark.md#constantes-e-atalhos-que-o-benchmark-dec
 | `data` | objeto opcional, com padrão `{}` |
 | `to` | opcional, de 0 a 1.000 Recipients, no formato da Direct message |
 
-- **Recipient**: a mesma regra da Direct message, pela mesma função: `external_id` até 255 caracteres e sem caractere de controle, rótulos de Address na regra de `address_label`, `save` exige `external_id`, e o mesmo `external_id` duas vezes no `to` recusa a Publication inteira. O `to` só leva Recipients, nunca Groups.
+- **Recipient**: a mesma regra da Direct message, pela mesma função: `external_id` até 255 caracteres e sem caractere de controle, rótulos de Address na regra de `address_label`, `save` exige `external_id`, e o mesmo `external_id` duas vezes no `to` recusa a Publication inteira. O `to` só leva Recipients, nunca Groups. A validação é a mesma, mas o uso dos `attributes` inline muda: a Direct message só os usa no `save`, e no Event eles valem para o envio, mesclados sobre o cadastro (ver [Dados do template](#dados-do-template)).
 - **Teto de elementos**: o `data` e os `attributes` de cada Recipient passam por `domain.CheckItemLimit` de [`templates`](templates.md#teto-de-elementos). Fora do teto, a validação falha (dead-letter `invalid`, com o caminho em `detail`).
 - **Tamanho**: até 1 MiB, como a Direct message. Acima disso, dead-letter `too_large`.
 - Um Event sem Flow é aceito e não gera envio. Não há catálogo de nomes.
@@ -180,7 +180,7 @@ O handler do Event só expande: ele não chama Provider. Ele faz o `save`, resol
 7. **Desfecho**: `ack`.
 
 - **Uma falha de Postgres** em qualquer passo devolve `retry(postgres)`.
-- **Uma falha ao publicar um lote** (confirm negativo, sem rota, timeout de 5 s no confirm) devolve `requeue`, que espera pelo menos 2 min sob `delayed-retry-type: all` e não gasta `delivery-limit`. A volta reexpande o Event inteiro. A conexão perdida segue o caminho de [`direct-message`](direct-message.md#topologia), e o `work` sai.
+- **Uma falha ao publicar um lote** (confirm negativo, sem rota, timeout de 5 s no confirm) devolve `requeue`, que deixa de servir só à sobra do SIGTERM. Ele espera pelo menos 2 min sob `delayed-retry-type: all` e não gasta `delivery-limit`. A volta reexpande o Event inteiro. A conexão perdida segue o caminho de [`direct-message`](direct-message.md#topologia), e o `work` sai.
 - **Desvio**: o [Modelo do histórico](https://github.com/felipemaejima/message-dispatcher/issues/16#issuecomment-8122291380) grava a linha de `publications` na mesma transação do `save`. Aqui são duas transações, cada uma pelo seu port: nenhuma transação atravessa um port ([`tenancy`](tenancy.md#audit_log)). O `save` vem antes, para que a Publication recusada pelo teto não deixe linha. A reexpansão refaz as duas, porque o merge é idempotente e a linha usa `ON CONFLICT DO NOTHING`.
 
 ### Audiência
@@ -244,7 +244,7 @@ O lote passa pelo pipeline da Publication: as regras de Attempt, o retry, o rate
 ### Ordem
 
 1. **Validação, Project e janela**, como na Publication.
-2. **Flow e versão**: uma query confere se o Flow de `flow.id` existe no Project, e o port `Templates` lê a versão por (`project`, `key`, `version`), inclusive de encarnação apagada.
+2. **Flow e versão**: uma query confere se o Flow de `flow.id` existe no Project, e o port `Templates` lê a versão por (`project`, `key`, `version`), inclusive de encarnação apagada. As versões nunca são apagadas, então uma versão inexistente só vem de um lote forjado: dead-letter `invalid`.
 3. **Estado atual**: os ids das Deliveries saem de `recipients` × Channels da versão, e as finais são puladas. Se todas são finais, `ack` sem escrita.
    - **Flow apagado**: toda Delivery não final do lote fica `skipped` com `flow_deleted`, numa transação, e o desfecho é `ack`. Não há leitura de Channel nem de Recipient.
 4. **Channels**: o cache de Channels resolve os Channels da versão.
@@ -372,8 +372,8 @@ Nenhuma variável nova. O comentário de `MESSAGES_QUEUE` cita as filas derivada
   - ticket 2: "Port `Publisher`" ganha a fila de destino, e "Topologia" aponta para a [Fila `bulk`](#fila-bulk);
   - ticket 3: na Publication, o `type` `event` aponta para cá, e sai a frase "até `flows`, um `type: event` vai para a dead-letter";
   - ticket 4: os "Motivos de dead-letter" ganham o [`too_large` por tipo](#too_large-por-tipo), "Colunas de outras specs" e o filtro `flow` apontam para cá, e sai a linha de `flows` de "Fora desta spec".
-- **`docs/specs/delivery-guarantees.md`** (tickets 2 e 3): o `Idempotency-Key` cita `POST /v1/events`, e sai a linha de `flows` de "Fora desta spec".
-- **`docs/specs/telemetry.md`** (tickets 2 e 3): o rótulo `queue`, `dispatcher_flow_runs_total` e `flow_run_id` entram nas listas; em "Poison", a `.dead` recebe o poison das duas filas, e o contador do `rabbitmq_prometheus` soma as duas; sai a linha de `flows` de "Fora desta spec".
+- **`docs/specs/delivery-guarantees.md`** (tickets 2 e 3): o `Idempotency-Key` cita `POST /v1/events`, o `requeue` da tabela do "Port `Consumer`" passa a cobrir também a falha ao publicar um lote na expansão, e sai a linha de `flows` de "Fora desta spec".
+- **`docs/specs/telemetry.md`** (tickets 2 e 3): o `consumer` do `/health` do `work` passa a exigir as duas filas consumindo; o rótulo `queue`, `dispatcher_flow_runs_total` e `flow_run_id` entram nas listas; em "Poison", a `.dead` recebe o poison das duas filas, e o contador do `rabbitmq_prometheus` soma as duas; sai a linha de `flows` de "Fora desta spec".
 - **`docs/specs/templates.md`** (tickets 1, 3 e 4): o soft delete aponta para o 409 daqui, a linha do `data` do Event em "Teto de elementos" aponta para o [Event](#na-fila), a Renderização cita o [`flow_batch`](#worker-o-flow_batch) como chamador, e saem as linhas de `flows` de "Fora desta spec".
 - **`docs/specs/recipients-groups.md`** (tickets 1, 3 e 4): a exclusão do Group aponta para o 409 daqui, o port `Recipients` cita a leitura com `attributes` e o port `Groups` cita a página da audiência, e saem as linhas de `flows` de "Fora desta spec".
 - **`docs/specs/foundation.md`** (ticket 2): "quem declara a fila" cita a `bulk` daqui.
@@ -404,10 +404,10 @@ Fora do v2: envio agendado, justiça entre Projects, prioridade estrita ou campo
   - a validação do Event: `name` fora da regra, `to` acima de 1.000, `external_id` repetido, `data` que não é objeto, e `data` com 1.001 elementos num array; e, na API, o 400 com `id` no body, o 403 para `manage` e o replay por `Idempotency-Key`;
   - as rotas de Flow: 403 para `publish`, 400 em `key`/`event` fora da regra e em `groups` repetido, 422 com o `field` para Template apagado e Group inexistente, 409 em `key` repetida, 404 de outro Project, `PATCH` sem mudança sem linha de auditoria, e as linhas de cada escrita;
   - a expansão: `save` antes da linha de `publications`; o `save` que estoura o teto vai para a dead-letter sem linha de `publications`; Event sem Flow dá `ack` só com o `save` e a Publication; um Flow `blocked` não emite e os outros seguem; o lote do `to` na fila normal e as páginas na `bulk`; a deduplicação `to` ∪ Groups com o `to` vencendo; a página exclui os `external_id` do `to`; uma falha ao publicar dá `requeue`; e o Flow run na reexpansão passa de `blocked` a `expanded`, mas não volta;
-  - o lote: `flow_deleted` sem leitura de Channel; cada linha da tabela do primeiro toque, inclusive `missing_data` por `recipient.*` e `render_failed`; o Recipient apagado entre a expansão e o lote dá `recipient_not_found`; os `attributes` inline sem `save` mesclados sobre o cadastro (o inline vence na chave que traz, `null` remove só no envio, e o cadastro não muda), um `required` `recipient.attributes.*` atendido só pelo inline, e o Recipient sem `external_id` vendo só o inline; o id da Delivery igual na reexpansão com páginas deslocadas; e os números do `data` saem como `int64`;
-  - o `Consumer` com um canal falso: as duas filas consumidas, o rótulo `queue` em cada desfecho, e o `retry(postgres)` numa fila pausando as duas;
+  - o lote: `flow_deleted` sem leitura de Channel; cada linha da tabela do primeiro toque, inclusive `missing_data` por `recipient.*` e `render_failed`; o Recipient apagado entre a expansão e o lote dá `recipient_not_found`; a Delivery `flow_deleted` guarda a `key` do Flow vinda do lote; uma Delivery adiada pelo bucket não é renderizada; um `render_failed` cancela a reserva dela; uma versão inexistente vai para a dead-letter `invalid`; os `attributes` inline sem `save` mesclados sobre o cadastro (o inline vence na chave que traz, `null` remove só no envio, e o cadastro não muda), um `required` `recipient.attributes.*` atendido só pelo inline, e o Recipient sem `external_id` vendo só o inline; o id da Delivery igual na reexpansão com páginas deslocadas; e os números do `data` saem como `int64`;
+  - o `Consumer` com um canal falso: as duas filas consumidas, o rótulo `queue` em cada desfecho, o `retry(postgres)` numa fila pausando as duas, e o `/health` com `consumer` em `failing` quando só uma fila consome;
   - o `too_large`: um `flow_batch` acima de 1 MiB é aceito, e um Event acima de 1 MiB vai para a dead-letter.
-- O teste de integração do adapter Postgres prova que a página da audiência deduplica membros de dois Groups e segue a ordem dos bytes, que um Group citado por um Flow não é apagado nem numa corrida com o `POST` do Flow, que um Template citado não é apagado, e que a escrita do Flow e a sua linha de `audit_log` entram juntas ou não entram.
+- O teste de integração do adapter Postgres prova que a página da audiência deduplica membros de dois Groups e segue a ordem dos bytes, que um membro acrescentado ao Group entre duas páginas do mesmo snapshot não aparece, que um Group citado por um Flow não é apagado nem numa corrida com o `POST` do Flow, que um Template citado não é apagado, e que a escrita do Flow e a sua linha de `audit_log` entram juntas ou não entram.
 - O teste de integração do adapter RabbitMQ prova que `serve` e `work` declaram a `bulk` com os mesmos argumentos da normal, e que um `reject` na `bulk` volta para a `bulk`.
 - O job `integration` ganha o teste ponta a ponta de Event → Flow → Delivery com o `fake`, com `to` e Group.
 - `make ci` passa, inclusive o `sqlc generate` sem diff e o drift do OpenAPI com as rotas novas.
