@@ -8,14 +8,17 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/felipemaejima/message-dispatcher/internal/application"
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
 	"github.com/felipemaejima/message-dispatcher/internal/ports"
 	"github.com/felipemaejima/message-dispatcher/internal/providers/consumers/rabbitmq"
+	httpapi "github.com/felipemaejima/message-dispatcher/internal/providers/http"
 	"github.com/felipemaejima/message-dispatcher/internal/providers/notifiers/resend"
 	"github.com/felipemaejima/message-dispatcher/internal/providers/postgres"
 )
@@ -24,20 +27,43 @@ import (
 var version = "dev"
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Getenv, os.Stdout, os.Stderr))
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	context.AfterFunc(ctx, stop) // a second signal kills the process
+	os.Exit(run(ctx, os.Args[1:], os.Getenv, os.Stdout, os.Stderr))
 }
 
-func run(args []string, getenv func(string) string, stdout, stderr io.Writer) int {
+// run dispatches the subcommand; ctx ends on SIGTERM or Ctrl-C.
+func run(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
 	if len(args) > 0 {
 		switch args[0] {
+		case "serve":
+			return serve(ctx, args[1:], getenv, stdout, stderr)
 		case "work":
-			return work(args[1:], getenv, stdout, stderr)
+			return work(ctx, args[1:], getenv, stdout, stderr)
 		case "migrate":
-			return migrate(args[1:], getenv, stdout, stderr)
+			return migrate(ctx, args[1:], getenv, stdout, stderr)
 		}
 	}
-	fmt.Fprintf(stderr, "dispatcher %s\nusage: dispatcher work|migrate\n", version)
+	fmt.Fprintf(stderr, "dispatcher %s\nusage: dispatcher work|migrate|serve\n", version)
 	return 2
+}
+
+// boot rejects flags (no subcommand has one yet) and a bad config; 0 means carry on.
+func boot(name string, args []string, stderr io.Writer, cfgErr error) int {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if cfgErr != nil {
+		fmt.Fprintln(stderr, cfgErr)
+		return 1
+	}
+	return 0
+}
+
+func newLogger(stdout io.Writer, level slog.Level) *slog.Logger {
+	return slog.New(slog.NewJSONHandler(stdout, &slog.HandlerOptions{Level: level}))
 }
 
 var logLevels = map[string]slog.Level{
@@ -89,30 +115,50 @@ func loadLogLevel(getenv func(string) string) (slog.Level, error) {
 	return level, nil
 }
 
-func work(args []string, getenv func(string) string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("work", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	if err := fs.Parse(args); err != nil {
-		return 2
+// serve runs the API on :8080 until ctx ends, then lets in-flight requests finish.
+func serve(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
+	level, err := loadLogLevel(getenv)
+	if code := boot("serve", args, stderr, err); code != 0 {
+		return code
 	}
 
-	cfg, err := loadWorkConfig(getenv)
-	if err != nil {
-		fmt.Fprintln(stderr, err)
+	logger := newLogger(stdout, level)
+	srv := &http.Server{Addr: ":8080", Handler: httpapi.New(logger), ReadHeaderTimeout: 10 * time.Second}
+	logger.Info("api started", "version", version, "addr", srv.Addr)
+
+	failed := make(chan error, 1)
+	go func() { failed <- srv.ListenAndServe() }()
+	select {
+	case err := <-failed:
+		logger.Error("api stopped", "error", err)
+		return 1
+	case <-ctx.Done():
+	}
+
+	// Under the 10 s Compose waits before SIGKILL.
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 9*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		logger.Error("api stopped", "error", err)
 		return 1
 	}
+	logger.Info("api stopped")
+	return 0
+}
 
-	logger := slog.New(slog.NewJSONHandler(stdout, &slog.HandlerOptions{Level: cfg.logLevel}))
+func work(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
+	cfg, err := loadWorkConfig(getenv)
+	if code := boot("work", args, stderr, err); code != 0 {
+		return code
+	}
+
+	logger := newLogger(stdout, cfg.logLevel)
 	logger.Info("worker started", "version", version, "queue", cfg.queue)
 
 	consumer := rabbitmq.NewConsumer(cfg.brokerURL, cfg.queue)
 	dispatcher := application.NewDispatcher(map[string]ports.Notifier{
 		"resend": resend.NewNotifier(cfg.resendAPIKey, cfg.emailFrom),
 	})
-
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
-	defer stop()
-	context.AfterFunc(ctx, stop) // a second signal kills the process
 
 	if err := consumer.Consume(ctx, handleV1(logger, dispatcher)); err != nil {
 		logger.Error("worker stopped", "error", err)
@@ -123,30 +169,19 @@ func work(args []string, getenv func(string) string, stdout, stderr io.Writer) i
 }
 
 // migrate applies the pending migrations and exits; no other subcommand migrates.
-func migrate(args []string, getenv func(string) string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("migrate", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	if err := fs.Parse(args); err != nil {
-		return 2
-	}
-
+func migrate(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
 	var errs []error
 	databaseURL := getenv("DATABASE_URL")
 	if databaseURL == "" {
 		errs = append(errs, errors.New("DATABASE_URL is required"))
 	}
 	level, err := loadLogLevel(getenv)
-	if err := errors.Join(append(errs, err)...); err != nil {
-		fmt.Fprintln(stderr, err)
-		return 1
+	if code := boot("migrate", args, stderr, errors.Join(append(errs, err)...)); code != 0 {
+		return code
 	}
 
-	logger := slog.New(slog.NewJSONHandler(stdout, &slog.HandlerOptions{Level: level}))
+	logger := newLogger(stdout, level)
 	logger.Info("migrate started", "version", version)
-
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
-	defer stop()
-	context.AfterFunc(ctx, stop) // a second signal kills the process
 
 	if err := postgres.Migrate(ctx, databaseURL); err != nil {
 		logger.Error("migrate failed", "error", err)

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"log/slog"
 	"strings"
@@ -18,7 +19,7 @@ func TestOperatorWithoutKnownSubcommandSeesUsageAndExitCode2(t *testing.T) {
 	for _, args := range [][]string{nil, {"bogus"}} {
 		var stdout, stderr bytes.Buffer
 
-		code := run(args, noEnv, &stdout, &stderr)
+		code := run(context.Background(), args, noEnv, &stdout, &stderr)
 
 		if code != 2 {
 			t.Errorf("args %v: exit %d, want 2", args, code)
@@ -33,17 +34,23 @@ func env(vars map[string]string) func(string) string {
 	return func(k string) string { return vars[k] }
 }
 
-func TestOperatorBootingWorkWithBadEnvSeesEveryProblemAtOnce(t *testing.T) {
-	var stdout, stderr bytes.Buffer
+func TestOperatorBootingWithBadEnvSeesEveryProblemAtOnce(t *testing.T) {
+	for subcommand, wants := range map[string][]string{
+		"serve":   {"LOG_LEVEL"},
+		"work":    {"RABBITMQ_BROKER_URL is required", "LOG_LEVEL"},
+		"migrate": {"DATABASE_URL is required", "LOG_LEVEL"},
+	} {
+		var stdout, stderr bytes.Buffer
 
-	code := run([]string{"work"}, env(map[string]string{"LOG_LEVEL": "loud"}), &stdout, &stderr)
+		code := run(context.Background(), []string{subcommand}, env(map[string]string{"LOG_LEVEL": "loud"}), &stdout, &stderr)
 
-	if code != 1 {
-		t.Errorf("exit %d, want 1", code)
-	}
-	for _, want := range []string{"RABBITMQ_BROKER_URL", "LOG_LEVEL"} {
-		if !strings.Contains(stderr.String(), want) {
-			t.Errorf("stderr %q does not mention %s", stderr.String(), want)
+		if code != 1 {
+			t.Errorf("%s: exit %d, want 1", subcommand, code)
+		}
+		for _, want := range wants {
+			if !strings.Contains(stderr.String(), want) {
+				t.Errorf("%s: stderr %q does not mention %s", subcommand, stderr.String(), want)
+			}
 		}
 	}
 }
@@ -146,26 +153,11 @@ func TestOperatorBootingWorkWithLogLevelOutsideTheFourNamesIsRefused(t *testing.
 	}
 }
 
-func TestOperatorMigratingWithBadEnvSeesEveryProblemAtOnce(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-
-	code := run([]string{"migrate"}, env(map[string]string{"LOG_LEVEL": "loud"}), &stdout, &stderr)
-
-	if code != 1 {
-		t.Errorf("exit %d, want 1", code)
-	}
-	for _, want := range []string{"DATABASE_URL is required", "LOG_LEVEL"} {
-		if !strings.Contains(stderr.String(), want) {
-			t.Errorf("stderr %q does not mention %s", stderr.String(), want)
-		}
-	}
-}
-
 func TestOperatorMigratingAnUnreachableDatabaseSeesTheFailureWithoutThePassword(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 
 	// Port 1 on loopback refuses at once: no network leaves the host.
-	code := run([]string{"migrate"}, env(map[string]string{"DATABASE_URL": "postgres://app:s3cret@127.0.0.1:1/app"}), &stdout, &stderr)
+	code := run(context.Background(), []string{"migrate"}, env(map[string]string{"DATABASE_URL": "postgres://app:s3cret@127.0.0.1:1/app"}), &stdout, &stderr)
 
 	if code != 1 {
 		t.Errorf("exit %d, want 1", code)
