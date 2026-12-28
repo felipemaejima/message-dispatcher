@@ -52,7 +52,7 @@ Um endpoint só, com semântica de readiness. O Compose tem um estado de health 
 ## Subcomando `healthcheck`
 
 - Lê `TELEMETRY_ADDR`, toma a porta e faz `GET http://127.0.0.1:<porta>/health`, com timeout de 3 s (as duas checagens de 1 s e folga). Sai com 0 no 200 e com 1 em qualquer outro caso, sem imprimir nada.
-- Só precisa de `TELEMETRY_ADDR`, que o `compose.yml` declara no `environment:` de `api` e `worker` (`TELEMETRY_ADDR: ${TELEMETRY_ADDR:-}`), os dois serviços que a leem. Não lê `DATABASE_URL` nem as outras obrigatórias de `serve`/`work`.
+- Só precisa de `TELEMETRY_ADDR`, que o `compose.yml` declara no `environment:` de `api` e `worker` (`TELEMETRY_ADDR: ${TELEMETRY_ADDR:-}`), os dois serviços que a leem. Vazia vale o padrão. Não lê `DATABASE_URL` nem as outras obrigatórias de `serve`/`work`.
 - Entra no `switch` de `cmd/main.go`, como [`foundation`](foundation.md#binário-e-subcomandos) previa.
 
 ## Compose

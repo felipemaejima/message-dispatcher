@@ -339,7 +339,7 @@ O teste de integração do Resend continua enviando um e-mail real e passa a mon
 
 ## Compose e CI
 
-- **`compose.yml`**: o `worker` recebe `DATABASE_URL`, `CREDENTIALS_KEY: ${CREDENTIALS_KEY:?}`, `CREDENTIALS_KEY_PREVIOUS: ${CREDENTIALS_KEY_PREVIOUS:-}` e `HISTORY_RETENTION_DAYS: ${HISTORY_RETENTION_DAYS:-}`, e `api` e `worker` recebem `MESSAGES_QUEUE`.
+- **`compose.yml`**: o `worker` recebe `DATABASE_URL`, `CREDENTIALS_KEY: ${CREDENTIALS_KEY:?}`, `CREDENTIALS_KEY_PREVIOUS: ${CREDENTIALS_KEY_PREVIOUS:-}` e `HISTORY_RETENTION_DAYS: ${HISTORY_RETENTION_DAYS:-}` (vazia vale o padrão), e `api` e `worker` recebem `MESSAGES_QUEUE`.
 - **Job `integration`**: ganha o teste ponta a ponta. Ele cria uma Instance key pela mesma função do `instance-key create`, contra o `DATABASE_URL`, e segue pela API real: Project, Project key `admin`, Channel `fake`, `POST /v1/direct-messages` com dois Recipients (um com Address no rótulo do Channel, outro só com Address em outro rótulo) e espera até as Deliveries ficarem `sent` e `skipped`. Ganha também os testes do adapter Postgres do histórico e do adapter RabbitMQ (confirm, `mandatory`, dead-letter com o header).
 
 ## OpenAPI e erros
