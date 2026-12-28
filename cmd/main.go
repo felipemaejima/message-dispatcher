@@ -146,6 +146,7 @@ func migrate(args []string, getenv func(string) string, stdout, stderr io.Writer
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
+	context.AfterFunc(ctx, stop) // a second signal kills the process
 
 	if err := postgres.Migrate(ctx, databaseURL); err != nil {
 		logger.Error("migrate failed", "error", err)

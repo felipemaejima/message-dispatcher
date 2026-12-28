@@ -17,12 +17,12 @@ import (
 // all: keeps go:embed compiling while migrations/ holds only .gitkeep.
 //
 //go:embed all:migrations
-var embedded embed.FS
+var migrationsFS embed.FS
 
 // Migrate applies the pending migrations, holding a session lock so two migrate
 // runs against the same database take turns.
 func Migrate(ctx context.Context, databaseURL string) error {
-	migrations, err := fs.Sub(embedded, "migrations")
+	migrations, err := fs.Sub(migrationsFS, "migrations")
 	if err != nil {
 		return err
 	}
@@ -64,7 +64,11 @@ func ensureVersionTable(ctx context.Context, db *sql.DB, locker lock.SessionLock
 	if err != nil {
 		return err
 	}
-	exists, err := store.(database.StoreExtender).TableExists(ctx, conn) // the postgres store has it
+	extender, ok := store.(database.StoreExtender)
+	if !ok {
+		return errors.New("goose postgres store cannot check the version table")
+	}
+	exists, err := extender.TableExists(ctx, conn)
 	if err != nil || exists {
 		return err
 	}

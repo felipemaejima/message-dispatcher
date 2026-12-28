@@ -39,7 +39,7 @@ func freshDatabase(t *testing.T) string {
 	return u.String()
 }
 
-func TestOperatorMigratingAnEmptyDatabaseGetsTheVersionTableAtVersionZero(t *testing.T) {
+func TestOperatorsMigratingAnEmptyDatabaseAtOnceGetTheVersionTableAtVersionZero(t *testing.T) {
 	databaseURL := freshDatabase(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -53,11 +53,11 @@ func TestOperatorMigratingAnEmptyDatabaseGetsTheVersionTableAtVersionZero(t *tes
 	wg.Wait()
 	for i, err := range errs {
 		if err != nil {
-			t.Errorf("migrate %d: %v", i, err)
+			t.Errorf("erro no migrate %d: %v", i, err)
 		}
 	}
 	if err := Migrate(ctx, databaseURL); err != nil {
-		t.Errorf("second migrate: %v", err)
+		t.Errorf("erro no migrate seguinte: %v", err)
 	}
 
 	db, err := sql.Open("pgx", databaseURL)
@@ -67,9 +67,9 @@ func TestOperatorMigratingAnEmptyDatabaseGetsTheVersionTableAtVersionZero(t *tes
 	defer db.Close()
 	var rows, version int
 	if err := db.QueryRow("SELECT count(*), max(version_id) FROM goose_db_version").Scan(&rows, &version); err != nil {
-		t.Fatalf("version table: %v", err)
+		t.Fatalf("erro lendo a tabela de versão: %v", err)
 	}
 	if rows != 1 || version != 0 {
-		t.Errorf("got %d rows at version %d, want 1 row at version 0", rows, version)
+		t.Errorf("%d linhas na versão %d, quer 1 linha na versão 0", rows, version)
 	}
 }

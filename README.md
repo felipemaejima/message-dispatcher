@@ -126,9 +126,16 @@ RabbitMQ de um `make up` antigo guarda a fila como clássica, e o `work` falha c
 `PRECONDITION_FAILED`: rode `make down` e `make up` de novo.
 
 O binário tem um subcomando por papel (`dispatcher work`, `dispatcher migrate`); sem
-subcomando, imprime o uso e sai com 2. A config vem só do ambiente: faltando variável obrigatória, o boot
-falha listando todas. O log sai em JSON no stdout (`slog`), sem o corpo da mensagem.
+subcomando, imprime o uso e sai com 2. A config vem só do ambiente: faltando variável
+obrigatória, o boot falha listando todas. O log sai em JSON no stdout (`slog`), sem o corpo da mensagem.
 No SIGTERM, o `work` termina a mensagem em andamento e sai.
+
+Em outro terminal:
+
+```bash
+make publish   # publica o payload.json na fila
+make peek      # mostra quantas mensagens estão na fila
+```
 
 ### Migrations
 
@@ -148,12 +155,9 @@ em SQL, só para frente (`-- +goose Up`), com prefixo de zeros à esquerda
   antigo) só entra no release seguinte, depois que nenhum binário em uso depende do
   que sai.
 
-Em outro terminal:
-
-```bash
-make publish   # publica o payload.json na fila
-make peek      # mostra quantas mensagens estão na fila
-```
+O teste de integração do `migrate` cria e apaga um banco próprio no servidor do
+`DATABASE_URL`, e é pulado sem ela: o `make up` ainda não sobe Postgres, então
+aponte-a para um à mão.
 
 ### Comandos disponíveis
 
@@ -239,8 +243,8 @@ Crie uma pasta em `internal/providers/consumers/<nome>/` implementando a interfa
 | `RESEND_API_KEY` | Chave de API do Resend. Só do v1; sem ela o `work` sobe e o Resend recusa o envio |
 | `EMAIL_FROM` | Domínio verificado para envio de e-mails (ex: `email@seudominio.com`). Só do v1, opcional como a anterior |
 | `RABBITMQ_BROKER_URL` | URL de conexão com o RabbitMQ (formato AMQP), obrigatória no `work` |
-| `DATABASE_URL` | URL de conexão com o Postgres (`postgres://usuario:senha@host:5432/banco`), obrigatória no `migrate` |
 | `MESSAGES_QUEUE` | Nome da fila a ser consumida (padrão `messages`) |
+| `DATABASE_URL` | URL de conexão com o Postgres (`postgres://usuario:senha@host:5432/banco`), obrigatória no `migrate` |
 | `LOG_LEVEL` | Nível do log: `debug`, `info`, `warn` ou `error` (padrão `info`) |
 
 ---
