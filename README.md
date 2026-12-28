@@ -280,7 +280,7 @@ O teste de integração do `migrate` cria e apaga um banco próprio no servidor 
 As queries ficam em `internal/providers/postgres/queries/`, e o sqlc gera o Go delas em
 `internal/providers/postgres/db/`, lendo o schema das migrations. Mudou query ou
 migration, rode `make sqlc` e commite o gerado: o `make ci` falha se ele estiver velho.
-O processo abre um `pgxpool` só, a partir do `DATABASE_URL`.
+O `instance-key` abre um `pgxpool` só por processo, a partir do `DATABASE_URL`.
 
 ### Comandos disponíveis
 
@@ -370,7 +370,7 @@ Crie uma pasta em `internal/providers/consumers/<nome>/` implementando a interfa
 | `API_BIND` | Interface em que a API é publicada (padrão `127.0.0.1`; `0.0.0.0` abre para a rede, sem TLS) |
 | `BROKER_BIND` | Interface em que o AMQP é publicado (padrão `127.0.0.1`) |
 | `POSTGRES_PASSWORD`, `RABBITMQ_PASSWORD` | Senhas da infra, obrigatórias no `compose.yml`; o `make up` usa `app` |
-| `DATABASE_URL` | Montada pelo `compose.yml` (`postgres://app:<senha>@postgres:5432/app`), sem sobrescrita: o Postgres é sempre o interno. Não vai no `.env`. Obrigatória no `migrate` fora do Compose |
+| `DATABASE_URL` | Montada pelo `compose.yml` (`postgres://app:<senha>@postgres:5432/app`), sem sobrescrita: o Postgres é sempre o interno. Não vai no `.env`. Obrigatória no `migrate` e no `instance-key` fora do Compose |
 | `RABBITMQ_BROKER_URL` | Opcional: sobrescreve a URL do RabbitMQ que o `compose.yml` monta (`amqp://app:<senha>@rabbitmq:5672/`). Obrigatória no `work` fora do Compose |
 | `MESSAGES_QUEUE` | Nome da fila a ser consumida (padrão `messages`) |
 | `LOG_LEVEL` | Nível do log: `debug`, `info`, `warn` ou `error` (padrão `info`) |

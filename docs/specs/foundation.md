@@ -119,7 +119,7 @@ Valem para toda rota pública que as specs seguintes criarem. Nesta spec, a úni
   - `lock.NewPostgresSessionLocker` contra dois `migrate` concorrentes, e `-- +goose NO TRANSACTION` quando necessário;
   - prefixos com zeros à esquerda (`001_`), porque o sqlc lê o schema em ordem lexicográfica;
   - as partições diárias nascem do job do `work` (`direct-message`), não de migration, então o sqlc só vê a tabela pai.
-- **Esta spec não cria tabela**: a primeira migration é de `tenancy`. O `migrate` com zero migrations conecta, garante a tabela de versão do goose e sai com 0.
+- **Esta spec não cria tabela**: a primeira migration é de `tenancy`. Até ela chegar, o `migrate` com zero migrations conectava, garantia a tabela de versão do goose e saía com 0.
   - o provider do goose recusa zero fontes (`ErrNoMigrations`), então, nesse caso, o `migrate` cria a tabela de versão com a linha de versão 0 pelo próprio store do goose, sob o mesmo `SessionLocker`. Uma migration placeholder queimaria a versão `001_` de `tenancy`. O desvio saiu com a primeira migration, de `tenancy`;
   - o `embed.FS` embutia `all:migrations`, e um `.gitkeep` mantinha o diretório no git e o `go:embed` compilando sem nenhum `.sql`; com o `001_`, ambos saíram e o embed lê `migrations/*.sql`.
 - **Expand/contract**: toda migration é compatível com o binário anterior, porque o `migrate` roda com a versão antiga ainda de pé, e o que é destrutivo só entra no release seguinte. A regra fica escrita no README, para quem contribui.
