@@ -181,7 +181,7 @@ O Go continua em container `golang:1.26`, sem nada além de Docker no host.
 | `make logs` | acompanha os logs dos serviços |
 | `make migrate` | roda o serviço `migrate` (`run --rm`) |
 | `make test` | testes unitários (`-short`, sem rede) |
-| `make test-integration` | testes de integração dos adapters, rodados na rede do Compose, com `--env-file .env` |
+| `make test-integration` | testes de integração dos adapters, rodados na rede do Compose, com `--env-file .env` e as URLs que o `compose.yml` monta (as do `.env`, se definidas), para que nenhum teste pule por URL vazia |
 | `make vet`, `make tidy`, `make build`, `make shell`, `make clean` | como hoje |
 | `make ci` | tudo o que o job `check` roda, na mesma ordem (ver [CI](#ci)) |
 

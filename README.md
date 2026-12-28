@@ -32,7 +32,9 @@ O projeto segue a **Arquitetura Hexagonal (Ports & Adapters)**: o domínio e a l
 
 ```
 message-dispatcher/
-├── docker-compose.yml                      # Ambiente local (RabbitMQ)
+├── compose.yml                             # Prod: infra, migrate e worker pela imagem publicada
+├── compose.dev.yml                         # Overlay de dev: build do fonte, portas no localhost
+├── Dockerfile                              # Imagem distroless do binário
 ├── .github/                                # CI (job check) e Dependabot
 ├── Makefile                                # Comandos de desenvolvimento
 ├── cmd/
@@ -110,32 +112,73 @@ cd message-dispatcher
 cp .env.example .env
 ```
 
-Preencha `RESEND_API_KEY` e `EMAIL_FROM`, sem aspas: o `--env-file` do Docker as manteria no valor. Os valores de RabbitMQ já vêm apontando
-para o `docker-compose.yml`.
+Para entregar de verdade, preencha `RESEND_API_KEY` e `EMAIL_FROM`, sem aspas: o
+`--env-file` do Docker as manteria no valor. O resto já serve para o dev: o `make up`
+usa as senhas `app` e a imagem `dev` quando o `.env` as deixa vazias.
 
-### 3. Suba o ambiente e rode
+### 3. Suba o ambiente
 
 ```bash
-make up    # sobe o RabbitMQ
-make run   # roda o subcomando work, com o .env
+make up
 ```
 
-O `work` declara a fila (quorum queue) ao subir e fica aguardando mensagens. Rode-o
-antes do `make publish`: sem a fila declarada, a mensagem publicada se perde. Um
-RabbitMQ de um `make up` antigo guarda a fila como clássica, e o `work` falha com
-`PRECONDITION_FAILED`: rode `make down` e `make up` de novo.
+O `make up` empilha `compose.yml` e `compose.dev.yml`, constrói a imagem do fonte e
+espera o Postgres e o RabbitMQ `healthy`, o `migrate` concluído e o `worker` de pé.
+Mudou código, rode de novo: não há hot reload.
+
+O `work` declara a fila (quorum queue) ao subir e fica aguardando mensagens. Para
+publicar uma mensagem v1, use o management em http://localhost:15672 (`app` / `app`):
+**Queues and Streams** → `messages` → **Publish message**, com o conteúdo do
+`payload.json` (troque o `channel` por `resend`). `make logs` mostra o `worker`
+recebendo e entregando.
 
 O binário tem um subcomando por papel (`dispatcher work`, `dispatcher migrate`); sem
 subcomando, imprime o uso e sai com 2. A config vem só do ambiente: faltando variável
 obrigatória, o boot falha listando todas. O log sai em JSON no stdout (`slog`), sem o corpo da mensagem.
 No SIGTERM, o `work` termina a mensagem em andamento e sai.
 
-Em outro terminal:
+Os dados ficam em volumes nomeados e sobrevivem ao `make down`. Para zerar o
+ambiente (por exemplo, quando uma spec nova muda os argumentos da fila e o `work`
+falha com `PRECONDITION_FAILED`):
 
 ```bash
-make publish   # publica o payload.json na fila
-make peek      # mostra quantas mensagens estão na fila
+docker compose -f compose.yml -f compose.dev.yml down -v
 ```
+
+### Em produção
+
+O prod usa só o `compose.yml`, com a imagem publicada no GHCR. Ele é seguro por
+padrão:
+
+- não há senha padrão: o Compose recusa subir sem `POSTGRES_PASSWORD`,
+  `RABBITMQ_PASSWORD` e `DISPATCHER_VERSION`, que fixa a versão e impede que um
+  `pull` traga uma migration nova sem querer;
+- Postgres e management nunca são publicados no host;
+- o AMQP (5672) é publicado só em `BROKER_BIND`, `127.0.0.1` por padrão. Com
+  `0.0.0.0`, a fila direta fica aberta para a rede, por decisão de quem opera.
+
+```bash
+curl -O https://raw.githubusercontent.com/felipemaejima/message-dispatcher/main/compose.yml
+curl -o .env https://raw.githubusercontent.com/felipemaejima/message-dispatcher/main/.env.example
+# preencha DISPATCHER_VERSION e as senhas (openssl rand -hex 32)
+docker compose pull && docker compose up -d
+```
+
+Para atualizar, troque o `DISPATCHER_VERSION` e repita o último comando: o `migrate`
+roda antes do `worker` novo subir. As senhas entram nas URLs que o `compose.yml` monta,
+sem escape: use as hexadecimais. Para Postgres ou RabbitMQ gerenciado, defina
+`DATABASE_URL` ou `RABBITMQ_BROKER_URL` no `.env`, o que sobrescreve a URL montada.
+
+O TLS fica fora do Compose: ponha um proxy reverso (Caddy, nginx, Traefik) na frente
+da API. O TLS do broker é de quem opera.
+
+**Backup** do Postgres, com a instância no ar:
+
+```bash
+docker compose exec -T postgres pg_dump -U app app > backup.sql
+```
+
+Ou, com a instância parada, um snapshot do volume `postgres`.
 
 ### Migrations
 
@@ -156,8 +199,7 @@ em SQL, só para frente (`-- +goose Up`), com prefixo de zeros à esquerda
   que sai.
 
 O teste de integração do `migrate` cria e apaga um banco próprio no servidor do
-`DATABASE_URL`, e é pulado sem ela: o `make up` ainda não sobe Postgres, então
-aponte-a para um à mão.
+`DATABASE_URL`, o Postgres do `make up`.
 
 ### Comandos disponíveis
 
@@ -165,18 +207,19 @@ aponte-a para um à mão.
 
 | Comando | Descrição |
 |---|---|
-| `make up` / `make down` | Sobe / derruba o RabbitMQ |
-| `make run` | Roda o subcomando `work` com o `.env` |
-| `make publish` | Publica `payload.json` na fila |
-| `make peek` | Conta mensagens na fila |
-| `make logs` | Logs do RabbitMQ |
+| `make up` | Sobe infra, `migrate` e `worker`, construídos do fonte |
+| `make down` | Derruba o ambiente (os volumes ficam) |
+| `make logs` | Acompanha os logs dos serviços |
+| `make migrate` | Roda o `migrate` |
 | `make test` | Testes unitários (sem rede) |
-| `make test-integration` | Testes de integração (envia e-mail real) |
+| `make test-integration` | Testes de integração na rede do Compose (exige `make up`; com `RESEND_API_KEY`, envia e-mail real) |
 | `make ci` | Roda localmente o que o job `check` do CI roda |
 | `make build` | Compila o binário local |
 | `make shell` | Shell no container Go |
 
-A UI de gerenciamento do RabbitMQ fica em http://localhost:15672 (`app` / `app`).
+O Go do `Makefile` roda em container `golang:1.26`, fora da rede do host. Só o
+`make test-integration` entra na rede do Compose, com o `.env` e as URLs que o
+`compose.yml` monta (ou as do `.env`, se definidas).
 
 ---
 
@@ -239,13 +282,15 @@ Crie uma pasta em `internal/providers/consumers/<nome>/` implementando a interfa
 
 | Variável | Descrição |
 |---|---|
-| `ENVIRONMENT` | Ambiente de execução (`development`, `production`) |
+| `DISPATCHER_VERSION` | Tag da imagem no `compose.yml`, obrigatória. Vazia até a `v2.0.0`, sem imagem publicada: o `make up` usa `dev` |
+| `BROKER_BIND` | Interface em que o AMQP é publicado (padrão `127.0.0.1`) |
+| `POSTGRES_PASSWORD`, `RABBITMQ_PASSWORD` | Senhas da infra, obrigatórias no `compose.yml`; o `make up` usa `app` |
+| `DATABASE_URL` | Opcional: sobrescreve a URL do Postgres que o `compose.yml` monta (`postgres://app:<senha>@postgres:5432/app`), para serviço gerenciado. Obrigatória no `migrate` fora do Compose |
+| `RABBITMQ_BROKER_URL` | Opcional: sobrescreve a URL do RabbitMQ que o `compose.yml` monta (`amqp://app:<senha>@rabbitmq:5672/`). Obrigatória no `work` fora do Compose |
+| `MESSAGES_QUEUE` | Nome da fila a ser consumida (padrão `messages`) |
+| `LOG_LEVEL` | Nível do log: `debug`, `info`, `warn` ou `error` (padrão `info`) |
 | `RESEND_API_KEY` | Chave de API do Resend. Só do v1; sem ela o `work` sobe e o Resend recusa o envio |
 | `EMAIL_FROM` | Domínio verificado para envio de e-mails (ex: `email@seudominio.com`). Só do v1, opcional como a anterior |
-| `RABBITMQ_BROKER_URL` | URL de conexão com o RabbitMQ (formato AMQP), obrigatória no `work` |
-| `MESSAGES_QUEUE` | Nome da fila a ser consumida (padrão `messages`) |
-| `DATABASE_URL` | URL de conexão com o Postgres (`postgres://usuario:senha@host:5432/banco`), obrigatória no `migrate` |
-| `LOG_LEVEL` | Nível do log: `debug`, `info`, `warn` ou `error` (padrão `info`) |
 
 ---
 

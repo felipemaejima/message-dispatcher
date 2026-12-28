@@ -1,0 +1,73 @@
+# Prod, seguro por padrao: sem senha padrao, sem Postgres nem management publicados.
+# Dev: o Makefile empilha o compose.dev.yml por cima.
+
+x-logging: &logging
+  driver: local # o json-file padrao nao rotaciona
+
+x-dispatcher: &dispatcher
+  image: ghcr.io/felipemaejima/message-dispatcher:${DISPATCHER_VERSION:?defina DISPATCHER_VERSION}
+  env_file:
+    - path: .env
+      required: false
+  logging: *logging
+
+services:
+  postgres:
+    image: postgres:19
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_DB: app
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD}
+    volumes:
+      - postgres:/var/lib/postgresql
+    healthcheck:
+      # -h: o servidor temporario do init so escuta no socket, nao conta como pronto
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "app", "-d", "app"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+    logging: *logging
+
+  rabbitmq:
+    image: rabbitmq:4.3-management
+    hostname: rabbitmq # o diretorio de dados leva o nome do no
+    environment:
+      RABBITMQ_DEFAULT_USER: app
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?defina RABBITMQ_PASSWORD}
+    ports:
+      - "${BROKER_BIND:-127.0.0.1}:5672:5672"
+    volumes:
+      - rabbitmq:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+    logging: *logging
+
+  migrate:
+    <<: *dispatcher
+    command: migrate
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgres://app:${POSTGRES_PASSWORD}@postgres:5432/app}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  worker:
+    <<: *dispatcher
+    command: work
+    environment:
+      RABBITMQ_BROKER_URL: ${RABBITMQ_BROKER_URL:-amqp://app:${RABBITMQ_PASSWORD}@rabbitmq:5672/}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    stop_grace_period: 30s
+    restart: unless-stopped
+
+volumes:
+  postgres:
+  rabbitmq:

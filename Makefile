@@ -1,17 +1,21 @@
-COMPOSE := docker compose
-QUEUE   ?= messages
-ADMIN   := $(COMPOSE) exec -T rabbitmq rabbitmqadmin --username app --password app --non-interactive
+COMPOSE := docker compose -f compose.yml -f compose.dev.yml
+
+# Valor do shell, senao o do .env, senao o padrao: vazio no .env conta como ausente.
+env = $(or $($(1)),$(shell sed -n 's/^$(1)=//p' .env 2>/dev/null),$(2))
+
+# O ${...:?} do compose.yml e avaliado antes do overlay: o dev precisa dos padroes.
+export POSTGRES_PASSWORD  := $(call env,POSTGRES_PASSWORD,app)
+export RABBITMQ_PASSWORD  := $(call env,RABBITMQ_PASSWORD,app)
+export DISPATCHER_VERSION := $(call env,DISPATCHER_VERSION,dev)
 
 # Toolchain Go roda em container: nao precisa de Go instalado na maquina.
-# --network host: o app alcanca o RabbitMQ em localhost:5672, igual ao .env
 # -u: arquivos gerados saem com o seu usuario, nao root
 # GOPATH/GOCACHE em .cache/: cache persiste entre runs, sem volume nomeado
-DOCKER_GO := docker run --rm -t --network host \
+DOCKER_GO := docker run --rm -t \
 		-v "$(PWD)":/app -w /app \
 		-u $(shell id -u):$(shell id -g) \
 		-e GOPATH=/app/.cache/gopath -e GOCACHE=/app/.cache/gobuild
 GO        := $(DOCKER_GO) golang:1.26 go
-GO_LAMBDA := $(DOCKER_GO) -e GOOS=linux -e GOARCH=arm64 -e CGO_ENABLED=0 golang:1.26 go
 
 .DEFAULT_GOAL := help
 
@@ -20,31 +24,29 @@ help: ## Lista os comandos
 
 # --- ambiente ---------------------------------------------------------------
 
-up: ## Sobe o RabbitMQ (o 'work' declara a fila)
-	$(COMPOSE) up -d --wait
+up: ## Sobe infra, migrate e worker, construidos do fonte
+	$(COMPOSE) up -d --build --wait
 
-down: ## Derruba o RabbitMQ (apaga os dados)
+down: ## Derruba o ambiente (os volumes ficam)
 	$(COMPOSE) down
 
-logs: ## Acompanha os logs do RabbitMQ
-	$(COMPOSE) logs -f rabbitmq
+logs: ## Acompanha os logs dos servicos
+	$(COMPOSE) logs -f
 
-publish: ## Publica payload.json na fila
-	$(ADMIN) publish message --routing-key $(QUEUE) --payload-file - < payload.json
-
-peek: ## Mostra quantas mensagens estao na fila
-	$(COMPOSE) exec -T rabbitmq rabbitmqctl list_queues name messages
+migrate: ## Roda o migrate
+	$(COMPOSE) run --rm migrate
 
 # --- go (tudo em container) -------------------------------------------------
-
-run: ## Roda o subcomando work local, com o .env (consumer RabbitMQ)
-	$(DOCKER_GO) --env-file .env golang:1.26 go run ./cmd work
 
 test: ## Testes unitarios (sem rede, sem e-mail real)
 	$(GO) test -short ./...
 
-test-integration: ## Testes de integracao (exige 'make up' + envia e-mail de verdade)
-	$(DOCKER_GO) --env-file .env golang:1.26 go test ./...
+# Na rede do Compose, com as URLs que o compose.yml monta, salvo se o .env as define.
+test-integration: ## Testes de integracao (exige 'make up'; com RESEND_API_KEY, envia e-mail real)
+	$(DOCKER_GO) --network $$($(COMPOSE) config | sed -n 's/^name: //p')_default --env-file .env \
+		-e DATABASE_URL='$(call env,DATABASE_URL,postgres://app:$(POSTGRES_PASSWORD)@postgres:5432/app)' \
+		-e RABBITMQ_BROKER_URL='$(call env,RABBITMQ_BROKER_URL,amqp://app:$(RABBITMQ_PASSWORD)@rabbitmq:5672/)' \
+		golang:1.26 go test ./...
 
 vet: ## Analise estatica
 	$(GO) vet ./...
@@ -67,13 +69,10 @@ deps: ## Baixa as dependencias
 build: ## Compila o binario local
 	$(GO) build -o bin/dispatcher ./cmd
 
-build-lambda: ## Compila o bootstrap do Lambda (arm64/Graviton) - Fase 2
-	$(GO_LAMBDA) build -tags lambda.norpc -o bin/bootstrap ./cmd/lambda
-
 shell: ## Abre um shell no container Go
 	$(DOCKER_GO) -i golang:1.26 bash
 
 clean: ## Limpa binarios e cache de build
 	rm -rf bin .cache
 
-.PHONY: help up down logs publish peek run test test-integration vet tidy deps build build-lambda shell clean
+.PHONY: help up down logs migrate test test-integration vet tidy deps build shell clean

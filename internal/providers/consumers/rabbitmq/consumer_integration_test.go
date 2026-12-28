@@ -141,7 +141,12 @@ func TestWorkerStoppingFinishesTheMessageInFlightAndLeavesTheRestQueued(t *testi
 	if handled != 1 {
 		t.Errorf("handler chamado %d vezes, esperado 1", handled)
 	}
-	if ready := waitQueue(t, conn, queue); ready != 1 {
-		t.Errorf("%d mensagens prontas na fila, esperado 1 (a primeira com ack, a segunda devolvida)", ready)
+	// The quorum queue applies the requeue after the channel closes, not before.
+	deadline := time.Now().Add(5 * time.Second)
+	for ready := waitQueue(t, conn, queue); ready != 1; ready = waitQueue(t, conn, queue) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d mensagens prontas na fila, esperado 1 (a primeira com ack, a segunda devolvida)", ready)
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 }
