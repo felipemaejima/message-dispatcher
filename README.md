@@ -105,7 +105,7 @@ cd message-dispatcher
 cp .env.example .env
 ```
 
-Preencha `RESEND_API_KEY` e `EMAIL_FROM`. Os valores de RabbitMQ já vêm apontando
+Preencha `RESEND_API_KEY` e `EMAIL_FROM`, sem aspas: o `--env-file` do Docker as manteria no valor. Os valores de RabbitMQ já vêm apontando
 para o `docker-compose.yml`.
 
 ### 3. Suba o ambiente e rode
