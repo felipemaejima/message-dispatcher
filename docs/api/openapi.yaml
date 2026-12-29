@@ -512,10 +512,31 @@ paths:
         num Address vazio, external_id em save true sem external_id, e required no Recipient
         sem external_id nem addresses. 413 payload-too-large para um body acima de 1 MiB ou um
         objeto carimbado acima de 1 MiB. 500 internal se o broker nao confirma em 5 s, recusa
-        ou nao tem rota: repetir e seguro para o broker, mas, sem Idempotency-Key (que chega
-        com delivery-guarantees), pode duplicar a Publication.
+        ou nao tem rota, ou se o Postgres das Idempotency-Keys esta fora: repetir e seguro para
+        o broker, mas, sem Idempotency-Key, pode duplicar a Publication.
+
+        Idempotency-Key (draft IETF httpapi-idempotency-key-header), opcional: a chave vale
+        24 h a partir da primeira requisicao, no Project da chave. Depois da validacao (400) e
+        do teste de 1 MiB (413), a chave nova publica o objeto carimbado; o replay com o mesmo
+        body (SHA-256 de direct_message, um NUL e os bytes crus do body: os mesmos campos em
+        outra ordem sao outro body) republica sempre o objeto com o id e o occurred_at
+        guardados, e responde 202 com o mesmo corpo e Idempotent-Replayed true. O worker
+        deduplica. 422 idempotency-key-reused para a mesma chave com outro body; 409
+        idempotency-key-in-flight enquanto outra requisicao com a chave publica (trava de
+        30 s, solta depois do publish). Header fora da regra: 400 validation com field
+        Idempotency-Key e rule pattern.
       security:
         - bearer: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: |
+            De 1 a 255 caracteres ASCII 0x20-0x7E, sem aspas nem barra invertida. A forma do
+            draft, uma String de Structured Fields entre aspas ("pedido-42"), tem as aspas
+            removidas; a forma crua (pedido-42) tambem vale. Vazio ou repetido: 400.
+          schema:
+            type: string
       requestBody:
         required: true
         content:
@@ -550,6 +571,11 @@ paths:
               description: /v1/publications/{id}?occurred_at=... (URL-escaped)
               schema:
                 type: string
+            Idempotent-Replayed:
+              description: true no replay de um Idempotency-Key; ausente fora dele
+              schema:
+                type: string
+                enum: ["true"]
           content:
             application/json:
               schema:
@@ -568,7 +594,11 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Problem"
+        "409":
+          $ref: "#/components/responses/Problem"
         "413":
+          $ref: "#/components/responses/Problem"
+        "422":
           $ref: "#/components/responses/Problem"
         "500":
           $ref: "#/components/responses/Problem"

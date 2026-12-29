@@ -20,6 +20,7 @@ import (
 
 	"github.com/felipemaejima/message-dispatcher/internal/application"
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
+	"github.com/felipemaejima/message-dispatcher/internal/ports"
 	"github.com/felipemaejima/message-dispatcher/internal/ports/portstest"
 	httpapi "github.com/felipemaejima/message-dispatcher/internal/providers/http"
 	"github.com/felipemaejima/message-dispatcher/internal/providers/postgres"
@@ -235,39 +236,40 @@ func TestOperatorSeesOneLinePerPartitionJobThatChangedSomethingAndOnlyACreationG
 	dropGaveUp := fmt.Errorf("%w: deliveries_p20261201", postgres.ErrDropGaveUp)
 	createGaveUp := fmt.Errorf("%w: deliveries_p20270105", postgres.ErrCreateGaveUp)
 	for _, tc := range []struct {
-		created, dropped int
-		err              error
-		boot, fails      bool
-		wants            []string
+		created, dropped, deleted int
+		err                       error
+		boot, fails               bool
+		wants                     []string
 	}{
-		{0, 0, nil, false, false, nil},
-		{4, 4, nil, false, false, []string{`"level":"INFO","msg":"partitions maintained","created":4,"dropped":4`}},
-		{0, 1, dropGaveUp, false, false, []string{`"level":"INFO","msg":"partitions maintained","created":0,"dropped":1`,
+		{0, 0, 0, nil, false, false, nil},
+		{0, 0, 3, nil, false, false, []string{`"level":"INFO","msg":"partitions maintained","created":0,"dropped":0,"idempotency_keys_deleted":3`}},
+		{4, 4, 0, nil, false, false, []string{`"level":"INFO","msg":"partitions maintained","created":4,"dropped":4`}},
+		{0, 1, 0, dropGaveUp, false, false, []string{`"level":"INFO","msg":"partitions maintained","created":0,"dropped":1`,
 			`"level":"WARN","msg":"partition job gave up","error":"partition drop gave up waiting for a lock: deliveries_p20261201"`}},
-		{0, 1, dropGaveUp, true, false, []string{`"level":"INFO","msg":"partitions maintained","created":0,"dropped":1`,
+		{0, 1, 0, dropGaveUp, true, false, []string{`"level":"INFO","msg":"partitions maintained","created":0,"dropped":1`,
 			`"level":"WARN","msg":"partition job gave up","error":"partition drop gave up waiting for a lock: deliveries_p20261201"`}},
-		{1, 0, createGaveUp, false, false, []string{`"level":"INFO","msg":"partitions maintained","created":1,"dropped":0`,
+		{1, 0, 0, createGaveUp, false, false, []string{`"level":"INFO","msg":"partitions maintained","created":1,"dropped":0`,
 			`"level":"WARN","msg":"partition job gave up","error":"partition creation gave up waiting for a lock: deliveries_p20270105"`}},
-		{1, 0, createGaveUp, true, true, nil},
-		{0, 0, errors.New("conn reset"), false, true, nil},
+		{1, 0, 0, createGaveUp, true, true, nil},
+		{0, 0, 0, errors.New("conn reset"), false, true, nil},
 	} {
 		var stdout bytes.Buffer
 
-		err := reportPartitions(newLogger(&stdout, slog.LevelInfo), tc.created, tc.dropped, tc.err, tc.boot)
+		err := reportPartitions(newLogger(&stdout, slog.LevelInfo), tc.created, tc.dropped, tc.deleted, tc.err, tc.boot)
 
 		if (err != nil) != tc.fails {
-			t.Errorf("%d %d %v boot %v: error %v, want failure %v", tc.created, tc.dropped, tc.err, tc.boot, err, tc.fails)
+			t.Errorf("%d %d %d %v boot %v: error %v, want failure %v", tc.created, tc.dropped, tc.deleted, tc.err, tc.boot, err, tc.fails)
 		}
 		lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
 		if stdout.Len() == 0 {
 			lines = nil
 		}
 		if len(lines) != len(tc.wants) {
-			t.Fatalf("%d %d %v boot %v: log %q, want %q", tc.created, tc.dropped, tc.err, tc.boot, lines, tc.wants)
+			t.Fatalf("%d %d %d %v boot %v: log %q, want %q", tc.created, tc.dropped, tc.deleted, tc.err, tc.boot, lines, tc.wants)
 		}
 		for i, want := range tc.wants {
 			if !strings.Contains(lines[i], want) {
-				t.Errorf("%d %d %v boot %v: line %q lacks %s", tc.created, tc.dropped, tc.err, tc.boot, lines[i], want)
+				t.Errorf("%d %d %d %v boot %v: line %q lacks %s", tc.created, tc.dropped, tc.deleted, tc.err, tc.boot, lines[i], want)
 			}
 		}
 	}
@@ -399,7 +401,11 @@ func providerNames(t *testing.T, getenv func(string) string) []string {
 	req.Header.Set("Authorization", "Bearer "+key)
 	w := httptest.NewRecorder()
 
-	httpapi.New(slog.New(slog.NewJSONHandler(io.Discard, nil)), httpapi.Services{Keys: keys, Notifiers: notifiers(getenv)}).ServeHTTP(w, req)
+	registry, err := notifiers(getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpapi.New(slog.New(slog.NewJSONHandler(io.Discard, nil)), httpapi.Services{Keys: keys, Notifiers: registry}).ServeHTTP(w, req)
 
 	var page struct {
 		Data []struct {
@@ -431,5 +437,84 @@ func TestOperatorWithFakeProviderEnabledTrueHasTheFakeProvider(t *testing.T) {
 
 	if !slices.Equal(got, []string{"fake", "resend"}) {
 		t.Errorf("providers %v, want [fake resend]", got)
+	}
+}
+
+// allowing is a Provider that declares only the most Attempts it allows.
+type allowing int
+
+func (a allowing) Fields() domain.ProviderFields           { return domain.ProviderFields{MaxAttempts: int(a)} }
+func (allowing) ValidateChannel(_, _ map[string]any) error { return nil }
+func (allowing) Send(context.Context, domain.ChannelConfig, domain.OutboundDelivery) (string, error) {
+	return "", nil
+}
+
+func TestOperatorBootingWithAProviderAllowingAttemptsOutOf0To8IsRefused(t *testing.T) {
+	for _, n := range []int{9, -1} {
+		err := checkProviders(map[string]ports.Notifier{"resend": allowing(0), "slow": allowing(n)})
+
+		if err == nil || !strings.Contains(err.Error(), "slow") {
+			t.Errorf("MaxAttempts %d: error %v, want one naming the Provider", n, err)
+		}
+	}
+	for _, n := range []int{0, 1, 8} {
+		if err := checkProviders(map[string]ports.Notifier{"slow": allowing(n)}); err != nil {
+			t.Errorf("MaxAttempts %d: error %v, want nil", n, err)
+		}
+	}
+	if _, err := notifiers(env(map[string]string{"FAKE_PROVIDER_ENABLED": "true"})); err != nil {
+		t.Errorf("resend and fake: error %v, want nil", err)
+	}
+}
+
+func TestOperatorSeesTheWorkerPauseOnceOnAPostgresOutageAndResumeWhenItAnswers(t *testing.T) {
+	var stdout bytes.Buffer
+	consumes, pings := 0, 0
+	consume := func(context.Context) error {
+		if consumes++; consumes == 1 {
+			return ports.ErrConsumerPaused
+		}
+		return nil // the SIGTERM after the resume
+	}
+	ping := func(context.Context) error {
+		if pings++; pings < 3 {
+			return errors.New("connection refused")
+		}
+		return nil
+	}
+
+	err := consumeWithPauses(context.Background(), newLogger(&stdout, slog.LevelInfo), time.Millisecond, consume, ping)
+
+	if err != nil || consumes != 2 || pings != 3 {
+		t.Errorf("error %v, %d consumes, %d pings, want nil, 2 and 3: probe until Postgres answers, then consume again", err, consumes, pings)
+	}
+	log := stdout.String()
+	if strings.Count(log, `"level":"ERROR","msg":"consumer paused"`) != 1 || strings.Count(log, `"level":"INFO","msg":"consumer resumed"`) != 1 {
+		t.Errorf("log %s, want one error for the pause and one info for the resume", log)
+	}
+}
+
+func TestOperatorStoppingAPausedWorkerHasItExitAtOnce(t *testing.T) {
+	ctx, stop := context.WithCancel(context.Background())
+	consumes := 0
+	consume := func(context.Context) error {
+		consumes++
+		time.AfterFunc(10*time.Millisecond, stop) // SIGTERM while paused
+		return ports.ErrConsumerPaused
+	}
+	ping := func(context.Context) error { return errors.New("connection refused") }
+	done := make(chan error, 1)
+
+	go func() {
+		done <- consumeWithPauses(ctx, newLogger(io.Discard, slog.LevelInfo), time.Hour, consume, ping)
+	}()
+
+	select {
+	case err := <-done:
+		if err != nil || consumes != 1 {
+			t.Errorf("error %v after %d consumes, want nil after 1", err, consumes)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the paused worker did not exit on SIGTERM")
 	}
 }

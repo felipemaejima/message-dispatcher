@@ -10,6 +10,8 @@ import (
 	"time"
 	"uuid"
 
+	"golang.org/x/time/rate"
+
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
 	"github.com/felipemaejima/message-dispatcher/internal/ports"
 )
@@ -35,23 +37,30 @@ func NewDirectMessages(history ports.History, projects ports.Projects, channels 
 		retention: time.Duration(retentionDays) * 24 * time.Hour, logger: logger, known: map[string]bool{}}
 }
 
-// route is how a Channel named in content delivers: its Provider and content,
-// or the reason all its Deliveries fail.
+// route is how a Channel named in content delivers: its Provider, the most
+// Attempts it allows and the content, or the reason all its Deliveries fail.
 type route struct {
-	channel  domain.Channel
-	notifier ports.Notifier
-	content  map[string]string
-	refused  domain.DeliveryReason
+	channel     CachedChannel
+	notifier    ports.Notifier
+	maxAttempts int
+	content     map[string]string
+	refused     domain.DeliveryReason
 }
 
 // send is a Delivery left in sending by the first transaction: its row, its
-// Attempt and what the Provider gets.
+// Attempt, what the Provider gets and, on a rate-limited Channel, its token.
 type send struct {
-	delivery domain.DeliveryRecord
-	attempt  domain.AttemptRecord
-	outbound domain.OutboundDelivery
-	done     bool
+	delivery    domain.DeliveryRecord
+	attempt     domain.AttemptRecord
+	outbound    domain.OutboundDelivery
+	reservation *rate.Reservation
+	done        bool
 }
+
+// maxRateWait is the longest a Delivery waits for its Channel's token: beyond
+// it, the Delivery and the rest of its Channel are deferred to the next round.
+// ponytail: teto de 5 s e atraso mínimo de 2 min; o S7 recalibra.
+const maxRateWait = 5 * time.Second
 
 // Handle decides the outcome of one message. ctx ending (SIGTERM, broker lost)
 // means start no new Provider call: the calls in flight finish and every
@@ -62,7 +71,6 @@ func (h *DirectMessages) Handle(ctx context.Context, body []byte) domain.Outcome
 	if r := (*domain.Rejection)(nil); errors.As(err, &r) {
 		return h.reject(db, m, *r)
 	}
-	// ponytail: requeue imediato numa pane de Postgres; basic.cancel chega com delivery-guarantees.
 	switch found, err := h.projectExists(db, m.Project); {
 	case err != nil:
 		return h.failed(m, err)
@@ -97,6 +105,8 @@ func (h *DirectMessages) Handle(ctx context.Context, body []byte) domain.Outcome
 	first := domain.HistoryBatch{Publication: &domain.PublicationRecord{Project: m.Project, ID: m.ID, OccurredAt: m.OccurredAt,
 		Type: domain.TypeDirectMessage, RecipientCount: len(m.To), ReceivedAt: at}}
 	sends := map[string][]*send{} // by Channel name
+	deferred := map[string]bool{} // Channels whose bucket has no token within maxRateWait
+	var reserved []*rate.Reservation
 	k := 0
 	for _, r := range m.To {
 		for _, name := range names {
@@ -117,25 +127,47 @@ func (h *DirectMessages) Handle(ctx context.Context, body []byte) domain.Outcome
 				d.Status, d.Reason = domain.StatusSkipped, domain.RecipientNotFound
 			case !hasAddress:
 				d.Status, d.Reason = domain.StatusSkipped, domain.MissingAddress
-			case state.AttemptCount >= domain.MaxAttempts:
+			case state.AttemptCount >= rt.maxAttempts:
 				d.Status, d.Reason = domain.StatusFailed, domain.AttemptsExhausted
+			case deferred[name]: // no row for a new one, an existing one stays as it is
+				continue
 			default:
+				var reservation *rate.Reservation
+				if rt.channel.Limiter != nil {
+					if reservation = rt.channel.Limiter.Reserve(); reservation.Delay() > maxRateWait {
+						reservation.Cancel()
+						deferred[name] = true
+						continue
+					}
+					reserved = append(reserved, reservation)
+				}
 				d.Status, d.Address = domain.StatusSending, address
 				d.AttemptCount++
 				a := domain.AttemptRecord{DeliveryID: id, OccurredAt: m.OccurredAt, Number: d.AttemptCount, StartedAt: at,
 					Result: domain.ResultSending, Provider: rt.channel.Provider}
 				first.Attempts = append(first.Attempts, a)
-				sends[name] = append(sends[name], &send{delivery: d, attempt: a,
+				sends[name] = append(sends[name], &send{delivery: d, attempt: a, reservation: reservation,
 					outbound: domain.OutboundDelivery{ID: id, Address: address, Content: rt.content}})
 			}
 			first.Deliveries = append(first.Deliveries, d)
 		}
 	}
 	if err := h.history.Record(db, first); err != nil {
+		for _, r := range slices.Backward(reserved) { // the last first: Cancel gives back no token booked after it
+			r.Cancel()
+		}
 		return h.failed(m, err)
 	}
+	h.logExhausted(m, first.Deliveries)
+	out := domain.Ack
+	for _, name := range names {
+		if deferred[name] {
+			out = domain.RetryRateLimit
+			h.logger.Warn("deliveries deferred", append(logAttrs(m), "channel", name)...)
+		}
+	}
 	if len(sends) == 0 {
-		return domain.Ack
+		return out
 	}
 
 	var wg sync.WaitGroup
@@ -143,15 +175,42 @@ func (h *DirectMessages) Handle(ctx context.Context, body []byte) domain.Outcome
 		rt := routes[name]
 		config := domain.ChannelConfig{Settings: rt.channel.Settings, Credentials: rt.channel.Credentials}
 		wg.Go(func() {
+			defer func() { // stopped (SIGTERM, broker lost): the tokens of the sends not made go back
+				for _, s := range slices.Backward(list) { // the last first, as when the first transaction fails
+					if !s.done && s.reservation != nil {
+						s.reservation.Cancel()
+					}
+				}
+			}()
 			for _, s := range list {
+				if s.reservation != nil {
+					select {
+					case <-time.After(s.reservation.Delay()):
+					case <-ctx.Done():
+					}
+				}
 				if ctx.Err() != nil {
 					return
+				}
+				select { // waiting on a slot does not count for maxRateWait
+				case rt.channel.Slots <- struct{}{}:
+				case <-ctx.Done():
+					return
+				}
+				if rt.channel.pace != nil { // a slow Send delays the next ones, of any Publication
+					select {
+					case <-time.After(time.Until(rt.channel.pace.next(time.Now(), rt.channel.Limiter.Limit()))):
+					case <-ctx.Done():
+						<-rt.channel.Slots
+						return
+					}
 				}
 				start := time.Now()
 				// The call in flight outlives the cancellation, bounded by the adapter's timeout.
 				providerID, err := rt.notifier.Send(db, config, s.outbound)
+				<-rt.channel.Slots
 				s.attempt.Duration = time.Since(start)
-				outcome(s, providerID, err)
+				outcome(s, rt.maxAttempts, providerID, err)
 			}
 		})
 	}
@@ -159,11 +218,10 @@ func (h *DirectMessages) Handle(ctx context.Context, body []byte) domain.Outcome
 
 	// ponytail: Attempt gravada para a Publication inteira antes do envio; gravar por trecho se o desligamento no meio de Publications grandes pesar.
 	var second domain.HistoryBatch
-	unsent := false
 	for _, list := range sends {
 		for _, s := range list {
 			if !s.done {
-				unsent = true
+				out = domain.Prevail(out, domain.Requeue)
 				continue
 			}
 			second.Deliveries = append(second.Deliveries, s.delivery)
@@ -175,16 +233,36 @@ func (h *DirectMessages) Handle(ctx context.Context, body []byte) domain.Outcome
 			return h.failed(m, err)
 		}
 	}
-	if unsent {
-		return domain.Requeue
+	h.logExhausted(m, second.Deliveries)
+	for _, d := range second.Deliveries {
+		if d.Status == domain.StatusRetrying {
+			out = domain.Prevail(out, domain.RetryAttempt(d.AttemptCount))
+			h.logger.Info("delivery retrying", deliveryAttrs(m, d)...)
+		}
 	}
-	return domain.Ack
+	return out
+}
+
+// logExhausted warns of each recorded Delivery that ran out of Attempts.
+func (h *DirectMessages) logExhausted(m domain.DirectMessage, recorded []domain.DeliveryRecord) {
+	for _, d := range recorded {
+		if d.Reason == domain.AttemptsExhausted {
+			h.logger.Warn("delivery failed", append(deliveryAttrs(m, d), "reason", d.Reason)...)
+		}
+	}
+}
+
+// deliveryAttrs is the project and id of m and d's id, Channel and Attempt
+// count, as log attributes: never the Recipient.
+func deliveryAttrs(m domain.DirectMessage, d domain.DeliveryRecord) []any {
+	return append(logAttrs(m), "delivery_id", d.ID.String(), "channel", d.Channel, "attempt", d.AttemptCount)
 }
 
 // outcome applies a Send's result to its Attempt and Delivery: any error not a
-// *domain.ProviderError counts as transient, and until delivery-guarantees a
-// transient or rate_limited Attempt ends the Delivery attempts_exhausted.
-func outcome(s *send, providerID string, err error) {
+// *domain.ProviderError counts as transient, and a transient or rate_limited
+// Attempt leaves the Delivery retrying, or failed attempts_exhausted on the
+// last of maxAttempts.
+func outcome(s *send, maxAttempts int, providerID string, err error) {
 	s.done = true
 	s.delivery.At = now()
 	if err == nil {
@@ -195,9 +273,13 @@ func outcome(s *send, providerID string, err error) {
 	perr := &domain.ProviderError{Class: domain.ClassTransient, Message: err.Error()}
 	errors.As(err, &perr)
 	s.attempt.Result, s.attempt.HTTPStatus, s.attempt.ProviderCode, s.attempt.Error = domain.AttemptResult(perr.Class), perr.HTTPStatus, perr.Code, perr.Message
-	s.delivery.Status, s.delivery.Reason = domain.StatusFailed, domain.AttemptsExhausted
-	if perr.Class == domain.ClassPermanent {
-		s.delivery.Reason = domain.ProviderRejected
+	switch {
+	case perr.Class == domain.ClassPermanent:
+		s.delivery.Status, s.delivery.Reason = domain.StatusFailed, domain.ProviderRejected
+	case s.delivery.AttemptCount >= maxAttempts:
+		s.delivery.Status, s.delivery.Reason = domain.StatusFailed, domain.AttemptsExhausted
+	default:
+		s.delivery.Status = domain.StatusRetrying
 	}
 }
 
@@ -216,12 +298,17 @@ func (h *DirectMessages) routes(ctx context.Context, m domain.DirectMessage, nam
 			routes[name] = route{refused: domain.ChannelNotConfigured}
 			continue
 		}
-		content, ok := notifier.Fields().CheckContent(m.Content[name])
+		fields := notifier.Fields()
+		content, ok := fields.CheckContent(m.Content[name])
 		if !ok {
 			routes[name] = route{channel: ch, refused: domain.InvalidContent}
 			continue
 		}
-		routes[name] = route{channel: ch, notifier: notifier, content: content}
+		rt := route{channel: ch, notifier: notifier, maxAttempts: fields.MaxAttempts, content: content}
+		if rt.maxAttempts == 0 {
+			rt.maxAttempts = domain.MaxAttempts
+		}
+		routes[name] = rt
 	}
 	return routes, nil
 }
@@ -278,10 +365,11 @@ func (h *DirectMessages) deadLetter(m domain.DirectMessage, reason domain.Reason
 	return domain.DeadLetter(reason)
 }
 
-// failed is a Postgres failure: the Publication goes back to the queue.
+// failed is a Postgres failure: the Publication goes back to the queue, and
+// the consumer pauses until Postgres answers.
 func (h *DirectMessages) failed(m domain.DirectMessage, err error) domain.Outcome {
 	h.logger.Error("postgres failed", append(logAttrs(m), "error", err)...)
-	return domain.Requeue
+	return domain.RetryPostgres
 }
 
 // logAttrs is the project and id of m that came, as log attributes.

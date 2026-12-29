@@ -178,7 +178,7 @@ O overlay de bench (`bench/compose.bench.yml`) é de `benchmark`, e o `FAKE_PROV
 
 ## Fluxo v1 até `direct-message`
 
-O v1 saiu em [`direct-message`](direct-message.md#remoção-do-v1), com `RESEND_API_KEY`, `EMAIL_FROM` e o `payload.json` antigo. A dead-letter e o SIGTERM do `work` estão em [`direct-message`](direct-message.md#port-consumer-v2).
+O v1 saiu em [`direct-message`](direct-message.md#remoção-do-v1), com `RESEND_API_KEY`, `EMAIL_FROM` e o `payload.json` antigo. A dead-letter e o SIGTERM do `work` estão em [`direct-message`](direct-message.md#port-consumer-v2). Os argumentos `x-delivery-limit` e de delayed retry (`x-delayed-retry-type`, `x-delayed-retry-min`, `x-delayed-retry-max`) de `MESSAGES_QUEUE` estão na [Topologia de `delivery-guarantees`](delivery-guarantees.md#topologia).
 
 - **Publicar em dev**: pela API, `POST /v1/direct-messages` (`curl` no README), ou direto na fila com o `payload.json`. Saíram `make publish` e `make peek`.
 
@@ -294,7 +294,6 @@ As specs seguintes acrescentam as suas: `TELEMETRY_ADDR` (`telemetry`), `HISTORY
 | `instance-key`, Projects, Project keys, middleware de auth, `audit_log`, a primeira migration e a configuração do sqlc | `tenancy` |
 | Channels, `GET /providers`, cifragem de credenciais, Provider `fake` e `FAKE_PROVIDER_ENABLED` | `channels` |
 | Envelope v2, `Publisher` com confirms, topologia completa do broker, pasta `brokers/`, histórico e partições, `HISTORY_RETENTION_DAYS` e a remoção do v1 | `direct-message` |
-| Retry, rate limit e `Idempotency-Key` | `delivery-guarantees` |
 | `/metrics`, `/health`, `TELEMETRY_ADDR`, subcomando `healthcheck`, healthchecks de `api`/`worker` e os campos de log | `telemetry` |
 | `bench/compose.bench.yml`, k6 e `make bench` | `benchmark` |
 | Redis Streams, `BROKER`, `COMPOSE_FILE`, `REDIS_PASSWORD`, `REDIS_URL` e um arquivo Compose por broker | `redis-broker` |

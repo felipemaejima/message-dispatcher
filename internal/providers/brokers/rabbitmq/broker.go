@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
@@ -16,6 +17,15 @@ import (
 // prefetch is how many messages a replica handles at once, one goroutine each.
 // ponytail: constante de partida; calibrar no cenário S1 do benchmark.
 const prefetch = 100
+
+// DeliveryLimit is the most returns by reject a message takes before the broker
+// dead-letters it as poison: retry(attempt, n) rejects at most MaxAttempts-1
+// times, so only a message that drops the worker many times reaches it.
+const DeliveryLimit = 20
+
+// settleWait is how long Consume waits, after the last outcome, before closing
+// its channel: 50 times the margin measured on RabbitMQ 4.3 with prefetch settlements at once.
+const settleWait = time.Second
 
 // ReasonHeader carries the dead-letter reason on a message in <queue>.dead.
 const ReasonHeader = "x-dispatcher-reason"
@@ -36,9 +46,11 @@ var (
 )
 
 // Dial opens the connection and declares the topology, idempotently: queue and
-// queue.dead, both quorum, the first dead-lettering to the second. Without the
-// broker it fails, and the process does not start.
-func Dial(url, queue string) (*Broker, error) {
+// queue.dead, both quorum, the first dead-lettering to the second, with
+// deliveryLimit and a delayed retry of every returned message: it waits
+// min(minDelay × max(1, delivery-count), maxDelay) before it is ready again.
+// Without the broker it fails, and the process does not start.
+func Dial(url, queue string, minDelay, maxDelay time.Duration, deliveryLimit int) (*Broker, error) {
 	b := &Broker{url: url, queue: queue}
 	conn, err := b.connection()
 	if err != nil {
@@ -49,12 +61,13 @@ func Dial(url, queue string) (*Broker, error) {
 		return nil, err
 	}
 	defer ch.Close()
-	// The delivery-limit is the quorum default (20) until delivery-guarantees.
 	if _, err := ch.QueueDeclare(queue+".dead", true, false, false, false, amqp.Table{"x-queue-type": "quorum"}); err != nil {
 		return nil, err
 	}
 	_, err = ch.QueueDeclare(queue, true, false, false, false, amqp.Table{"x-queue-type": "quorum",
-		"x-dead-letter-exchange": "", "x-dead-letter-routing-key": queue + ".dead"})
+		"x-dead-letter-exchange": "", "x-dead-letter-routing-key": queue + ".dead",
+		"x-delayed-retry-type": "all", "x-delayed-retry-min": minDelay.Milliseconds(), "x-delayed-retry-max": maxDelay.Milliseconds(),
+		"x-delivery-limit": int64(deliveryLimit)})
 	return b, err
 }
 
@@ -133,7 +146,9 @@ func (b *Broker) publish(ctx context.Context, queue string, body []byte, headers
 // goroutine, and applies each outcome with its own ack. When ctx ends it
 // cancels the consumer and waits for the handlers; when the connection drops,
 // the handlers get the same cancellation, the broker requeues the unacked, and
-// Consume returns an error once they finish.
+// Consume returns an error once they finish. A retry(postgres) pauses: the
+// consumer is cancelled as on ctx's end, and Consume returns
+// ports.ErrConsumerPaused, unless ctx ended or the connection dropped too.
 // ponytail: work sai e o restart reconecta; reconectar no adapter se o restart pesar.
 func (b *Broker) Consume(ctx context.Context, handler func(ctx context.Context, body []byte) domain.Outcome) error {
 	conn, err := b.connection()
@@ -158,6 +173,8 @@ func (b *Broker) Consume(ctx context.Context, handler func(ctx context.Context, 
 	defer stop()
 	var wg sync.WaitGroup
 	var lost error
+	var paused atomic.Bool
+	pause := make(chan struct{}, 1)
 loop:
 	for {
 		if ctx.Err() != nil { // checked first: select picks at random when a message is also ready
@@ -169,28 +186,65 @@ loop:
 			ch.Cancel(tag, false)
 			break loop
 		case err := <-closed:
-			lost = errors.Join(errors.New("rabbitmq: connection lost"), err)
+			lost = connectionLost(err)
+			break loop
+		case <-pause:
+			ch.Cancel(tag, false)
 			break loop
 		case d, ok := <-deliveries:
 			if !ok {
 				lost = errors.New("rabbitmq: consumer closed")
 				break loop
 			}
-			wg.Go(func() { b.apply(d, handler(handlers, d.Body)) })
+			wg.Go(func() {
+				out := handler(handlers, d.Body)
+				b.apply(d, out)
+				if out == domain.RetryPostgres {
+					paused.Store(true)
+					select {
+					case pause <- struct{}{}:
+					default:
+					}
+				}
+			})
 		}
 	}
 	stop()
 	wg.Wait()
+	if lost == nil {
+		// The broker may not have applied the last settlements yet, and the channel's close
+		// would return those messages counted in the delivery-count.
+		// ponytail: espera fixa, sem confirmação do broker; trocar por uma barreira se o RabbitMQ der uma.
+		time.Sleep(settleWait)
+	}
+	// Read after the wait: a handler may return retry(postgres) after the loop broke.
+	if lost == nil && ctx.Err() == nil && paused.Load() {
+		return ports.ErrConsumerPaused
+	}
 	return lost
 }
 
-// apply acks, requeues, or publishes to queue.dead with the reason and acks
-// once that is confirmed: if it is not, the message goes back by requeue.
+// connectionLost is the error of a dropped connection; err is nil on a graceful close.
+func connectionLost(err *amqp.Error) error {
+	lost := errors.New("rabbitmq: connection lost")
+	if err != nil { // a nil *amqp.Error in errors.Join would panic once formatted
+		return errors.Join(lost, err)
+	}
+	return lost
+}
+
+// apply acks, returns the message to the queue, or publishes it to queue.dead
+// with the reason and acks once that is confirmed: if it is not, the message
+// goes back by nack. retry(attempt, n) rejects only when n passes the
+// x-delivery-count, so the count never exceeds the greatest failed Attempt;
+// every other return is a nack, which does not count.
 func (b *Broker) apply(d amqp.Delivery, out domain.Outcome) {
-	switch out.Kind {
-	case domain.OutcomeAck:
+	switch {
+	case out.Kind == domain.OutcomeAck:
 		d.Ack(false)
-	case domain.OutcomeDeadLetter:
+	case out.Kind == domain.OutcomeRetry && out.Cause == domain.CauseAttempt && int64(out.Attempt) > deliveryCount(d):
+		d.Reject(true)
+	case out.Kind == domain.OutcomeDeadLetter:
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if b.publish(ctx, b.queue+".dead", d.Body, amqp.Table{ReasonHeader: string(out.Reason)}) != nil {
@@ -201,4 +255,17 @@ func (b *Broker) apply(d amqp.Delivery, out domain.Outcome) {
 	default:
 		d.Nack(false, true)
 	}
+}
+
+// deliveryCount is the message's x-delivery-count, 0 when absent.
+func deliveryCount(d amqp.Delivery) int64 {
+	switch n := d.Headers["x-delivery-count"].(type) {
+	case int64:
+		return n
+	case int32:
+		return int64(n)
+	case int:
+		return int64(n)
+	}
+	return 0
 }

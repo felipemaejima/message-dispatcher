@@ -36,7 +36,7 @@ Uma rota de entrega nomeada, presa a um Project e ligada a exatamente um Provide
 - **Leitura**: `{name, provider, address_label, settings, rate_limit, credentials_updated_at, created_at, updated_at}`. O `credentials_updated_at` muda a cada envio de `credentials`, mesmo com valores iguais.
 - As regras de `name` e de `address_label` são funções de `internal/domain`. A de `address_label` é a mesma que `recipients-groups` usa para as chaves de `addresses`.
 - O timeout da chamada ao Provider **não** fica no Channel: é constante no adapter (ver [Resend](#resend)).
-- O `rate_limit` só é guardado e validado aqui. O token bucket que o aplica é de `delivery-guarantees`.
+- O `rate_limit` é guardado e validado aqui. O token bucket que o aplica, por réplica, e o adiamento acima de 5 s são do [Rate limit por Channel em `delivery-guarantees`](delivery-guarantees.md#rate-limit-por-channel).
 - **Sem fallback**: não há Channel padrão da instância. Num Project sem Channels, toda Delivery termina `failed` com `channel_not_configured` (`direct-message`).
 
 ## O port `Notifier`
@@ -53,10 +53,11 @@ type Notifier interface {
 
 ### `Fields`: o que o Provider declara
 
-`domain.ProviderFields` traz três listas, com os tipos em `internal/domain`:
+`domain.ProviderFields` traz três listas e um máximo, com os tipos em `internal/domain`:
 
 - `Settings` e `Credentials`: campos com `name`, `kind` (`string`, `number` ou `boolean`) e `required`;
-- `Content`: campos com `name`, `kind` (`html`, `text` ou `line`) e `required`, como decidido em [Templates](https://github.com/felipemaejima/message-dispatcher/issues/15#issuecomment-8121902503).
+- `Content`: campos com `name`, `kind` (`html`, `text` ou `line`) e `required`, como decidido em [Templates](https://github.com/felipemaejima/message-dispatcher/issues/15#issuecomment-8121902503);
+- `MaxAttempts int`: o máximo de Attempts por Delivery, de 0 a 8, com 0 significando o padrão de 8 ([Máximo de Attempts](delivery-guarantees.md#máximo-de-attempts)). O registro de `cmd/main.go` recusa outro valor, e o processo não sobe. O Resend e o `fake` declaram 0, e o campo não aparece em `GET /v1/providers`.
 
 Os campos de conteúdo são declarados e expostos aqui. Quem os confere é `direct-message` (o `content` da Direct message, no worker) e `templates` (no cadastro e no envio).
 
@@ -203,7 +204,7 @@ Entregue nesta spec, em `internal/application`, com testes unitários sobre o fa
 - **Propagação**: uma troca de credencial, taxa, `address_label` ou Provider, ou uma exclusão, chega ao worker em até 30 s. O README diz isso.
 - **Contrato**: `ChannelCache.Channels(ctx, project, names)` devolve um mapa por nome só com os Channels configurados. Fora do mapa é não configurado, seja nome inexistente, credencial ilegível ou nome fora da regra. Um nome fora da regra de `name` (um NUL, que o Postgres nem guarda) não vai ao banco nem entra no mapa, como no `GET /channels/{name}`. Se a query falha, o erro volta e nada é guardado. O port ganha `ChannelsByName(ctx, project, names)`: uma query `name = ANY(...)`, em que nome ausente simplesmente não volta e o ilegível volta marcado.
 - Duas Publications que erram o cache ao mesmo tempo podem repetir a query. `// ponytail: miss concorrente repete a query; singleflight se o benchmark acusar.`
-- O mapa de token buckets por (`project`, `name`), ajustado no refresh por `SetLimit`/`SetBurst` sem ser recriado, é de `delivery-guarantees`.
+- **Bucket e semáforo** ([`delivery-guarantees`](delivery-guarantees.md#rate-limit-por-channel)): a entrada de um Channel configurado guarda um `rate.Limiter` com a taxa do `rate_limit` e burst 1 (nenhum com `rate_limit` nulo) e um semáforo de 100. A recarga aplica uma taxa nova com `SetLimit` no limiter existente, sem recriá-lo, e mantém o semáforo, inclusive quando outra chamada varre a entrada durante a query da recarga. Uma entrada varrida antes de alguém a pedir leva os dois, e a próxima carga começa com o bucket cheio.
 
 ## Postgres
 
@@ -260,7 +261,6 @@ O v1 saiu em [`direct-message`](direct-message.md#remoção-do-v1), com `RESEND_
 | Recusar (409, extensão `templates`) apagar um Channel declarado pela versão atual de um Template não apagado, ou repontá-lo quando essa versão não passa no Provider novo | `templates` |
 | Conferir o conteúdo contra os campos declarados: Template no cadastro e no envio | `templates` |
 | Conferir o `content` da Direct message no worker, `Send` com a Delivery e o retorno classificado, ligar o cache, `channel_not_configured`, pool do `work` e remoção de `RESEND_API_KEY`/`EMAIL_FROM` | `direct-message` |
-| Token bucket por Channel a partir do `rate_limit`, e máximo de Attempts próprio do Provider | `delivery-guarantees` |
 | Campos fixos e níveis de log, métricas com o rótulo `provider` | `telemetry` |
 | Segredo de webhook em `credentials`, `ParseReports` e a rota de webhook | `delivery-reports` |
 | Chaves de `addresses` do Recipient com a regra de `address_label` | `recipients-groups` |

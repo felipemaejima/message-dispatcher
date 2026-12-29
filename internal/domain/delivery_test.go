@@ -41,3 +41,24 @@ func TestRecipientReachedThroughTwoChannelsGetsADeliveryPerChannel(t *testing.T)
 		t.Error("the same id in two Projects")
 	}
 }
+
+func TestWorkerMixingCasesInOneRoundReturnsTheOutcomeThatPrevails(t *testing.T) {
+	// From the strongest down: retry(postgres) > retry(attempt, n) > retry(rate_limit) > requeue > ack.
+	order := []Outcome{RetryPostgres, RetryAttempt(1), RetryRateLimit, Requeue, Ack}
+	for i, strong := range order {
+		for _, weak := range order[i:] {
+			if got := Prevail(strong, weak); got != strong {
+				t.Errorf("Prevail(%+v, %+v) = %+v, want %+v", strong, weak, got, strong)
+			}
+			if got := Prevail(weak, strong); got != strong {
+				t.Errorf("Prevail(%+v, %+v) = %+v, want %+v", weak, strong, got, strong)
+			}
+		}
+	}
+	if got := Prevail(RetryAttempt(3), RetryAttempt(5)); got != RetryAttempt(5) {
+		t.Errorf("Prevail of attempts 3 and 5 = %+v, want the greater n", got)
+	}
+	if got := Prevail(RetryAttempt(5), RetryAttempt(3)); got != RetryAttempt(5) {
+		t.Errorf("Prevail of attempts 5 and 3 = %+v, want the greater n", got)
+	}
+}

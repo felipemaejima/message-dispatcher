@@ -29,8 +29,9 @@ func withNotifiers(notifiers map[string]ports.Notifier) *gin.Engine {
 func TestIntegratedSystemReadsWhatEachRegisteredProviderDeclaresByName(t *testing.T) {
 	r := withNotifiers(map[string]ports.Notifier{
 		"zeta": declaring{
-			Settings: []domain.Field{{Name: "from", Kind: domain.KindString, Required: true}, {Name: "a", Kind: domain.KindBoolean}},
-			Content:  []domain.Field{{Name: "html", Kind: domain.KindHTML, Required: true}},
+			Settings:    []domain.Field{{Name: "from", Kind: domain.KindString, Required: true}, {Name: "a", Kind: domain.KindBoolean}},
+			Content:     []domain.Field{{Name: "html", Kind: domain.KindHTML, Required: true}},
+			MaxAttempts: 3, // never listed
 		},
 		"alpha": declaring{},
 	})

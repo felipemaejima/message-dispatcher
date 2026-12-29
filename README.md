@@ -52,7 +52,7 @@ message-dispatcher/
 │       └── problems.md                     # Os type dos erros (Problem Details)
 ├── internal/
 │   ├── application/
-│   │   ├── channel_cache.go                # Cache de Channels do worker: 30 s por réplica, uma query por miss
+│   │   ├── channel_cache.go                # Cache de Channels do worker: 30 s por réplica, uma query por miss, bucket e semáforo
 │   │   ├── channels.go                     # Cria, altera e apaga (com a linha de auditoria), lê e lista os Channels
 │   │   ├── direct_messages.go              # Handler da Direct message no worker: Deliveries, envio e histórico
 │   │   ├── instance_keys.go                # Cria, lista e revoga Instance keys
@@ -128,6 +128,7 @@ message-dispatcher/
 | [Resend](https://resend.com/docs/api-reference/emails/send-email) | Provider de e-mail, pela API HTTP com `net/http` |
 | [pgx](https://github.com/jackc/pgx), [goose](https://github.com/pressly/goose) e [sqlc](https://sqlc.dev) | Driver e pool do Postgres, migrations e queries tipadas |
 | [Gin](https://github.com/gin-gonic/gin) | API HTTP |
+| [x/time/rate](https://pkg.go.dev/golang.org/x/time/rate) | Token bucket do rate limit por Channel no worker |
 
 ---
 
@@ -402,7 +403,7 @@ curl -H "Authorization: Bearer $project_key" -d '{
 ```
 
 A API carimba `version`, `type`, o `project` da chave, um `id` (UUID v4) e o `occurred_at`
-(agora, em microssegundos), valida com a mesma função do worker e publica na fila com
+(agora, em microssegundos, sempre com 6 casas de fração na fila), valida com a mesma função do worker e publica na fila com
 publisher confirms. Responde 202 com `{id, occurred_at}` e
 `Location: /v1/publications/{id}?occurred_at=…`, a rota de consulta (veja
 [Consulta do histórico](#consulta-do-histórico)). O `project` no body é opcional, e outro que não o
@@ -413,8 +414,33 @@ uma vez, com o caminho JSON (`to[3].external_id`) e a regra (`required`, `type`,
 que passa de 1 MiB depois do carimbo responde 413. A API não confere os Channels nem o
 conteúdo: isso é do worker, porque a configuração pode mudar até a entrega. Se o broker cair,
 recusar ou não confirmar em 5 s, a resposta é 500 `internal`, e o resto da API segue de pé; a
-conexão reabre no publish seguinte. **Repetir um POST pode duplicar a Direct message**: o
-`Idempotency-Key` chega com a spec `delivery-guarantees`.
+conexão reabre no publish seguinte.
+
+**`Idempotency-Key`**: repita um POST só depois de um 5xx ou de um timeout, e sempre com o
+header `Idempotency-Key`. Sem ele, a repetição pode duplicar a Direct message.
+
+```sh
+curl -H "Authorization: Bearer $KEY" -H 'Idempotency-Key: "pedido-42"' -d '{…}' localhost:8080/v1/direct-messages
+```
+
+- A chave tem de 1 a 255 caracteres ASCII imprimíveis, sem `"` nem `\`, na forma do draft
+  IETF (String entre aspas) ou crua; fora disso, vazia ou repetida, 400 com
+  `{"field": "Idempotency-Key", "rule": "pattern"}`. Ela vale 24 h a partir da primeira
+  requisição, no Project da chave: a mesma chave em outro Project é outra chave.
+- **Replay**: a mesma chave com o mesmo body (byte a byte: os mesmos campos em outra ordem são
+  outro body) responde 202 com o mesmo `{id, occurred_at}` e `Location`, mais
+  `Idempotent-Replayed: true`, e republica a Publication com esse `id`. O worker deduplica: as
+  Deliveries finais não saem de novo. Assim, um publish que falhou ou ficou sem confirm é
+  refeito pelo replay.
+- **422** `idempotency-key-reused`: a mesma chave com outro body. **409**
+  `idempotency-key-in-flight`: outra requisição com a chave ainda está publicando; repita em
+  alguns segundos (a trava sai depois do publish, ou vence sozinha em 30 s).
+- **Replay com o original ainda em andamento**: o worker não sabe que é um replay. Uma
+  Delivery que a outra cópia ainda envia (`sending`) ganha uma Attempt nova e pode sair duas
+  vezes; uma Delivery em `retrying` é tentada na hora, sem esperar o atraso. Por isso, repita
+  só depois de um 5xx ou de um timeout, não para "garantir".
+- A chave e a impressão digital do body nunca entram em log nem no `audit_log`, e o body não
+  é guardado. O job de partições do `work` apaga, a cada hora, as chaves com mais de 24 h.
 
 **Direto na fila**: quem tem a credencial do broker publica o envelope do
 [`payload.json`](payload.json) em `MESSAGES_QUEUE` (troque `project`, o `id`, um UUID que não seja o nulo, e o `occurred_at`,
@@ -447,7 +473,7 @@ Antes da dead-letter, o worker grava a recusa em `rejected_publications` se o `p
 corpo existe, para quem publicou ver por quê: o `id` (se veio), o `reason` e, em `invalid`, os
 erros `{field, rule}`, nunca o corpo. `malformed`, `too_large` e `unknown_project` não gravam
 nada. Uma reentrega da mesma mensagem pode gravar uma segunda linha, e uma falha do Postgres
-ao gravar devolve a mensagem à fila. A listagem, com uma Project key `publish`, `manage` ou
+ao gravar devolve a mensagem à fila e pausa o worker (ver abaixo). A listagem, com uma Project key `publish`, `manage` ou
 `admin`, sempre no Project da chave:
 
 ```bash
@@ -468,10 +494,42 @@ aparece depois que o worker consome a mensagem.
 | `skipped` `recipient_not_found` | o Recipient só tem `external_id`: o cadastro de Recipients chega com `recipients-groups` |
 | `skipped` `missing_address` | o Recipient não tem Address no rótulo do Channel (`address_label`) |
 | `failed` `provider_rejected` | erro permanente do Provider (no Resend, um 4xx fora o 409 e o 429, inclusive chave errada) |
-| `failed` `attempts_exhausted` | erro transitório ou rate limit (no Resend, 409 de outra chamada em andamento com o mesmo `Idempotency-Key`, 429, 5xx, rede, timeout), ou 8 Attempts gastas: sem retry com atraso até `delivery-guarantees` |
+| `retrying` | erro transitório ou rate limit (no Resend, 409 de outra chamada em andamento com o mesmo `Idempotency-Key`, 429, 5xx, rede, timeout) com Attempts restantes: a Publication volta pela fila e a Delivery é tentada de novo |
+| `failed` `attempts_exhausted` | o mesmo erro na última Attempt, ou uma Delivery achada na volta com as Attempts já gastas |
+
+**Retry.** Cada Delivery tem até 8 Attempts, ou menos se o Provider declarar um máximo menor
+(o Resend e o `fake` ficam nas 8). Uma Delivery que foi para `retrying` (log `info`
+`delivery retrying`) faz a Publication voltar à fila com atraso crescente: 2, 4, …, 14 min
+entre as Attempts, cerca de 1 h até o `failed` (log `warn` `delivery failed`). Na volta, as
+Deliveries finais não são tocadas e as `retrying` ganham uma Attempt nova. Vale o máximo do
+Provider atual do Channel: um Channel repontado para um Provider de máximo menor termina na
+volta seguinte as Deliveries que já passaram dele. Uma Delivery que esgota as Attempts não
+manda a Publication para a `.dead`: ela leva `ack` quando todas ficam finais, e quem quiser
+reenviar publica de novo. A `.dead` recebe, além das recusas acima, a mensagem devolvida com o
+`delivery-count` acima de 20 (o `delivery-limit`, com `x-death` `delivery_limit`): o retry
+conta no máximo 7, e o resto vem de quedas do worker com a mensagem em mãos, ou seja, um
+poison que derruba o worker repetidamente.
+
+**Rate limit.** O `rate_limit` de um Channel espaça os envios dele por igual (burst 1), **por
+réplica** do worker: N réplicas mandam até N × a taxa, então cadastre a taxa do Provider
+dividida pelo número de réplicas. Sem `rate_limit`, não há espera. Antes de gravar as Attempts,
+cada Delivery do Channel reserva a sua vez, na ordem do `to`; a que esperaria mais de 5 s e as
+seguintes do Channel ficam **adiadas**: não gastam Attempt, não ganham linha no histórico (a que
+já existia fica como estava) e a Publication volta à fila (log `warn` `deliveries deferred`, com
+`project` e `channel`). Como toda mensagem devolvida, ela espera pelo menos 2 min, então cada
+volta envia cerca de 5 s de taxa. A conta de uma Publication grande num Channel lento: a 2
+envios/s, 1.000 Recipients levam umas 90 voltas, mais de 3 h, contra uns 8 min no ritmo do
+bucket; numa fila com outras Publications, as voltas se intercalam e o bucket não fica ocioso.
+Cada réplica faz no máximo 100 chamadas simultâneas ao Provider de um mesmo Channel. A taxa
+nova de um `PATCH` chega ao bucket em até 30 s, sem zerá-lo.
 
 Um campo de uma linha (`subject`) chega ao Provider sem CR nem LF. Uma falha do Postgres
-devolve a mensagem à fila (log `error`), e ela volta na hora. O histórico guarda desfechos,
+**pausa o worker**: a mensagem volta à fila sem gastar Attempt, o `work` para de consumir,
+deixa os handlers em andamento terminarem como no SIGTERM (sem chamada nova ao Provider,
+para não arriscar uma duplicata no Recipient), espera 1 s antes de fechar o channel e loga
+`error` (`consumer paused`) uma vez. Ele sonda o Postgres a cada 5 s e, quando responde, loga `info` (`consumer resumed`)
+e volta a consumir sozinho. Um SIGTERM durante a pausa sai na hora. O que voltou à fila na pane,
+como toda mensagem devolvida, espera pelo menos 2 min. O histórico guarda desfechos,
 nunca conteúdo: `publications`, `deliveries` (com o Address usado no envio), `attempts` (com o
 status HTTP, o código e a mensagem do Provider, até 1 KiB) e `rejected_publications`, cada
 uma particionada por dia UTC.
@@ -486,7 +544,9 @@ depois da meia-noite UTC) e apaga (`DROP TABLE`) as de dias anteriores a
 lock no máximo 5 s: uma consulta longa sobre o histórico faz o job desistir, com um log `warn`
 `partition job gave up`, e a hora seguinte tenta de novo, sem derrubar o `work` (no boot, só a
 desistência do `DROP` deixa o `work` subir). Outra falha da hora vira log `error`, e o `work` segue.
-A rodada que criou ou apagou algo loga `info` `partitions maintained`, com `created` e `dropped`.
+Depois das partições, a mesma rodada apaga num `DELETE` só as `Idempotency-Key`s com mais de 24 h.
+A rodada que criou ou apagou algo loga `info` `partitions maintained`, com `created`, `dropped` e
+`idempotency_keys_deleted`.
 
 Dimensione o disco pela retenção: a 1.000 Deliveries/s, o histórico ocupa ~35–50 GB por dia,
 ~1–1,5 TB nos 30 dias do padrão. Baixar `HISTORY_RETENTION_DAYS` libera o disco quando o
@@ -536,8 +596,11 @@ não há busca pelo valor do Address. Sem `from`, com `from`/`to` fora do RFC 33
 
 No SIGTERM, ou se a conexão com o broker cair, o `work` para de consumir e não começa
 chamada nova ao Provider; as em andamento terminam (até os 15 s do Resend) e a segunda
-transação grava o que houve. A Publication com tudo final leva `ack`, e o resto volta à fila
-e é reenviado na reentrega, gastando uma Attempt. Com o broker perdido, o `work` sai com 1
+transação grava o que houve. No SIGTERM, depois do último desfecho, ele espera 1 s antes de
+fechar o channel, para o broker aplicar os últimos `nack` sem contá-los no `delivery-count`.
+A Publication com tudo final leva `ack`, e o resto volta à fila,
+espera pelo menos 2 min e é reenviado na reentrega, gastando uma Attempt. Num deploy ou numa
+pane de Postgres, o que cada `work` tinha em mãos atrasa assim pelo menos 2 min. Com o broker perdido, o `work` sai com 1
 num log `error`, e o Compose o sobe de novo. Nem o Address, nem o `external_id`, nem o
 conteúdo, nem o erro do Provider entram em log.
 
@@ -550,7 +613,8 @@ até vir `null`. O cursor vale só com os mesmos filtros: trocá-los responde 40
 
 Os dados ficam em volumes nomeados e sobrevivem ao `make down`. Para zerar o
 ambiente (por exemplo, quando uma spec nova muda os argumentos da fila e o `work`
-falha com `PRECONDITION_FAILED`, como num volume de antes da dead-letter da Direct message):
+falha com `PRECONDITION_FAILED`, como num volume de antes do delayed retry e do
+`delivery-limit` de `delivery-guarantees`, ou da dead-letter da Direct message):
 
 ```bash
 docker compose -f compose.yml -f compose.dev.yml down -v

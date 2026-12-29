@@ -30,15 +30,21 @@ func uuidV5(namespace uuid.UUID, name string) uuid.UUID {
 	return u
 }
 
-// MaxAttempts is the most Attempts a Delivery gets; one left in sending by a crash counts.
-const MaxAttempts = 8
+// MaxAttempts is the most Attempts a Delivery gets unless its Provider declares
+// fewer; one left in sending by a crash counts. RetryMinDelay and RetryMaxDelay
+// bound the wait of a Publication back in the queue for a retry.
+const (
+	MaxAttempts   = 8
+	RetryMinDelay = 2 * time.Minute
+	RetryMaxDelay = 30 * time.Minute
+)
 
 // DeliveryStatus is where a Delivery stands; sent, failed and skipped are final.
 type DeliveryStatus string
 
 const (
 	StatusSending  DeliveryStatus = "sending"
-	StatusRetrying DeliveryStatus = "retrying" // from delivery-guarantees
+	StatusRetrying DeliveryStatus = "retrying"
 	StatusSent     DeliveryStatus = "sent"
 	StatusFailed   DeliveryStatus = "failed"
 	StatusSkipped  DeliveryStatus = "skipped"
@@ -103,22 +109,66 @@ type OutcomeKind string
 
 const (
 	OutcomeAck        OutcomeKind = "ack"
+	OutcomeRetry      OutcomeKind = "retry"
 	OutcomeRequeue    OutcomeKind = "requeue"
 	OutcomeDeadLetter OutcomeKind = "dead_letter"
 )
 
-// Outcome is the handler's verdict on one message; Reason only on a dead-letter.
+// RetryCause is why a Publication goes back to the queue to be retried.
+type RetryCause string
+
+const (
+	CauseAttempt   RetryCause = "attempt"    // a Delivery went to retrying
+	CauseRateLimit RetryCause = "rate_limit" // a Delivery was deferred by its Channel's bucket
+	CausePostgres  RetryCause = "postgres"   // Postgres failed in the handler
+)
+
+// Outcome is the handler's verdict on one message: Reason only on a
+// dead-letter, Cause only on a retry, and Attempt, the n of retry(attempt, n),
+// the greatest Attempt number among the Deliveries that went to retrying.
 type Outcome struct {
-	Kind   OutcomeKind
-	Reason Reason
+	Kind    OutcomeKind
+	Reason  Reason
+	Cause   RetryCause
+	Attempt int
 }
 
 var (
-	Ack     = Outcome{Kind: OutcomeAck}
-	Requeue = Outcome{Kind: OutcomeRequeue}
+	Ack            = Outcome{Kind: OutcomeAck}
+	Requeue        = Outcome{Kind: OutcomeRequeue} // what SIGTERM left unsent
+	RetryRateLimit = Outcome{Kind: OutcomeRetry, Cause: CauseRateLimit}
+	RetryPostgres  = Outcome{Kind: OutcomeRetry, Cause: CausePostgres}
 )
 
+func RetryAttempt(n int) Outcome { return Outcome{Kind: OutcomeRetry, Cause: CauseAttempt, Attempt: n} }
+
 func DeadLetter(reason Reason) Outcome { return Outcome{Kind: OutcomeDeadLetter, Reason: reason} }
+
+// strength orders the outcomes a round can mix; a dead-letter is decided
+// before any Delivery, so it never mixes.
+func (o Outcome) strength() int {
+	switch {
+	case o == RetryPostgres:
+		return 4
+	case o.Cause == CauseAttempt:
+		return 3
+	case o == RetryRateLimit:
+		return 2
+	case o == Requeue:
+		return 1
+	}
+	return 0
+}
+
+// Prevail is the outcome of a round that has both a and b: retry(postgres) >
+// retry(attempt, n) > retry(rate_limit) > requeue > ack, and between two
+// retry(attempt, n), the greater n.
+func Prevail(a, b Outcome) Outcome {
+	if a.strength() > b.strength() || a.strength() == b.strength() && a.Attempt >= b.Attempt {
+		return a
+	}
+	return b
+}
 
 // DeliveryState is a stored Delivery as the worker reads it on a redelivery.
 type DeliveryState struct {

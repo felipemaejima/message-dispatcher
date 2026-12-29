@@ -88,11 +88,11 @@ O contrato inteiro do Recipient é aceito desde já, mas não há cadastro de Re
 Só Project key `publish` ou `admin`, com as regras gerais de [`foundation`](foundation.md#api-regras-gerais) e o middleware de [`tenancy`](tenancy.md#middleware-de-autenticação).
 
 - **Body**: a Direct message sem `version`, `id`, `occurred_at` e `type`. Um campo desconhecido dentro de um Recipient também responde 400; o objeto de cada Channel em `content` é opaco, conferido só no worker. O `project` é opcional, e um valor diferente do da chave responde 400. `id`, `occurred_at`, `version` ou `type` no body respondem 400, como campo desconhecido.
-- **Carimbo**: a API põe `version: 2`, `type: "direct_message"`, o `project` da chave, um UUID v4 novo em `id` e `occurred_at` = agora em UTC, truncado para microssegundos. Depois valida com a função de `internal/domain` e publica exatamente esse objeto.
+- **Carimbo**: a API põe `version: 2`, `type: "direct_message"`, o `project` da chave, um UUID v4 novo em `id` e `occurred_at` = agora em UTC, truncado para microssegundos e escrito com largura fixa, sempre 6 casas de fração (`2026-12-27T14:03:00.120000Z`), para que um replay do [`Idempotency-Key`](delivery-guarantees.md#fluxo-na-api) pese o mesmo que o carimbo candidato. A resposta e o `Location` usam o RFC 3339 sem os zeros finais, o mesmo instante. Depois valida com a função de `internal/domain` e publica exatamente esse objeto.
 - **Tamanho depois do carimbo**: se o objeto carimbado passar de 1 MiB, responde 413. Assim um body de quase 1 MiB não é aceito pela API e mandado para a dead-letter pelo worker.
 - **Sem pré-checagem de Channel**: a API não confere se os Channels existem nem o conteúdo. A configuração pode mudar entre aceitar e entregar, e isso é do worker.
 - **Resposta**: `202 {"id", "occurred_at"}` com `Location: /v1/publications/{id}?occurred_at=…` (URL-escaped). O GET pode responder 404 até o worker consumir a Publication.
-- **Falha ao publicar** (broker fora, confirm negativo, mensagem sem rota, timeout de 5 s no confirm): 500 `internal`, sem detalhe. O cliente pode repetir. Sem `Idempotency-Key`, que chega com `delivery-guarantees`, a repetição pode duplicar, e o README avisa.
+- **Falha ao publicar** (broker fora, confirm negativo, mensagem sem rota, timeout de 5 s no confirm): 500 `internal`, sem detalhe. O cliente pode repetir: com o [`Idempotency-Key`](delivery-guarantees.md#idempotency-key), a repetição republica o mesmo `id`; sem ele, pode duplicar, e o README avisa.
 
 | Caso | Status | `type` |
 |---|---|---|
@@ -106,9 +106,9 @@ Só Project key `publish` ou `admin`, com as regras gerais de [`foundation`](fou
 ### Topologia
 
 - `serve` e `work` declaram a mesma topologia ao subir, pela mesma função do adapter, de forma idempotente:
-  - `MESSAGES_QUEUE`, quorum, com `x-dead-letter-exchange: ""` e `x-dead-letter-routing-key: <MESSAGES_QUEUE>.dead`;
+  - `MESSAGES_QUEUE`, quorum, com `x-dead-letter-exchange: ""` e `x-dead-letter-routing-key: <MESSAGES_QUEUE>.dead`, e o delayed retry e o `delivery-limit` explícito da [Topologia de `delivery-guarantees`](delivery-guarantees.md#topologia);
   - `<MESSAGES_QUEUE>.dead`, quorum, sem consumidor.
-- O `delivery-limit` não é declarado aqui. Vale o padrão de 20 das quorum queues do RabbitMQ 4.x, e o valor explícito, com a folga sobre as Attempts, é de `delivery-guarantees`. Um poison que estoura o limite vai para a `.dead` pelo próprio broker.
+- Um poison que estoura o `delivery-limit` vai para a `.dead` pelo próprio broker.
 - **Argumentos mudam a fila**: o RabbitMQ recusa redeclarar uma fila com argumentos diferentes. Um volume de dev com a fila declarada por `foundation` precisa de `docker compose down -v`, como `foundation` já previa. Não há release antes da `v2.0.0`.
 - **Pasta**: `internal/providers/consumers/rabbitmq/` vira `internal/providers/brokers/rabbitmq/`, com `Consumer` e `Publisher`, como decidido em [Topologia](https://github.com/felipemaejima/message-dispatcher/issues/11).
 - **Conexão**: uma por processo, aberta no boot. Sem broker no boot, o processo não sobe, e o `restart: unless-stopped` tenta de novo.
@@ -136,17 +136,18 @@ type Consumer interface {
 }
 ```
 
-`domain.Outcome` é um de três desfechos nesta spec:
+`domain.Outcome` é um destes desfechos:
 
 | Desfecho | RabbitMQ |
 |---|---|
 | `ack` | `basic.ack` |
-| `requeue` | `basic.nack` com requeue, que no RabbitMQ 4.3+ não conta no `delivery-count` |
+| `retry(causa)` | o de [Desfechos do handler em `delivery-guarantees`](delivery-guarantees.md#port-consumer): `retry(attempt, n)`, `retry(rate_limit)` ou `retry(postgres)` |
+| `requeue` | `basic.nack` com requeue, que no RabbitMQ 4.3+ não conta no `delivery-count`, e que sob o delayed retry espera pelo menos o `min_delay` (2 min) |
 | `dead_letter(reason)` | publica o corpo em `<MESSAGES_QUEUE>.dead` com o header `x-dispatcher-reason`, espera o confirm e dá `basic.ack` na original |
 
-- **Por que republicar**: o [dead-lettering do broker](https://www.rabbitmq.com/docs/dlx) (`basic.reject` sem requeue) só acrescenta os seus próprios headers (`x-death`, `x-first-death-reason`). Para o motivo viajar com a mensagem, o mecanismo escolhido é o adapter publicar na `.dead` e só depois confirmar a original. Se o publish falhar, a original volta por `requeue`.
+- **Por que republicar**: o [dead-lettering do broker](https://www.rabbitmq.com/docs/dlx) (`basic.reject` sem requeue) só acrescenta os seus próprios headers (`x-death`, `x-first-death-reason`). Para o motivo viajar com a mensagem, o mecanismo escolhido é o adapter publicar na `.dead` e só depois confirmar a original. Se o publish falhar, a original volta por `basic.nack` com requeue.
 - **Concorrência**: o adapter roda até `prefetch` handlers ao mesmo tempo, uma goroutine por mensagem, com `basic.qos` igual. O `prefetch` é uma constante, **100** para começar, calibrada no cenário S1 de [`benchmark`](https://github.com/felipemaejima/message-dispatcher/issues/17#issuecomment-8123390791). O ack é por mensagem, sem `multiple`.
-- **`requeue` é o interino da pane de Postgres**: o [ADR 0004](../adr/0004-application-owned-retry.md) tem `ack`, `retry(causa)` e `dead_letter`, e a pane de Postgres é uma das causas do `retry`. `delivery-guarantees` acrescenta o `retry(causa)` (Attempt nova, adiamento por rate limit, pane de Postgres com `basic.cancel`) e tira a pane de Postgres do `requeue`. O `requeue` continua para a sobra do SIGTERM, que é o desfecho `requeued` das métricas de `telemetry`.
+- **`requeue` ficou só para a sobra do SIGTERM**: a pane de Postgres devolve `retry(postgres)`.
 - **SIGTERM**: o `ctx` cancelado faz o adapter cancelar o consumo (`basic.cancel`) e esperar os handlers em andamento. O `Consume` retorna quando o último desfecho foi aplicado.
 
 ### Motivos de dead-letter
@@ -173,7 +174,7 @@ O `work` ganha nesta spec o `pgxpool` e o cache de Channels de [`channels`](chan
 2. **Project**: a existência é conferida por Publication. Um Project encontrado fica num conjunto em memória sem expiração, porque no v2 Project não é apagado. Não encontrado: `dead_letter(unknown_project)`, sem cache negativo.
 3. **Janela** de `occurred_at`. Fora: `dead_letter(out_of_window)`.
 
-Toda rejeição dos passos 1 a 3 passa antes pelo registro em `rejected_publications`: o handler lê o `project` do corpo, se ele é uma string, e confere se o Project existe. Se existe, grava a rejeição pelo `Reject`. Em `malformed` e `too_large`, o corpo não é lido, e não há registro. Um `Reject` que falha devolve `requeue`. Uma reentrega depois de um `Reject` gravado pode gravar uma segunda linha, porque a tabela não deduplica. `// ponytail: rejeição repetida na reentrega; chave de deduplicação se incomodar.`
+Toda rejeição dos passos 1 a 3 passa antes pelo registro em `rejected_publications`: o handler lê o `project` do corpo, se ele é uma string, e confere se o Project existe. Se existe, grava a rejeição pelo `Reject`. Em `malformed` e `too_large`, o corpo não é lido, e não há registro. Um `Reject` que falha devolve `retry(postgres)`. Uma reentrega depois de um `Reject` gravado pode gravar uma segunda linha, porque a tabela não deduplica. `// ponytail: rejeição repetida na reentrega; chave de deduplicação se incomodar.`
 4. **Estado atual**: uma query lê, por (`id`, `occurred_at`), as Deliveries da Publication que já existem. As finais (`sent`, `failed`, `skipped`) são puladas. Se todas são finais, o handler devolve `ack` sem escrever nada.
 5. **Channels**: o cache resolve os nomes das chaves de `content` numa query só para os que faltam.
 6. **Primeiro toque**, por Recipient × Channel, para cada Delivery ainda não final:
@@ -184,15 +185,16 @@ Toda rejeição dos passos 1 a 3 passa antes pelo registro em `rejected_publicat
 | conteúdo recusado pela checagem do Provider | `failed`, `invalid_content` | nenhuma |
 | Recipient só com `external_id` (interino até `recipients-groups`) | `skipped`, `recipient_not_found` | nenhuma |
 | sem Address inline no rótulo do Channel | `skipped`, `missing_address` | nenhuma |
-| `sending` achada na reentrega com 8 Attempts ou mais | `failed`, `attempts_exhausted` | nenhuma |
+| `sending` ou `retrying` achada na reentrega com o máximo de Attempts do Provider atual do Channel ou mais (8 por padrão, ver [Máximo de Attempts](delivery-guarantees.md#máximo-de-attempts)) | `failed`, `attempts_exhausted` | nenhuma |
 | as demais | `sending` | uma nova, `sending` |
 
-7. **Primeira transação**: a linha de `publications` (`ON CONFLICT DO NOTHING`), as Deliveries do primeiro toque e as Attempts `sending`, numa transação só.
-8. **Envio**: uma goroutine por Channel. Cada uma chama o `Send` das suas Deliveries em sequência. **Desvio**: o `sync.WaitGroup.Go` da stdlib no lugar do `errgroup`, porque as goroutines não devolvem erro (cada desfecho vai para a sua Attempt) e não há o que cancelar.
-9. **Segunda transação**: o desfecho de cada Attempt e o `status`/`reason` de cada Delivery.
-10. **Desfecho**: `ack`.
+7. **Reserva**, da [ordem de `delivery-guarantees`](delivery-guarantees.md#reserva-antes-da-primeira-transação): num Channel com `rate_limit`, as Deliveries que ganhariam Attempt reservam um token cada, na ordem do `to`. A que esperaria mais de 5 s e as seguintes do Channel ficam adiadas: não ganham Attempt nesta volta, a nova não ganha linha e a existente fica como está.
+8. **Primeira transação**: a linha de `publications` (`ON CONFLICT DO NOTHING`), as Deliveries do primeiro toque que não foram adiadas e as Attempts `sending`, numa transação só. Se ela falha, as reservas são canceladas, e o desfecho é `retry(postgres)`.
+9. **Envio**: uma goroutine por Channel. Cada uma chama o `Send` das suas Deliveries em sequência, cada um depois do horário da sua reserva e com uma vaga do [semáforo do Channel](delivery-guarantees.md#semáforo-por-channel). **Desvio**: o `sync.WaitGroup.Go` da stdlib no lugar do `errgroup`, porque as goroutines não devolvem erro (cada desfecho vai para a sua Attempt) e não há o que cancelar.
+10. **Segunda transação**: o desfecho de cada Attempt e o `status`/`reason` de cada Delivery.
+11. **Desfecho**: `ack`, `retry(attempt, n)` se alguma Delivery foi para `retrying`, ou `retry(rate_limit)` se nenhuma foi e alguma foi adiada, pela [precedência](delivery-guarantees.md#port-consumer).
 
-- Uma falha de Postgres em qualquer passo devolve `requeue`. Até `delivery-guarantees`, que para o consumo numa pane, uma pane longa faz as Publications voltarem em laço. `// ponytail: requeue imediato numa pane de Postgres; basic.cancel chega com delivery-guarantees.`
+- Uma falha de Postgres em qualquer passo devolve `retry(postgres)`, que pausa o consumo até o Postgres responder (ver [Pausa por pane de Postgres](delivery-guarantees.md#pausa-por-pane-de-postgres)).
 - **O lote é a Publication**: duas transações por Publication, e o prefetch dá a concorrência entre elas. Commits concorrentes já se agrupam no flush do WAL. `// ponytail: uma transação por Publication; juntar Publications num commit se o S1 acusar o Postgres.`
 - **Duas réplicas com a mesma Publication** (uma republicação concorrente) podem enviar em dobro. É a janela aceita pela [pesquisa](https://github.com/felipemaejima/message-dispatcher/blob/research/historico-postgres-alto-volume/docs/research/historico-postgres-alto-volume.md), e a chave de idempotência do Provider é a camada extra.
 
@@ -202,11 +204,9 @@ Roda uma vez por Channel da Publication, contra o `Fields().Content` do Provider
 - campo não declarado, campo `required` ausente ou vazio, ou valor que não é string: `invalid_content` em todas as Deliveries daquele Channel. Os outros Channels seguem;
 - um campo `line` tem CR e LF removidos antes do `Send`, o mesmo tratamento que `templates` dá depois de renderizar. Assim o Provider nunca recebe quebra de linha num campo de uma linha.
 
-### Attempts e o interino até `delivery-guarantees`
+### Attempts
 
-- O teto é de **8 Attempts** por Delivery, como no [ADR 0004](../adr/0004-application-owned-retry.md). A Attempt que ficou em `sending` por crash conta para ele.
-- **Sem delayed retry nesta spec**: uma Attempt `transient` ou `rate_limited` termina a Delivery em `failed` com `attempts_exhausted` já na primeira. `delivery-guarantees` troca isso por `retrying` e pela volta da Publication com atraso, e só a partir dele o `status` `retrying` aparece.
-- **Reentrega**: uma Delivery em `sending` com menos de 8 Attempts é reenviada, com uma Attempt nova. É a janela de duplicata do [ADR 0004](../adr/0004-application-owned-retry.md).
+O máximo de Attempts, o status `retrying` e a volta com atraso são de [Retry por Delivery em `delivery-guarantees`](delivery-guarantees.md#retry-por-delivery). A Attempt que ficou em `sending` por crash conta para o máximo, e a Delivery em `sending` reenviada na reentrega é a janela de duplicata do [ADR 0004](../adr/0004-application-owned-retry.md).
 
 ### Classificação do `Send`
 
@@ -219,14 +219,14 @@ Send(ctx context.Context, channel domain.ChannelConfig, delivery domain.Outbound
 - `domain.OutboundDelivery` leva o id da Delivery, o Address e o conteúdo do Channel (`map[string]string`).
 - Um erro do tipo `*domain.ProviderError` traz a classe (`permanent`, `transient` ou `rate_limited`), o status HTTP e o código do Provider, cada um separado, e a mensagem. Qualquer outro erro conta como `transient`.
 
-| Classe | Attempt | Delivery nesta spec |
+| Classe | Attempt | Delivery |
 |---|---|---|
 | sem erro | `succeeded`, com o id do Provider (`null` se ele não deu um) | `sent` |
 | `permanent` | `permanent` | `failed`, `provider_rejected` |
-| `transient` | `transient` | `failed`, `attempts_exhausted` (interino) |
-| `rate_limited` | `rate_limited` | `failed`, `attempts_exhausted` (interino) |
+| `transient` ou `rate_limited`, com Attempts restantes | `transient` ou `rate_limited` | `retrying`, sem `reason` ([Status e classificação](delivery-guarantees.md#status-e-classificação)) |
+| `transient` ou `rate_limited`, na última Attempt | `transient` ou `rate_limited` | `failed`, `attempts_exhausted` |
 
-- **Resend**: 429 é `rate_limited`, 409 (outra chamada em andamento com o mesmo `Idempotency-Key`, que ainda pode dar certo) é `transient`, os outros 4xx (inclusive 401/403 de chave errada) são `permanent`, e 5xx, erro de rede e timeout são `transient`. Até `delivery-guarantees`, o 409 termina a Delivery em `attempts_exhausted`, como todo `transient` (interino); com o retry, a volta acha a outra chamada concluída. Um 2xx aceitou o e-mail: sem `id` na resposta, ou com um corpo ilegível, a Attempt é `succeeded` com `provider_message_id` nulo. O id da Delivery vai no header `Idempotency-Key` do Resend, como camada extra contra a duplicata da reentrega. O adapter chama a API HTTP do Resend (`POST /emails`) com `net/http`, sem o SDK `resend-go`, que sai do `go.mod`: o SDK devolve os 4xx e 5xx como o mesmo erro de texto, sem o status. O `code` da Attempt é o `name` do erro do Resend.
+- **Resend**: 429 é `rate_limited`, 409 (outra chamada em andamento com o mesmo `Idempotency-Key`, que ainda pode dar certo) é `transient`, os outros 4xx (inclusive 401/403 de chave errada) são `permanent`, e 5xx, erro de rede e timeout são `transient`. Como todo `transient`, o 409 deixa a Delivery em `retrying`, e a volta acha a outra chamada concluída. Um 2xx aceitou o e-mail: sem `id` na resposta, ou com um corpo ilegível, a Attempt é `succeeded` com `provider_message_id` nulo. O id da Delivery vai no header `Idempotency-Key` do Resend, como camada extra contra a duplicata da reentrega. O adapter chama a API HTTP do Resend (`POST /emails`) com `net/http`, sem o SDK `resend-go`, que sai do `go.mod`: o SDK devolve os 4xx e 5xx como o mesmo erro de texto, sem o status. O `code` da Attempt é o `name` do erro do Resend.
 - **`fake`**: o erro sorteado por `error_rate` é `transient`. O id devolvido é um UUID novo.
 - **SIGTERM**: as chamadas ao Provider em andamento terminam dentro do timeout do adapter (15 s no Resend), num contexto que não herda o cancelamento do consumo. Nenhuma chamada nova começa, e a segunda transação grava o que houve.
 
@@ -234,10 +234,11 @@ Send(ctx context.Context, channel domain.ChannelConfig, delivery domain.Outbound
 
 1. Para de consumir.
 2. Cada handler deixa de chamar o Provider, espera as chamadas em andamento e grava a segunda transação.
-3. A Publication em que toda Delivery ficou final recebe `ack`. O resto volta por `requeue`.
-4. O `work` sai dentro dos 30 s de `stop_grace_period`.
+3. A Publication em que toda Delivery ficou final recebe `ack`. O resto volta por `requeue`, que espera pelo menos 2 min, ou por `retry(attempt, n)` se alguma Delivery foi para `retrying`.
+4. Depois do último desfecho, o adapter espera **1 s** antes de fechar o channel, para o broker aplicar os últimos `nack` sem contá-los no `delivery-count` (ver a [Pausa](delivery-guarantees.md#pausa-por-pane-de-postgres), que faz o mesmo).
+5. O `work` sai dentro dos 30 s de `stop_grace_period`.
 
-As Deliveries que já tinham Attempt `sending` gravada e não chegaram a ser chamadas ficam em `sending` e são reenviadas na reentrega, gastando uma das 8 Attempts. **Desvio**: o [Deploy](https://github.com/felipemaejima/message-dispatcher/issues/18#issuecomment-8123900185) diz que o que volta por nack não gasta Attempt. Aqui a Attempt foi gravada para a Publication inteira antes do envio, como pede o [ADR 0004](../adr/0004-application-owned-retry.md), e desfazê-la exigiria apagar linhas do histórico. O custo só aparece numa Publication com muitas Deliveries num Channel, interrompida no meio. `// ponytail: Attempt gravada para a Publication inteira antes do envio; gravar por trecho se o desligamento no meio de Publications grandes pesar.`
+As Deliveries que já tinham Attempt `sending` gravada e não chegaram a ser chamadas ficam em `sending` e são reenviadas na reentrega, gastando uma das Attempts. **Desvio**: o [Deploy](https://github.com/felipemaejima/message-dispatcher/issues/18#issuecomment-8123900185) diz que o que volta por nack não gasta Attempt. Aqui a Attempt foi gravada para a Publication inteira antes do envio, como pede o [ADR 0004](../adr/0004-application-owned-retry.md), e desfazê-la exigiria apagar linhas do histórico. O custo só aparece numa Publication com muitas Deliveries num Channel, interrompida no meio. `// ponytail: Attempt gravada para a Publication inteira antes do envio; gravar por trecho se o desligamento no meio de Publications grandes pesar.`
 
 ### Janela de `occurred_at`
 
@@ -387,9 +388,6 @@ Saem `RESEND_API_KEY` e `EMAIL_FROM`. As variáveis do teste do Resend (`RESEND_
 
 | O quê | Spec dona |
 |---|---|
-| Delayed retry e o status `retrying`, o desfecho `retry(causa)`, o `delivery-limit` explícito, o máximo de Attempts próprio do Provider, `basic.cancel` numa pane de Postgres | `delivery-guarantees` |
-| Token bucket e semáforo por Channel, adiamento acima de 5 s | `delivery-guarantees` |
-| `Idempotency-Key` em `POST /v1/direct-messages` | `delivery-guarantees` |
 | Métricas, `/health`, `healthcheck`, campos e níveis de log | `telemetry` |
 | Cadastro de Recipients, busca do `external_id` (`recipient_not_found`), precedência do Address inline e `save` | `recipients-groups` |
 | `type: event`, `POST /v1/events`, `flow_batch`, Flow runs, fila `bulk`, filtro `flow` e colunas de Flow e Template em `deliveries` | `flows` |
@@ -411,10 +409,10 @@ Fora do v2: guardar o conteúdo ou o payload, busca pelo valor do Address, reten
   - a validação estrutural: `version`, `type`, a regra `type` para o tipo JSON errado de cada campo, `to` vazio ou acima de 1.000, `external_id` repetido, acima de 255 ou com caractere de controle, `save` sem `external_id`, chave de `content` fora da regra de Channel, rótulo de Address fora da regra;
   - na API: 400 com `id`, `occurred_at` ou `project` divergente no body, `to: []` com a regra `min` e `to` ausente com `required`, 403 para `manage`, 413 do objeto carimbado acima de 1 MiB, e o objeto publicado igual ao validado;
   - o id da Delivery: igual para a mesma entrada, diferente entre `external_id` `"3"` e a posição 3, e diferente entre Channels;
-  - os desfechos do handler: `dead_letter` para cada motivo, `ack` sem escrita quando tudo é final, `requeue` numa falha de Postgres e numa falha do `Reject`, e a linha de `rejected_publications` só quando o Project existe;
+  - os desfechos do handler: `dead_letter` para cada motivo, `ack` sem escrita quando tudo é final, `retry(postgres)` numa falha de Postgres e numa falha do `Reject`, e a linha de `rejected_publications` só quando o Project existe;
   - o primeiro toque: `channel_not_configured`, `invalid_content` (campo desconhecido, obrigatório ausente, valor não string), `missing_address`, `recipient_not_found` para o Recipient só com `external_id`, e CR/LF removidos de um campo `line`;
-  - a classificação: `permanent` vira `provider_rejected`, `transient` e `rate_limited` viram `attempts_exhausted`, e um erro qualquer conta como `transient`; no Resend, 409 é `transient` e um 2xx sem `id` é sucesso;
-  - a reentrega: Delivery final pulada, `sending` com menos de 8 Attempts reenviada com a Attempt seguinte, `sending` com 8 vira `attempts_exhausted`;
+  - a classificação: `permanent` vira `provider_rejected`, `transient` e `rate_limited` viram `retrying` com Attempts restantes e `attempts_exhausted` na última, e um erro qualquer conta como `transient`; no Resend, 409 é `transient` e um 2xx sem `id` é sucesso;
+  - a reentrega: Delivery final pulada, `sending` ou `retrying` abaixo do máximo de Attempts reenviada com a Attempt seguinte, `sending` ou `retrying` com o máximo de Attempts do Provider atual do Channel (8 por padrão) vira `attempts_exhausted`;
   - a janela de `occurred_at` nos dois limites;
   - a consulta: 409 com `candidates` para `id` com dois `occurred_at`, 404 de outro Project, 403 para `publish` em `GET /v1/deliveries`, 400 sem `from`.
 - O teste de integração do adapter Postgres prova que a reentrega com a mesma chave não duplica linha, que um `Record` com `failed` não sobrescreve uma Delivery já `sent`, que as duas transações gravam a árvore inteira ou nada, que o job cria as partições da janela e o dia seguinte a ela e apaga só as anteriores, que ele desiste de criar e de apagar no `lock_timeout` e o tick seguinte conclui, e que um `occurred_at` sem partição faz o `Record` falhar sem gravar nada.

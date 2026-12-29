@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"syscall"
 	"time"
@@ -198,6 +200,11 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 	}
 
 	logger := newLogger(stdout, cfg.logLevel)
+	registry, err := notifiers(getenv)
+	if err != nil {
+		logger.Error("api stopped", "error", err)
+		return 1
+	}
 	pool, err := postgres.Open(ctx, cfg.databaseURL)
 	if err != nil {
 		logger.Error("api stopped", "error", err)
@@ -210,25 +217,25 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 		return 1
 	}
 	// Without the broker at boot the api does not start; later, a dropped connection reopens on the next publish.
-	broker, err := rabbitmq.Dial(cfg.brokerURL, cfg.queue)
+	broker, err := rabbitmq.Dial(cfg.brokerURL, cfg.queue, domain.RetryMinDelay, domain.RetryMaxDelay, rabbitmq.DeliveryLimit)
 	if err != nil {
 		logger.Error("api stopped", "error", err)
 		return 1
 	}
 	defer broker.Close()
-	registry := notifiers(getenv)
 	// Timeouts bound a slow or idle client: the body is at most 1 MiB, so 30 s to read it is ample.
 	srv := &http.Server{
 		Addr: ":8080",
 		Handler: httpapi.New(logger, httpapi.Services{
-			Keys:          postgres.NewKeys(pool),
-			Projects:      application.NewProjects(postgres.NewProjects(pool)),
-			ProjectKeys:   application.NewProjectKeys(postgres.NewKeys(pool), postgres.NewProjects(pool)),
-			AuditLog:      postgres.NewAuditLog(pool),
-			Channels:      application.NewChannels(channels, registry),
-			Notifiers:     registry,
-			Publisher:     broker,
-			HistoryReader: postgres.NewHistory(pool),
+			Keys:            postgres.NewKeys(pool),
+			Projects:        application.NewProjects(postgres.NewProjects(pool)),
+			ProjectKeys:     application.NewProjectKeys(postgres.NewKeys(pool), postgres.NewProjects(pool)),
+			AuditLog:        postgres.NewAuditLog(pool),
+			Channels:        application.NewChannels(channels, registry),
+			Notifiers:       registry,
+			Publisher:       broker,
+			IdempotencyKeys: postgres.NewIdempotencyKeys(pool),
+			HistoryReader:   postgres.NewHistory(pool),
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
@@ -263,6 +270,11 @@ func work(ctx context.Context, args []string, getenv func(string) string, stdout
 	}
 
 	logger := newLogger(stdout, cfg.logLevel)
+	registry, err := notifiers(getenv)
+	if err != nil {
+		logger.Error("worker stopped", "error", err)
+		return 1
+	}
 	pool, err := postgres.Open(ctx, cfg.databaseURL)
 	if err != nil {
 		logger.Error("worker stopped", "error", err)
@@ -275,8 +287,8 @@ func work(ctx context.Context, args []string, getenv func(string) string, stdout
 		return 1
 	}
 	partitionJob := func(now time.Time, wait bool) error {
-		created, dropped, err := postgres.RunPartitionJob(ctx, pool, cfg.retentionDays, now, wait)
-		return reportPartitions(logger, created, dropped, err, wait)
+		created, dropped, deleted, err := postgres.RunPartitionJob(ctx, pool, cfg.retentionDays, now, wait)
+		return reportPartitions(logger, created, dropped, deleted, err, wait)
 	}
 	// Before consuming: without the window's partitions every insert would fail.
 	if err := partitionJob(time.Now(), true); err != nil {
@@ -297,7 +309,7 @@ func work(ctx context.Context, args []string, getenv func(string) string, stdout
 			}
 		}
 	}()
-	broker, err := rabbitmq.Dial(cfg.brokerURL, cfg.queue)
+	broker, err := rabbitmq.Dial(cfg.brokerURL, cfg.queue, domain.RetryMinDelay, domain.RetryMaxDelay, rabbitmq.DeliveryLimit)
 	if err != nil {
 		logger.Error("worker stopped", "error", err)
 		return 1
@@ -306,8 +318,9 @@ func work(ctx context.Context, args []string, getenv func(string) string, stdout
 	logger.Info("worker started", "version", version, "queue", cfg.queue)
 
 	handler := application.NewDirectMessages(postgres.NewHistory(pool), postgres.NewProjects(pool),
-		application.NewChannelCache(channels, logger), notifiers(getenv), cfg.retentionDays, logger)
-	if err := broker.Consume(ctx, handler.Handle); err != nil {
+		application.NewChannelCache(channels, logger), registry, cfg.retentionDays, logger)
+	consume := func(ctx context.Context) error { return broker.Consume(ctx, handler.Handle) }
+	if err := consumeWithPauses(ctx, logger, 5*time.Second, consume, pool.Ping); err != nil {
 		logger.Error("worker stopped", "error", err) // the broker connection dropped: the restart reconnects
 		return 1
 	}
@@ -315,14 +328,43 @@ func work(ctx context.Context, args []string, getenv func(string) string, stdout
 	return 0
 }
 
-// reportPartitions logs the partition job that created or dropped something,
+// consumeWithPauses consumes until ctx ends or consume fails. On a pause by a
+// Postgres failure it logs an error, pings Postgres every interval, each ping
+// bounded by it, and once one answers logs an info and consumes again. ctx
+// ending while paused returns nil at once.
+func consumeWithPauses(ctx context.Context, logger *slog.Logger, every time.Duration,
+	consume func(context.Context) error, ping func(context.Context) error) error {
+	for {
+		err := consume(ctx)
+		if !errors.Is(err, ports.ErrConsumerPaused) {
+			return err
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
+		logger.Error("consumer paused", "error", err)
+		for answered := false; !answered; {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(every):
+			}
+			probe, cancel := context.WithTimeout(ctx, every)
+			answered = ping(probe) == nil
+			cancel()
+		}
+		logger.Info("consumer resumed")
+	}
+}
+
+// reportPartitions logs the partition job that created, dropped or deleted something,
 // and a give-up on the lock_timeout as a warning: the next run tries again. At
 // boot a creation that gave up is the caller's, like any other failure: without
 // the window's partitions every insert would fail.
-func reportPartitions(logger *slog.Logger, created, dropped int, err error, boot bool) error {
+func reportPartitions(logger *slog.Logger, created, dropped, deleted int, err error, boot bool) error {
 	gaveUp := errors.Is(err, postgres.ErrDropGaveUp) || !boot && errors.Is(err, postgres.ErrCreateGaveUp)
-	if (err == nil || gaveUp) && created+dropped > 0 {
-		logger.Info("partitions maintained", "created", created, "dropped", dropped)
+	if (err == nil || gaveUp) && created+dropped+deleted > 0 {
+		logger.Info("partitions maintained", "created", created, "dropped", dropped, "idempotency_keys_deleted", deleted)
 	}
 	if gaveUp {
 		logger.Warn("partition job gave up", "error", err)
@@ -332,13 +374,25 @@ func reportPartitions(logger *slog.Logger, created, dropped int, err error, boot
 }
 
 // notifiers is the Provider registry, keyed by Provider name, that serve and work use.
-// The fake exists only with FAKE_PROVIDER_ENABLED=true, exactly.
-func notifiers(getenv func(string) string) map[string]ports.Notifier {
+// The fake exists only with FAKE_PROVIDER_ENABLED=true, exactly. A Provider
+// checkProviders refuses is an error, and the process does not start.
+func notifiers(getenv func(string) string) (map[string]ports.Notifier, error) {
 	registry := map[string]ports.Notifier{"resend": resend.NewNotifier()}
 	if getenv("FAKE_PROVIDER_ENABLED") == "true" {
 		registry["fake"] = fake.NewNotifier()
 	}
-	return registry
+	return registry, checkProviders(registry)
+}
+
+// checkProviders refuses a registry with a Provider that declares MaxAttempts
+// out of 0 to domain.MaxAttempts: the process does not start.
+func checkProviders(registry map[string]ports.Notifier) error {
+	for _, name := range slices.Sorted(maps.Keys(registry)) {
+		if n := registry[name].Fields().MaxAttempts; n < 0 || n > domain.MaxAttempts {
+			return fmt.Errorf("provider %s declares MaxAttempts %d, out of 0 to %d", name, n, domain.MaxAttempts)
+		}
+	}
+	return nil
 }
 
 // rotateCredentials re-encrypts, with CREDENTIALS_KEY, every Channel credential
