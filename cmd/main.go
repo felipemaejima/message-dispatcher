@@ -276,7 +276,7 @@ func work(ctx context.Context, args []string, getenv func(string) string, stdout
 	}
 	partitionJob := func(now time.Time, wait bool) error {
 		created, dropped, err := postgres.RunPartitionJob(ctx, pool, cfg.retentionDays, now, wait)
-		return reportPartitions(logger, created, dropped, err)
+		return reportPartitions(logger, created, dropped, err, wait)
 	}
 	// Before consuming: without the window's partitions every insert would fail.
 	if err := partitionJob(time.Now(), true); err != nil {
@@ -316,15 +316,16 @@ func work(ctx context.Context, args []string, getenv func(string) string, stdout
 }
 
 // reportPartitions logs the partition job that created or dropped something,
-// and a drop that gave up as a warning: the next run tries again. Any other
-// failure is the caller's.
-func reportPartitions(logger *slog.Logger, created, dropped int, err error) error {
-	gaveUp := errors.Is(err, postgres.ErrDropGaveUp)
+// and a give-up on the lock_timeout as a warning: the next run tries again. At
+// boot a creation that gave up is the caller's, like any other failure: without
+// the window's partitions every insert would fail.
+func reportPartitions(logger *slog.Logger, created, dropped int, err error, boot bool) error {
+	gaveUp := errors.Is(err, postgres.ErrDropGaveUp) || !boot && errors.Is(err, postgres.ErrCreateGaveUp)
 	if (err == nil || gaveUp) && created+dropped > 0 {
 		logger.Info("partitions maintained", "created", created, "dropped", dropped)
 	}
 	if gaveUp {
-		logger.Warn("partition drop gave up", "error", err)
+		logger.Warn("partition job gave up", "error", err)
 		return nil
 	}
 	return err

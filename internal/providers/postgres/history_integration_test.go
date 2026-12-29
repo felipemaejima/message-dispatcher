@@ -192,11 +192,12 @@ func TestReplicasBootingCreateEachPartitionOfTheWindowOnce(t *testing.T) {
 	created, _, err := RunPartitionJob(ctx, pool, 2, now, true)
 	again, _, errAgain := RunPartitionJob(ctx, pool, 2, now, true)
 
-	if err != nil || errAgain != nil || created != 4*(2+1+7) || again != 0 {
-		t.Errorf("criou %d e depois %d (%v, %v), quer 40 e 0", created, again, err, errAgain)
+	if err != nil || errAgain != nil || created != 4*(2+1+8) || again != 0 {
+		t.Errorf("criou %d e depois %d (%v, %v), quer 44 e 0", created, again, err, errAgain)
 	}
-	if names := partitionsOf(t, pool, "deliveries"); len(names) != 10 || names[0] != "deliveries_p20261226" || names[9] != "deliveries_p20270104" {
-		t.Errorf("partições %v, quer de deliveries_p20261226 a deliveries_p20270104", names)
+	// today + 8: one day past the 7 accepted, for the hour after midnight UTC.
+	if names := partitionsOf(t, pool, "deliveries"); len(names) != 11 || names[0] != "deliveries_p20261226" || names[10] != "deliveries_p20270105" {
+		t.Errorf("partições %v, quer de deliveries_p20261226 a deliveries_p20270105", names)
 	}
 }
 
@@ -216,17 +217,17 @@ func TestHourlyTickDropsOnlyThePartitionsBeforeTheRetentionWindow(t *testing.T) 
 	pool := migratedPool(t)
 	ctx := context.Background()
 	boot := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
-	RunPartitionJob(ctx, pool, 5, boot, true) // 2026-12-15 to 2026-12-27
+	RunPartitionJob(ctx, pool, 5, boot, true) // 2026-12-15 to 2026-12-28
 
-	created, dropped, err := RunPartitionJob(ctx, pool, 2, boot.AddDate(0, 0, 3), false) // window 2026-12-21 to 2026-12-30
+	created, dropped, err := RunPartitionJob(ctx, pool, 2, boot.AddDate(0, 0, 3), false) // window 2026-12-21 to 2026-12-31
 
 	if err != nil || created != 4*3 || dropped != 4*6 {
 		t.Errorf("criou %d e apagou %d (%v), quer 12 e 24", created, dropped, err)
 	}
 	for _, table := range historyTables {
 		names := partitionsOf(t, pool, table)
-		if len(names) != 10 || names[0] != table+"_p20261221" || names[9] != table+"_p20261230" {
-			t.Errorf("partições %v, quer de %s_p20261221 a %s_p20261230", names, table, table)
+		if len(names) != 11 || names[0] != table+"_p20261221" || names[10] != table+"_p20261231" {
+			t.Errorf("partições %v, quer de %s_p20261221 a %s_p20261231", names, table, table)
 		}
 	}
 }
@@ -253,7 +254,7 @@ func TestHourlyTickGivesUpDroppingWhileAQueryHoldsTheTableAndTheNextOneDrops(t *
 	pool := migratedPool(t)
 	ctx := context.Background()
 	boot := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
-	RunPartitionJob(ctx, pool, 5, boot, true) // 2026-12-15 to 2026-12-27; the tick, with 2 days, creates nothing
+	RunPartitionJob(ctx, pool, 5, boot, true) // 2026-12-15 to 2026-12-28; the tick, with 2 days, creates nothing
 	query, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("erro abrindo a consulta longa: %v", err)
@@ -262,12 +263,36 @@ func TestHourlyTickGivesUpDroppingWhileAQueryHoldsTheTableAndTheNextOneDrops(t *
 
 	_, _, err = RunPartitionJob(ctx, pool, 2, boot, false)
 
-	if !errors.Is(err, ErrDropGaveUp) || len(partitionsOf(t, pool, "deliveries")) != 13 {
-		t.Errorf("com a consulta segurando deliveries: %v e %d partições, quer ErrDropGaveUp e as 13", err, len(partitionsOf(t, pool, "deliveries")))
+	if !errors.Is(err, ErrDropGaveUp) || len(partitionsOf(t, pool, "deliveries")) != 14 {
+		t.Errorf("com a consulta segurando deliveries: %v e %d partições, quer ErrDropGaveUp e as 14", err, len(partitionsOf(t, pool, "deliveries")))
 	}
 	query.Rollback(ctx)
-	if _, dropped, err := RunPartitionJob(ctx, pool, 2, boot, false); err != nil || len(partitionsOf(t, pool, "deliveries")) != 10 {
+	if _, dropped, err := RunPartitionJob(ctx, pool, 2, boot, false); err != nil || len(partitionsOf(t, pool, "deliveries")) != 11 {
 		t.Errorf("no tick seguinte apagou %d (%v), quer as 3 de deliveries e as de attempts e rejected_publications", dropped, err)
+	}
+}
+
+func TestHourlyTickGivesUpCreatingWhileAQueryHoldsTheTableAndTheNextOneCreates(t *testing.T) {
+	pool := migratedPool(t)
+	ctx := context.Background()
+	boot := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	RunPartitionJob(ctx, pool, 2, boot, true) // 2026-12-18 to 2026-12-28
+	query, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("erro abrindo a consulta longa: %v", err)
+	}
+	query.Exec(ctx, `LOCK TABLE deliveries IN ACCESS SHARE MODE`)
+
+	created, dropped, err := RunPartitionJob(ctx, pool, 2, boot.AddDate(0, 0, 1), false) // wants 2026-12-29, drops 2026-12-18
+
+	if !errors.Is(err, ErrCreateGaveUp) || created != 1 || dropped != 0 || len(partitionsOf(t, pool, "deliveries")) != 11 {
+		t.Errorf("com a consulta segurando deliveries: %v, criou %d e apagou %d, quer ErrCreateGaveUp, só publications_p20261229 e nada apagado",
+			err, created, dropped)
+	}
+	query.Rollback(ctx)
+	created, dropped, err = RunPartitionJob(ctx, pool, 2, boot.AddDate(0, 0, 1), false)
+	if names := partitionsOf(t, pool, "deliveries"); err != nil || created != 3 || dropped != 4 || names[0] != "deliveries_p20261219" || names[10] != "deliveries_p20261229" {
+		t.Errorf("no tick seguinte criou %d e apagou %d (%v), partições %v, quer 3, 4 e de deliveries_p20261219 a deliveries_p20261229", created, dropped, err, names)
 	}
 }
 

@@ -231,37 +231,43 @@ func TestOperatorRotatingCredentialsSeesEachUnreadableChannelAndTheCountsAndExit
 	}
 }
 
-func TestOperatorSeesOneLinePerPartitionJobThatChangedSomethingAndAGiveUpDoesNotStopTheWorker(t *testing.T) {
-	gaveUp := fmt.Errorf("%w: deliveries_p20261201", postgres.ErrDropGaveUp)
+func TestOperatorSeesOneLinePerPartitionJobThatChangedSomethingAndOnlyACreationGiveUpAtBootStopsTheWorker(t *testing.T) {
+	dropGaveUp := fmt.Errorf("%w: deliveries_p20261201", postgres.ErrDropGaveUp)
+	createGaveUp := fmt.Errorf("%w: deliveries_p20270105", postgres.ErrCreateGaveUp)
 	for _, tc := range []struct {
 		created, dropped int
 		err              error
-		fails            bool
+		boot, fails      bool
 		wants            []string
 	}{
-		{0, 0, nil, false, nil},
-		{4, 4, nil, false, []string{`"level":"INFO","msg":"partitions maintained","created":4,"dropped":4`}},
-		{0, 1, gaveUp, false, []string{`"level":"INFO","msg":"partitions maintained","created":0,"dropped":1`,
-			`"level":"WARN","msg":"partition drop gave up","error":"partition drop gave up waiting for a lock: deliveries_p20261201"`}},
-		{0, 0, errors.New("conn reset"), true, nil},
+		{0, 0, nil, false, false, nil},
+		{4, 4, nil, false, false, []string{`"level":"INFO","msg":"partitions maintained","created":4,"dropped":4`}},
+		{0, 1, dropGaveUp, false, false, []string{`"level":"INFO","msg":"partitions maintained","created":0,"dropped":1`,
+			`"level":"WARN","msg":"partition job gave up","error":"partition drop gave up waiting for a lock: deliveries_p20261201"`}},
+		{0, 1, dropGaveUp, true, false, []string{`"level":"INFO","msg":"partitions maintained","created":0,"dropped":1`,
+			`"level":"WARN","msg":"partition job gave up","error":"partition drop gave up waiting for a lock: deliveries_p20261201"`}},
+		{1, 0, createGaveUp, false, false, []string{`"level":"INFO","msg":"partitions maintained","created":1,"dropped":0`,
+			`"level":"WARN","msg":"partition job gave up","error":"partition creation gave up waiting for a lock: deliveries_p20270105"`}},
+		{1, 0, createGaveUp, true, true, nil},
+		{0, 0, errors.New("conn reset"), false, true, nil},
 	} {
 		var stdout bytes.Buffer
 
-		err := reportPartitions(newLogger(&stdout, slog.LevelInfo), tc.created, tc.dropped, tc.err)
+		err := reportPartitions(newLogger(&stdout, slog.LevelInfo), tc.created, tc.dropped, tc.err, tc.boot)
 
 		if (err != nil) != tc.fails {
-			t.Errorf("%d %d %v: error %v, want failure %v", tc.created, tc.dropped, tc.err, err, tc.fails)
+			t.Errorf("%d %d %v boot %v: error %v, want failure %v", tc.created, tc.dropped, tc.err, tc.boot, err, tc.fails)
 		}
 		lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
 		if stdout.Len() == 0 {
 			lines = nil
 		}
 		if len(lines) != len(tc.wants) {
-			t.Fatalf("%d %d %v: log %q, want %q", tc.created, tc.dropped, tc.err, lines, tc.wants)
+			t.Fatalf("%d %d %v boot %v: log %q, want %q", tc.created, tc.dropped, tc.err, tc.boot, lines, tc.wants)
 		}
 		for i, want := range tc.wants {
 			if !strings.Contains(lines[i], want) {
-				t.Errorf("%d %d %v: line %q lacks %s", tc.created, tc.dropped, tc.err, lines[i], want)
+				t.Errorf("%d %d %v boot %v: line %q lacks %s", tc.created, tc.dropped, tc.err, tc.boot, lines[i], want)
 			}
 		}
 	}

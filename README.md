@@ -478,12 +478,14 @@ uma particionada por dia UTC.
 
 **Retenção.** O histórico guarda `HISTORY_RETENTION_DAYS` dias (padrão 30), para todos os
 Projects. O job de partições roda em todo `work`, sob um advisory lock: ao subir, antes de
-consumir, esperando a réplica que já o roda (se falhar, o `work` não sobe), e depois a cada
-hora, pulando a hora em que outra réplica o tem. Ele cria as partições de
-`hoje − HISTORY_RETENTION_DAYS` até `hoje + 7` e apaga (`DROP TABLE`) as de dias anteriores a
-`hoje − HISTORY_RETENTION_DAYS`; a do dia do limite fica. Cada `DROP` espera um lock no máximo
-5 s: uma consulta longa sobre o histórico o faz desistir, com um log `warn`, e a hora seguinte
-tenta de novo, sem derrubar o `work`. Outra falha da hora vira log `error`, e o `work` segue.
+consumir, esperando a réplica que já o roda (se a criação de partições falhar, o `work` não
+sobe), e depois a cada hora, pulando a hora em que outra réplica o tem. Ele cria as partições
+de `hoje − HISTORY_RETENTION_DAYS` até `hoje + 8` (um dia além da janela aceita, para a hora
+depois da meia-noite UTC) e apaga (`DROP TABLE`) as de dias anteriores a
+`hoje − HISTORY_RETENTION_DAYS`; a do dia do limite fica. Cada `CREATE` e cada `DROP` espera um
+lock no máximo 5 s: uma consulta longa sobre o histórico faz o job desistir, com um log `warn`
+`partition job gave up`, e a hora seguinte tenta de novo, sem derrubar o `work` (no boot, só a
+desistência do `DROP` deixa o `work` subir). Outra falha da hora vira log `error`, e o `work` segue.
 A rodada que criou ou apagou algo loga `info` `partitions maintained`, com `created` e `dropped`.
 
 Dimensione o disco pela retenção: a 1.000 Deliveries/s, o histórico ocupa ~35–50 GB por dia,
