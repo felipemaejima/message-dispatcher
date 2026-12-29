@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
@@ -141,7 +142,9 @@ func (b *Broker) publish(ctx context.Context, queue string, body []byte, headers
 // goroutine, and applies each outcome with its own ack. When ctx ends it
 // cancels the consumer and waits for the handlers; when the connection drops,
 // the handlers get the same cancellation, the broker requeues the unacked, and
-// Consume returns an error once they finish.
+// Consume returns an error once they finish. A retry(postgres) pauses: the
+// consumer is cancelled as on ctx's end, and Consume returns
+// ports.ErrConsumerPaused, unless ctx ended or the connection dropped too.
 // ponytail: work sai e o restart reconecta; reconectar no adapter se o restart pesar.
 func (b *Broker) Consume(ctx context.Context, handler func(ctx context.Context, body []byte) domain.Outcome) error {
 	conn, err := b.connection()
@@ -166,6 +169,8 @@ func (b *Broker) Consume(ctx context.Context, handler func(ctx context.Context, 
 	defer stop()
 	var wg sync.WaitGroup
 	var lost error
+	var paused atomic.Bool
+	pause := make(chan struct{}, 1)
 loop:
 	for {
 		if ctx.Err() != nil { // checked first: select picks at random when a message is also ready
@@ -179,16 +184,33 @@ loop:
 		case err := <-closed:
 			lost = errors.Join(errors.New("rabbitmq: connection lost"), err)
 			break loop
+		case <-pause:
+			ch.Cancel(tag, false)
+			break loop
 		case d, ok := <-deliveries:
 			if !ok {
 				lost = errors.New("rabbitmq: consumer closed")
 				break loop
 			}
-			wg.Go(func() { b.apply(d, handler(handlers, d.Body)) })
+			wg.Go(func() {
+				out := handler(handlers, d.Body)
+				b.apply(d, out)
+				if out == domain.RetryPostgres {
+					paused.Store(true)
+					select {
+					case pause <- struct{}{}:
+					default:
+					}
+				}
+			})
 		}
 	}
 	stop()
 	wg.Wait()
+	// Read after the wait: a handler may return retry(postgres) after the loop broke.
+	if lost == nil && ctx.Err() == nil && paused.Load() {
+		return ports.ErrConsumerPaused
+	}
 	return lost
 }
 
