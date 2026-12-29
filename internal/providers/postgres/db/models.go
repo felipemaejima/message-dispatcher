@@ -63,6 +63,16 @@ type Delivery struct {
 	UpdatedAt           pgtype.Timestamptz
 }
 
+type IdempotencyKey struct {
+	Project       string
+	Key           string
+	Fingerprint   []byte
+	PublicationID pgtype.UUID
+	OccurredAt    pgtype.Timestamptz
+	LockedUntil   pgtype.Timestamptz
+	CreatedAt     pgtype.Timestamptz
+}
+
 type Key struct {
 	ID        pgtype.UUID
 	Project   pgtype.Text
