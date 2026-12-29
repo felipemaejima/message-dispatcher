@@ -17,6 +17,11 @@ import (
 // ponytail: constante de partida; calibrar no cenário S1 do benchmark.
 const prefetch = 100
 
+// DeliveryLimit is the most returns by reject a message takes before the broker
+// dead-letters it as poison: retry(attempt, n) rejects at most MaxAttempts-1
+// times, so only a message that drops the worker many times reaches it.
+const DeliveryLimit = 20
+
 // ReasonHeader carries the dead-letter reason on a message in <queue>.dead.
 const ReasonHeader = "x-dispatcher-reason"
 
@@ -36,9 +41,11 @@ var (
 )
 
 // Dial opens the connection and declares the topology, idempotently: queue and
-// queue.dead, both quorum, the first dead-lettering to the second. Without the
-// broker it fails, and the process does not start.
-func Dial(url, queue string) (*Broker, error) {
+// queue.dead, both quorum, the first dead-lettering to the second, with
+// deliveryLimit and a delayed retry of every returned message: it waits
+// min(minDelay × max(1, delivery-count), maxDelay) before it is ready again.
+// Without the broker it fails, and the process does not start.
+func Dial(url, queue string, minDelay, maxDelay time.Duration, deliveryLimit int) (*Broker, error) {
 	b := &Broker{url: url, queue: queue}
 	conn, err := b.connection()
 	if err != nil {
@@ -49,12 +56,13 @@ func Dial(url, queue string) (*Broker, error) {
 		return nil, err
 	}
 	defer ch.Close()
-	// The delivery-limit is the quorum default (20) until delivery-guarantees.
 	if _, err := ch.QueueDeclare(queue+".dead", true, false, false, false, amqp.Table{"x-queue-type": "quorum"}); err != nil {
 		return nil, err
 	}
 	_, err = ch.QueueDeclare(queue, true, false, false, false, amqp.Table{"x-queue-type": "quorum",
-		"x-dead-letter-exchange": "", "x-dead-letter-routing-key": queue + ".dead"})
+		"x-dead-letter-exchange": "", "x-dead-letter-routing-key": queue + ".dead",
+		"x-delayed-retry-type": "all", "x-delayed-retry-min": minDelay.Milliseconds(), "x-delayed-retry-max": maxDelay.Milliseconds(),
+		"x-delivery-limit": int64(deliveryLimit)})
 	return b, err
 }
 
@@ -184,13 +192,18 @@ loop:
 	return lost
 }
 
-// apply acks, requeues, or publishes to queue.dead with the reason and acks
-// once that is confirmed: if it is not, the message goes back by requeue.
+// apply acks, returns the message to the queue, or publishes it to queue.dead
+// with the reason and acks once that is confirmed: if it is not, the message
+// goes back by nack. retry(attempt, n) rejects only when n passes the
+// x-delivery-count, so the count never exceeds the greatest failed Attempt;
+// every other return is a nack, which does not count.
 func (b *Broker) apply(d amqp.Delivery, out domain.Outcome) {
-	switch out.Kind {
-	case domain.OutcomeAck:
+	switch {
+	case out.Kind == domain.OutcomeAck:
 		d.Ack(false)
-	case domain.OutcomeDeadLetter:
+	case out.Kind == domain.OutcomeRetry && out.Cause == domain.CauseAttempt && int64(out.Attempt) > deliveryCount(d):
+		d.Reject(true)
+	case out.Kind == domain.OutcomeDeadLetter:
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if b.publish(ctx, b.queue+".dead", d.Body, amqp.Table{ReasonHeader: string(out.Reason)}) != nil {
@@ -201,4 +214,17 @@ func (b *Broker) apply(d amqp.Delivery, out domain.Outcome) {
 	default:
 		d.Nack(false, true)
 	}
+}
+
+// deliveryCount is the message's x-delivery-count, 0 when absent.
+func deliveryCount(d amqp.Delivery) int64 {
+	switch n := d.Headers["x-delivery-count"].(type) {
+	case int64:
+		return n
+	case int32:
+		return int64(n)
+	case int:
+		return int64(n)
+	}
+	return 0
 }

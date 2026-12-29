@@ -210,7 +210,7 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 		return 1
 	}
 	// Without the broker at boot the api does not start; later, a dropped connection reopens on the next publish.
-	broker, err := rabbitmq.Dial(cfg.brokerURL, cfg.queue)
+	broker, err := rabbitmq.Dial(cfg.brokerURL, cfg.queue, domain.RetryMinDelay, domain.RetryMaxDelay, rabbitmq.DeliveryLimit)
 	if err != nil {
 		logger.Error("api stopped", "error", err)
 		return 1
@@ -297,7 +297,7 @@ func work(ctx context.Context, args []string, getenv func(string) string, stdout
 			}
 		}
 	}()
-	broker, err := rabbitmq.Dial(cfg.brokerURL, cfg.queue)
+	broker, err := rabbitmq.Dial(cfg.brokerURL, cfg.queue, domain.RetryMinDelay, domain.RetryMaxDelay, rabbitmq.DeliveryLimit)
 	if err != nil {
 		logger.Error("worker stopped", "error", err)
 		return 1

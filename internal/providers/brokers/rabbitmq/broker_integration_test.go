@@ -12,9 +12,15 @@ import (
 	amqp "github.com/rabbitmq/amqp091-go"
 )
 
-// brokerOn dials a Broker on a queue of its own, fresh, and returns it with a
-// channel to look at the queues.
-func brokerOn(t *testing.T) (*Broker, *amqp.Channel, string) {
+// minDelay and maxDelay are the short delayed retry the tests declare.
+const (
+	minDelay = time.Second
+	maxDelay = 2 * time.Second
+)
+
+// brokerOn dials a Broker on a queue of its own, fresh, with the short delays
+// and deliveryLimit, and returns it with a channel to look at the queues.
+func brokerOn(t *testing.T, deliveryLimit int) (*Broker, *amqp.Channel, string) {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("integracao: exige RabbitMQ no ar")
@@ -24,7 +30,7 @@ func brokerOn(t *testing.T) (*Broker, *amqp.Channel, string) {
 		t.Skip("integracao: sem RABBITMQ_BROKER_URL no ambiente")
 	}
 	queue := fmt.Sprintf("test.%s.%d", t.Name(), time.Now().UnixNano())
-	b, err := Dial(url, queue)
+	b, err := Dial(url, queue, minDelay, maxDelay, deliveryLimit)
 	if err != nil {
 		t.Fatalf("erro no Dial: %v", err)
 	}
@@ -62,7 +68,7 @@ func ready(t *testing.T, ch *amqp.Channel, queue string, want int) int {
 }
 
 func TestAPIPublishingGetsTheMessageOnTheQuorumQueueWithItsDeadLetter(t *testing.T) {
-	b, ch, queue := brokerOn(t)
+	b, ch, queue := brokerOn(t, DeliveryLimit)
 
 	if err := b.Publish(context.Background(), []byte(`{"version":2}`)); err != nil {
 		t.Fatalf("erro no publish: %v", err)
@@ -72,14 +78,15 @@ func TestAPIPublishingGetsTheMessageOnTheQuorumQueueWithItsDeadLetter(t *testing
 		t.Errorf("%d mensagens na fila, quer 1", n)
 	}
 	// Redeclaring with the same arguments only succeeds if Dial declared exactly these.
-	args := amqp.Table{"x-queue-type": "quorum", "x-dead-letter-exchange": "", "x-dead-letter-routing-key": queue + ".dead"}
+	args := amqp.Table{"x-queue-type": "quorum", "x-dead-letter-exchange": "", "x-dead-letter-routing-key": queue + ".dead",
+		"x-delayed-retry-type": "all", "x-delayed-retry-min": int64(1000), "x-delayed-retry-max": int64(2000), "x-delivery-limit": int64(20)}
 	if _, err := ch.QueueDeclare(queue, true, false, false, false, args); err != nil {
 		t.Fatalf("fila com outros argumentos: %v", err)
 	}
 }
 
 func TestAPIPublishingWithoutARouteGetsAnError(t *testing.T) {
-	b, ch, queue := brokerOn(t)
+	b, ch, queue := brokerOn(t, DeliveryLimit)
 	if _, err := ch.QueueDelete(queue, false, false, false); err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +97,7 @@ func TestAPIPublishingWithoutARouteGetsAnError(t *testing.T) {
 }
 
 func TestWorkerDeadLetteringAMessagePutsItOnTheDeadQueueWithTheReason(t *testing.T) {
-	b, ch, queue := brokerOn(t)
+	b, ch, queue := brokerOn(t, DeliveryLimit)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
@@ -120,7 +127,7 @@ func TestWorkerDeadLetteringAMessagePutsItOnTheDeadQueueWithTheReason(t *testing
 }
 
 func TestWorkerStoppingFinishesTheMessagesInFlightAndLeavesTheRestQueued(t *testing.T) {
-	b, ch, queue := brokerOn(t)
+	b, ch, queue := brokerOn(t, DeliveryLimit)
 	for range 3 {
 		if err := b.Publish(context.Background(), []byte(`{}`)); err != nil {
 			t.Fatal(err)
@@ -164,5 +171,116 @@ func TestWorkerStoppingFinishesTheMessagesInFlightAndLeavesTheRestQueued(t *test
 	}
 	if n := ready(t, ch, queue, 2); n != 2 {
 		t.Errorf("%d mensagens prontas, quer 2 (uma com ack, duas devolvidas)", n)
+	}
+}
+
+// handleOnce consumes queue until handler has run once, stops the consumer and
+// returns when that outcome was applied.
+func handleOnce(t *testing.T, b *Broker, out domain.Outcome) time.Time {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	handled := make(chan struct{})
+	done := make(chan error, 1)
+	var once atomic.Bool
+	go func() {
+		done <- b.Consume(ctx, func(context.Context, []byte) domain.Outcome {
+			if once.CompareAndSwap(false, true) {
+				close(handled)
+			}
+			return out
+		})
+	}()
+	select {
+	case <-handled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timeout aguardando a mensagem")
+	}
+	settled := time.Now()
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Consume devolveu %v", err)
+	}
+	return settled
+}
+
+// getBack polls queue until a message is ready again, for 10 s at most.
+func getBack(t *testing.T, ch *amqp.Channel, queue string) amqp.Delivery {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		d, ok, err := ch.Get(queue, true)
+		if err != nil {
+			t.Fatalf("get %s: %v", queue, err)
+		}
+		if ok {
+			return d
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("nenhuma mensagem voltou a %s em 10 s", queue)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func TestWorkerRetryingTheFirstAttemptGetsTheMessageBackAfterTheMinDelayCounted(t *testing.T) {
+	b, ch, queue := brokerOn(t, DeliveryLimit)
+	if err := b.Publish(context.Background(), []byte(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+
+	settled := handleOnce(t, b, domain.RetryAttempt(1))
+	d := getBack(t, ch, queue)
+
+	if waited := time.Since(settled); waited < minDelay {
+		t.Errorf("voltou em %v, quer ao menos %v", waited, minDelay)
+	}
+	if d.Headers["x-delivery-count"] != int64(1) {
+		t.Errorf("x-delivery-count %#v, quer 1: o reject conta", d.Headers["x-delivery-count"])
+	}
+}
+
+func TestWorkerDeferringANewMessageGetsItBackAfterTheMinDelayUncounted(t *testing.T) {
+	b, ch, queue := brokerOn(t, DeliveryLimit)
+	if err := b.Publish(context.Background(), []byte(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+
+	settled := handleOnce(t, b, domain.RetryRateLimit)
+	d := getBack(t, ch, queue)
+
+	if waited := time.Since(settled); waited < minDelay {
+		t.Errorf("voltou em %v, quer ao menos %v: o nack sob all espera", waited, minDelay)
+	}
+	if n, ok := d.Headers["x-delivery-count"]; ok && n != int64(0) {
+		t.Errorf("x-delivery-count %#v, quer ausente ou 0: o nack não conta", n)
+	}
+}
+
+func TestWorkerRetryingPastTheDeliveryLimitHasTheBrokerDeadLetterTheMessage(t *testing.T) {
+	b, ch, queue := brokerOn(t, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	var n atomic.Int32
+	go func() {
+		done <- b.Consume(ctx, func(context.Context, []byte) domain.Outcome {
+			return domain.RetryAttempt(int(n.Add(1))) // always above the count: a reject
+		})
+	}()
+	if err := b.Publish(context.Background(), []byte(`{"poison":true}`)); err != nil {
+		t.Fatal(err)
+	}
+
+	d := getBack(t, ch, queue+".dead")
+	cancel()
+	if err := <-done; err != nil {
+		t.Errorf("Consume devolveu %v", err)
+	}
+
+	deaths, _ := d.Headers["x-death"].([]any)
+	if string(d.Body) != `{"poison":true}` || len(deaths) == 0 || deaths[0].(amqp.Table)["reason"] != "delivery_limit" {
+		t.Errorf("na .dead: %s %v, quer o corpo com x-death delivery_limit", d.Body, d.Headers)
+	}
+	if got := n.Load(); got != 2 {
+		t.Errorf("handler rodou %d vezes, quer 2 (delivery-limit 1)", got)
 	}
 }
