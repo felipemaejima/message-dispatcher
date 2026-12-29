@@ -51,7 +51,9 @@ func (n *Notifier) ValidateChannel(settings, _ map[string]any) error {
 }
 
 // Send posts the e-mail with the Delivery id as Idempotency-Key, so a
-// redelivery within Resend's window sends it once. A 429 is rate_limited,
+// redelivery within Resend's window sends it once. A 2xx is a success, with
+// Resend's id when it gave one. A 429 is rate_limited, a 409 (another call with
+// the same Idempotency-Key in flight, which may still succeed) transient,
 // another 4xx permanent (a wrong api_key included), and a 5xx, a network error
 // or the timeout transient.
 func (n *Notifier) Send(ctx context.Context, channel domain.ChannelConfig, delivery domain.OutboundDelivery) (string, error) {
@@ -82,17 +84,15 @@ func (n *Notifier) Send(ctx context.Context, channel domain.ChannelConfig, deliv
 		Name    string `json:"name"`
 		Message string `json:"message"`
 	}
-	decodeErr := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&answer)
+	json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&answer)
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		if decodeErr != nil || answer.ID == "" {
-			return "", &domain.ProviderError{Class: domain.ClassTransient, HTTPStatus: resp.StatusCode, Message: "response without an id"}
-		}
-		return answer.ID, nil
+		return answer.ID, nil // accepted: without an id in the answer, "" (NULL in the Attempt)
 	}
 	class := domain.ClassTransient
 	switch {
 	case resp.StatusCode == http.StatusTooManyRequests:
 		class = domain.ClassRateLimited
+	case resp.StatusCode == http.StatusConflict: // the same Idempotency-Key in flight: transient
 	case resp.StatusCode >= 400 && resp.StatusCode < 500:
 		class = domain.ClassPermanent
 	}

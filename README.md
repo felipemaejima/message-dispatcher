@@ -462,13 +462,13 @@ aparece depois que o worker consome a mensagem.
 
 | Delivery | Quando |
 |---|---|
-| `sent` | o Provider aceitou; a Attempt guarda o id da mensagem nele |
+| `sent` | o Provider aceitou; a Attempt guarda o id da mensagem nele, quando ele dá um |
 | `failed` `channel_not_configured` | o Project não tem o Channel, ou as credenciais dele estão ilegíveis, ou o Provider saiu do registro |
 | `failed` `invalid_content` | o conteúdo do Channel tem campo que o Provider não declara, obrigatório ausente ou vazio, ou valor que não é string |
 | `skipped` `recipient_not_found` | o Recipient só tem `external_id`: o cadastro de Recipients chega com `recipients-groups` |
 | `skipped` `missing_address` | o Recipient não tem Address no rótulo do Channel (`address_label`) |
-| `failed` `provider_rejected` | erro permanente do Provider (no Resend, um 4xx fora o 429, inclusive chave errada) |
-| `failed` `attempts_exhausted` | erro transitório ou rate limit (no Resend, 429, 5xx, rede, timeout), ou 8 Attempts gastas: sem retry com atraso até `delivery-guarantees` |
+| `failed` `provider_rejected` | erro permanente do Provider (no Resend, um 4xx fora o 409 e o 429, inclusive chave errada) |
+| `failed` `attempts_exhausted` | erro transitório ou rate limit (no Resend, 409 de outra chamada em andamento com o mesmo `Idempotency-Key`, 429, 5xx, rede, timeout), ou 8 Attempts gastas: sem retry com atraso até `delivery-guarantees` |
 
 Um campo de uma linha (`subject`) chega ao Provider sem CR nem LF. Uma falha do Postgres
 devolve a mensagem à fila (log `error`), e ela volta na hora. O histórico guarda desfechos,

@@ -99,6 +99,7 @@ func TestSystemSendingThroughResendGetsTheRefusalClassified(t *testing.T) {
 		class  domain.ErrorClass
 	}{
 		{http.StatusTooManyRequests, domain.ClassRateLimited},
+		{http.StatusConflict, domain.ClassTransient}, // the same Idempotency-Key in flight: it may still succeed
 		{http.StatusUnprocessableEntity, domain.ClassPermanent},
 		{http.StatusUnauthorized, domain.ClassPermanent},
 		{http.StatusForbidden, domain.ClassPermanent},
@@ -132,5 +133,17 @@ func TestSystemSendingWhileResendIsUnreachableGetsATransientError(t *testing.T) 
 	}
 	if strings.Contains(err.Error(), "re_secret") {
 		t.Errorf("error echoes the api_key: %v", err)
+	}
+}
+
+func TestSystemWhoseEmailResendAcceptedWithoutAnIDGetsASuccessWithoutProviderID(t *testing.T) {
+	for _, body := range []string{`{}`, `not json`} {
+		n, _, _ := resendAnswering(t, http.StatusOK, body)
+
+		id, err := n.Send(context.Background(), resendChannel, delivery)
+
+		if err != nil || id != "" {
+			t.Errorf("%s: got %q, %v, want a success without id", body, id, err)
+		}
 	}
 }

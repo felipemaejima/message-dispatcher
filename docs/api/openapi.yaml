@@ -1178,6 +1178,7 @@ components:
           type: string
         provider_message_id:
           type: [string, "null"]
+          description: null fora de succeeded, ou num succeeded sem id do Provider
         http_status:
           type: [integer, "null"]
           description: null sem resposta do Provider
