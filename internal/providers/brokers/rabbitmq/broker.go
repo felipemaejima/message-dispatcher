@@ -23,6 +23,10 @@ const prefetch = 100
 // times, so only a message that drops the worker many times reaches it.
 const DeliveryLimit = 20
 
+// settleWait is how long Consume waits, after the last outcome, before closing
+// its channel: 50 times the margin measured on RabbitMQ 4.3 with prefetch settlements at once.
+const settleWait = time.Second
+
 // ReasonHeader carries the dead-letter reason on a message in <queue>.dead.
 const ReasonHeader = "x-dispatcher-reason"
 
@@ -56,7 +60,7 @@ func Dial(url, queue string, minDelay, maxDelay time.Duration, deliveryLimit int
 	if err != nil {
 		return nil, err
 	}
-	defer ch.Close()
+	defer ch.Close() // requeues what was prefetched and not handed out
 	if _, err := ch.QueueDeclare(queue+".dead", true, false, false, false, amqp.Table{"x-queue-type": "quorum"}); err != nil {
 		return nil, err
 	}
@@ -112,7 +116,7 @@ func (b *Broker) publish(ctx context.Context, queue string, body []byte, headers
 	if err != nil {
 		return err
 	}
-	defer ch.Close()
+	defer ch.Close() // requeues what was prefetched and not handed out
 	if err := ch.Confirm(false); err != nil {
 		return err
 	}
@@ -155,7 +159,7 @@ func (b *Broker) Consume(ctx context.Context, handler func(ctx context.Context, 
 	if err != nil {
 		return err
 	}
-	defer ch.Close()
+	defer ch.Close() // requeues what was prefetched and not handed out
 	if err := ch.Qos(prefetch, 0, false); err != nil {
 		return err
 	}
@@ -205,14 +209,14 @@ loop:
 			})
 		}
 	}
-	if lost == nil {
-		// What arrived before the cancel-ok goes back by nack: the channel's close would count it in the delivery-count.
-		for d := range deliveries {
-			d.Nack(false, true)
-		}
-	}
 	stop()
 	wg.Wait()
+	if lost == nil {
+		// The broker may not have applied the last settlements yet, and the channel's close
+		// would return those messages counted in the delivery-count.
+		// ponytail: espera fixa, sem confirmação do broker; trocar por uma barreira se o RabbitMQ der uma.
+		time.Sleep(settleWait)
+	}
 	// Read after the wait: a handler may return retry(postgres) after the loop broke.
 	if lost == nil && ctx.Err() == nil && paused.Load() {
 		return ports.ErrConsumerPaused

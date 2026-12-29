@@ -232,6 +232,49 @@ func TestWorkerHittingAPostgresFailurePausesAfterTheMessagesInFlightAndResumesWh
 	handleOnce(t, b, domain.Ack)
 }
 
+func TestWorkerPausingWithAFullPrefetchReturnsEveryMessageUncounted(t *testing.T) {
+	b, ch, queue := brokerOn(t, DeliveryLimit)
+	for range prefetch + 1 { // the last one comes when the first is nacked, around the cancel
+		if err := b.Publish(context.Background(), []byte(`{}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var failing atomic.Int32
+	started := make(chan struct{}, prefetch+1)
+	release := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- b.Consume(context.Background(), func(hctx context.Context, body []byte) domain.Outcome {
+			started <- struct{}{}
+			if failing.Add(1) == 1 {
+				<-release
+				return domain.RetryPostgres
+			}
+			<-hctx.Done()
+			return domain.Requeue
+		})
+	}()
+	for range prefetch {
+		select {
+		case <-started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timeout aguardando o prefetch")
+		}
+	}
+
+	close(release)
+
+	if err := <-done; !errors.Is(err, ports.ErrConsumerPaused) {
+		t.Fatalf("Consume devolveu %v, quer ports.ErrConsumerPaused", err)
+	}
+	for i := range prefetch + 1 {
+		d := getBack(t, ch, queue)
+		if n, ok := d.Headers["x-delivery-count"]; ok && n != int64(0) {
+			t.Fatalf("mensagem %d com x-delivery-count %#v, quer ausente ou 0: a pausa não conta", i, n)
+		}
+	}
+}
+
 // handleOnce consumes queue until handler has run once, stops the consumer and
 // returns when that outcome was applied.
 func handleOnce(t *testing.T, b *Broker, out domain.Outcome) time.Time {
