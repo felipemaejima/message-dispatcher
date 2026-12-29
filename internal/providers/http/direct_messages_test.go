@@ -59,7 +59,7 @@ func TestIntegratedSystemPublishingADirectMessageGets202AndTheBrokerGetsTheStamp
 	var published map[string]any
 	json.Unmarshal(publisher.Published[0], &published)
 	if published["version"] != 2.0 || published["type"] != "direct_message" || published["project"] != "acme" ||
-		published["id"] != answer.ID.String() || published["occurred_at"] != answer.OccurredAt.Format(time.RFC3339Nano) {
+		published["id"] != answer.ID.String() || published["occurred_at"] != answer.OccurredAt.Format(occurredAtLayout) {
 		t.Errorf("published %v, want the stamped envelope", published)
 	}
 	if !bytes.Contains(publisher.Published[0], []byte(`"<p>x</p>"`)) {
