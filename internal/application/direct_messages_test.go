@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"reflect"
@@ -76,6 +77,7 @@ type worker struct {
 	*DirectMessages
 	history  *portstest.History
 	notifier *recordingNotifier
+	stored   *portstest.Channels
 	logs     *bytes.Buffer
 }
 
@@ -87,6 +89,7 @@ func newWorker() *worker {
 		{Project: "acme", Name: "orphan", Provider: "gone", AddressLabel: "email", Settings: map[string]any{}, Credentials: map[string]any{}},
 	}}
 	projects := &portstest.Projects{Stored: []domain.Project{{Slug: "acme"}}}
+	w.stored = channels
 	w.DirectMessages = NewDirectMessages(w.history, projects, NewChannelCache(channels, logger),
 		map[string]ports.Notifier{"mail": w.notifier}, 30, logger)
 	return w
@@ -236,15 +239,13 @@ func (f *failingRecord) Record(ctx context.Context, batch domain.HistoryBatch) e
 }
 
 func TestSystemPublishingWhilePostgresFailsHasThePublicationRequeued(t *testing.T) {
-	for _, step := range []string{"project", "deliveries", "first record", "second record"} {
+	for _, step := range []string{"project", "deliveries", "second record"} { // the first record: below, with the reservations
 		w := newWorker()
 		switch step {
 		case "project":
 			w.projects = failingProjects{}
 		case "deliveries":
 			w.history.Err = errors.New("connection reset")
-		case "first record":
-			w.DirectMessages.history = &failingRecord{History: w.history, fail: 1}
 		case "second record":
 			w.DirectMessages.history = &failingRecord{History: w.history, fail: 2}
 		}
@@ -253,9 +254,6 @@ func TestSystemPublishingWhilePostgresFailsHasThePublicationRequeued(t *testing.
 
 		if out != domain.Requeue {
 			t.Errorf("%s: outcome %+v, want requeue", step, out)
-		}
-		if step == "first record" && len(w.notifier.sent) != 0 {
-			t.Errorf("%s: sent %d, want nothing sent before the first transaction", step, len(w.notifier.sent))
 		}
 		if !strings.Contains(w.logs.String(), `"level":"ERROR"`) {
 			t.Errorf("%s: log %s, want an error", step, w.logs.String())
@@ -641,4 +639,132 @@ func TestSystemWhoseChannelWasRepointedToAProviderAllowingFewerAttemptsHasThoseA
 	if n := strings.Count(w.logs.String(), `"level":"WARN","msg":"delivery failed"`); n != 2 {
 		t.Errorf("log %s, want a warn per Delivery out of Attempts", w.logs.String())
 	}
+}
+
+// rateLimited limits the email Channel to perSecond, before its first load.
+func (w *worker) rateLimited(perSecond float64) { w.stored.Stored[0].RateLimit = &perSecond }
+
+// manyRecipients is a Direct message to u-00, u-01, … on email, in that order.
+func manyRecipients(t *testing.T, n int) []byte {
+	return publish(t, func(m map[string]any) {
+		var to []any
+		for i := range n {
+			who := fmt.Sprintf("u-%02d", i)
+			to = append(to, map[string]any{"external_id": who, "addresses": map[string]any{"email": who + "@example.com"}})
+		}
+		m["to"] = to
+	})
+}
+
+func TestSystemPublishingToARateLimitedChannelHasTheTailBeyond5sDeferredWithoutRowsNorAttempts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorker()
+		w.rateLimited(1)
+		start := time.Now()
+
+		out := w.handle(t, manyRecipients(t, 20))
+
+		want := []string{"email u-00 sent ", "email u-01 sent ", "email u-02 sent ", "email u-03 sent ", "email u-04 sent ", "email u-05 sent "}
+		if got := w.statuses(); out != domain.RetryRateLimit || !slices.Equal(got, want) || len(w.history.Attempts) != 6 {
+			t.Errorf("outcome %+v, deliveries %q, %d Attempts, want retry(rate_limit), %q and 6 Attempts", out, got, len(w.history.Attempts), want)
+		}
+		if took := time.Since(start); took != 5*time.Second {
+			t.Errorf("took %v, want 5s: one send a second", took)
+		}
+		if n := strings.Count(w.logs.String(), `"level":"WARN","msg":"deliveries deferred"`); n != 1 || !strings.Contains(w.logs.String(), `"project":"acme","id":"`+publicationUUID+`","channel":"email"`) {
+			t.Errorf("log %s, want one warn with project and channel", w.logs.String())
+		}
+	})
+}
+
+func TestSystemPublishingWhilePostgresFailsTheFirstTransactionGetsTheChannelsTokensBackForTheNextRound(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorker()
+		w.rateLimited(1)
+		w.DirectMessages.history = &failingRecord{History: w.history, fail: 1}
+		body := manyRecipients(t, 20)
+
+		out := w.handle(t, body)
+		start := time.Now()
+		again := w.handle(t, body)
+
+		if out != domain.RetryPostgres || !strings.Contains(w.logs.String(), `"level":"ERROR"`) {
+			t.Errorf("outcome %+v, log %s, want retry(postgres) and an error", out, w.logs.String())
+		}
+		if again != domain.RetryRateLimit || len(w.history.Attempts) != 6 || len(w.notifier.sent) != 6 {
+			t.Errorf("next round: outcome %+v, %d Attempts, %d sends, want retry(rate_limit) with 6 sent, as on a full bucket", again, len(w.history.Attempts), len(w.notifier.sent))
+		}
+		if took := time.Since(start); took != 5*time.Second {
+			t.Errorf("next round took %v, want 5s: its first send waits for nothing", took)
+		}
+	})
+}
+
+func TestSystemRetryingOnAChannelOtherPublicationsBookedHasItsDeliveriesLeftAsTheyAreForTheNextRound(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorker()
+		w.rateLimited(1)
+		booked, _ := w.channels.Channels(context.Background(), "acme", []string{"email"})
+		for range 6 { // other Publications in flight hold the next 5 s of the bucket
+			booked["email"].Limiter.Reserve()
+		}
+		body := threeRecipients(t)
+		alice := w.store(t, body, "u-alice", domain.StatusRetrying, 2)
+
+		out := w.handle(t, body)
+
+		want := []string{"email u-alice retrying "}
+		if got := w.statuses(); out != domain.RetryRateLimit || !slices.Equal(got, want) || len(w.history.Attempts) != 0 || len(w.notifier.sent) != 0 {
+			t.Errorf("outcome %+v, deliveries %q, %d Attempts, %d sends, want retry(rate_limit), %q and nothing tried", out, got, len(w.history.Attempts), len(w.notifier.sent), want)
+		}
+		if d := w.history.Stored[alice]; d.AttemptCount != 2 {
+			t.Errorf("alice %+v, want her 2 Attempts untouched", d)
+		}
+	})
+}
+
+func TestSystemPublishingToAChannelWithoutRateLimitHasItsDeliveriesSentWithoutWaiting(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorker()
+		start := time.Now()
+
+		out := w.handle(t, manyRecipients(t, 20))
+
+		if took := time.Since(start); out != domain.Ack || len(w.notifier.sent) != 20 || took != 0 {
+			t.Errorf("outcome %+v, %d sends in %v, want ack with 20 sent at once", out, len(w.notifier.sent), took)
+		}
+	})
+}
+
+func TestSystemPublishingManyPublicationsAtOnceHasAChannelsProviderCalledAtMost100AtATime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorker()
+		var mu sync.Mutex
+		inFlight, most := 0, 0
+		w.notifier.onSend = func(context.Context) {
+			mu.Lock()
+			inFlight++
+			most = max(most, inFlight)
+			mu.Unlock()
+			time.Sleep(time.Second) // the Provider takes a second to answer
+			mu.Lock()
+			inFlight--
+			mu.Unlock()
+		}
+		w.handle(t, publish(t, nil)) // the Project and the Channel are known from here on
+		var bodies [][]byte
+		for range 150 {
+			bodies = append(bodies, publish(t, func(m map[string]any) { m["id"] = uuid.New().String() }))
+		}
+
+		var wg sync.WaitGroup
+		for _, body := range bodies {
+			wg.Go(func() { w.Handle(context.Background(), body) })
+		}
+		wg.Wait()
+
+		if most != 100 || len(w.notifier.sent) != 151 {
+			t.Errorf("at most %d calls at once, %d sends, want 100 at once and all 151 sent", most, len(w.notifier.sent))
+		}
+	})
 }

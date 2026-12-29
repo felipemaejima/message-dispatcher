@@ -10,6 +10,8 @@ import (
 	"time"
 	"uuid"
 
+	"golang.org/x/time/rate"
+
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
 	"github.com/felipemaejima/message-dispatcher/internal/ports"
 )
@@ -46,13 +48,19 @@ type route struct {
 }
 
 // send is a Delivery left in sending by the first transaction: its row, its
-// Attempt and what the Provider gets.
+// Attempt, what the Provider gets and, on a rate-limited Channel, its token.
 type send struct {
-	delivery domain.DeliveryRecord
-	attempt  domain.AttemptRecord
-	outbound domain.OutboundDelivery
-	done     bool
+	delivery    domain.DeliveryRecord
+	attempt     domain.AttemptRecord
+	outbound    domain.OutboundDelivery
+	reservation *rate.Reservation
+	done        bool
 }
+
+// maxRateWait is the longest a Delivery waits for its Channel's token: beyond
+// it, the Delivery and the rest of its Channel are deferred to the next round.
+// ponytail: teto de 5 s e atraso mínimo de 2 min; o S7 recalibra.
+const maxRateWait = 5 * time.Second
 
 // Handle decides the outcome of one message. ctx ending (SIGTERM, broker lost)
 // means start no new Provider call: the calls in flight finish and every
@@ -98,6 +106,8 @@ func (h *DirectMessages) Handle(ctx context.Context, body []byte) domain.Outcome
 	first := domain.HistoryBatch{Publication: &domain.PublicationRecord{Project: m.Project, ID: m.ID, OccurredAt: m.OccurredAt,
 		Type: domain.TypeDirectMessage, RecipientCount: len(m.To), ReceivedAt: at}}
 	sends := map[string][]*send{} // by Channel name
+	deferred := map[string]bool{} // Channels whose bucket has no token within maxRateWait
+	var reserved []*rate.Reservation
 	k := 0
 	for _, r := range m.To {
 		for _, name := range names {
@@ -120,24 +130,46 @@ func (h *DirectMessages) Handle(ctx context.Context, body []byte) domain.Outcome
 				d.Status, d.Reason = domain.StatusSkipped, domain.MissingAddress
 			case state.AttemptCount >= rt.maxAttempts:
 				d.Status, d.Reason = domain.StatusFailed, domain.AttemptsExhausted
+			case deferred[name]: // no row for a new one, an existing one stays as it is
+				continue
 			default:
+				var reservation *rate.Reservation
+				if rt.channel.Limiter != nil {
+					if reservation = rt.channel.Limiter.Reserve(); reservation.Delay() > maxRateWait {
+						reservation.Cancel()
+						deferred[name] = true
+						continue
+					}
+					reserved = append(reserved, reservation)
+				}
 				d.Status, d.Address = domain.StatusSending, address
 				d.AttemptCount++
 				a := domain.AttemptRecord{DeliveryID: id, OccurredAt: m.OccurredAt, Number: d.AttemptCount, StartedAt: at,
 					Result: domain.ResultSending, Provider: rt.channel.Provider}
 				first.Attempts = append(first.Attempts, a)
-				sends[name] = append(sends[name], &send{delivery: d, attempt: a,
+				sends[name] = append(sends[name], &send{delivery: d, attempt: a, reservation: reservation,
 					outbound: domain.OutboundDelivery{ID: id, Address: address, Content: rt.content}})
 			}
 			first.Deliveries = append(first.Deliveries, d)
 		}
 	}
 	if err := h.history.Record(db, first); err != nil {
-		return h.failed(m, err)
+		for _, r := range slices.Backward(reserved) { // the last first: Cancel gives back no token booked after it
+			r.Cancel()
+		}
+		h.failed(m, err)
+		return domain.RetryPostgres
 	}
 	h.logExhausted(m, first.Deliveries)
+	out := domain.Ack
+	for _, name := range names {
+		if deferred[name] {
+			out = domain.RetryRateLimit
+			h.logger.Warn("deliveries deferred", append(logAttrs(m), "channel", name)...)
+		}
+	}
 	if len(sends) == 0 {
-		return domain.Ack
+		return out
 	}
 
 	var wg sync.WaitGroup
@@ -146,12 +178,24 @@ func (h *DirectMessages) Handle(ctx context.Context, body []byte) domain.Outcome
 		config := domain.ChannelConfig{Settings: rt.channel.Settings, Credentials: rt.channel.Credentials}
 		wg.Go(func() {
 			for _, s := range list {
+				if s.reservation != nil {
+					select {
+					case <-time.After(s.reservation.Delay()):
+					case <-ctx.Done():
+					}
+				}
 				if ctx.Err() != nil {
+					return
+				}
+				select { // waiting on a slot does not count for maxRateWait
+				case rt.channel.Slots <- struct{}{}:
+				case <-ctx.Done():
 					return
 				}
 				start := time.Now()
 				// The call in flight outlives the cancellation, bounded by the adapter's timeout.
 				providerID, err := rt.notifier.Send(db, config, s.outbound)
+				<-rt.channel.Slots
 				s.attempt.Duration = time.Since(start)
 				outcome(s, rt.maxAttempts, providerID, err)
 			}
@@ -161,7 +205,6 @@ func (h *DirectMessages) Handle(ctx context.Context, body []byte) domain.Outcome
 
 	// ponytail: Attempt gravada para a Publication inteira antes do envio; gravar por trecho se o desligamento no meio de Publications grandes pesar.
 	var second domain.HistoryBatch
-	out := domain.Ack
 	for _, list := range sends {
 		for _, s := range list {
 			if !s.done {
