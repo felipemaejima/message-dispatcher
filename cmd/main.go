@@ -273,15 +273,29 @@ func work(ctx context.Context, args []string, getenv func(string) string, stdout
 		logger.Error("worker stopped", "error", err)
 		return 1
 	}
+	partitionJob := func(now time.Time, wait bool) error {
+		created, dropped, err := postgres.RunPartitionJob(ctx, pool, cfg.retentionDays, now, wait)
+		return reportPartitions(logger, created, dropped, err)
+	}
 	// Before consuming: without the window's partitions every insert would fail.
-	created, err := postgres.CreatePartitions(ctx, pool, cfg.retentionDays, time.Now())
-	if err != nil {
+	if err := partitionJob(time.Now(), true); err != nil {
 		logger.Error("worker stopped", "error", err)
 		return 1
 	}
-	if created > 0 {
-		logger.Info("partitions created", "created", created)
-	}
+	go func() {
+		tick := time.NewTicker(time.Hour)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-tick.C:
+				if err := partitionJob(now, false); err != nil && ctx.Err() == nil {
+					logger.Error("partition job failed", "error", err) // the next tick tries again
+				}
+			}
+		}
+	}()
 	broker, err := rabbitmq.Dial(cfg.brokerURL, cfg.queue)
 	if err != nil {
 		logger.Error("worker stopped", "error", err)
@@ -298,6 +312,20 @@ func work(ctx context.Context, args []string, getenv func(string) string, stdout
 	}
 	logger.Info("worker stopped")
 	return 0
+}
+
+// reportPartitions logs the partition job that created or dropped something,
+// and a drop that gave up as a warning: the next run tries again. Any other
+// failure is the caller's.
+func reportPartitions(logger *slog.Logger, created, dropped int, err error) error {
+	if errors.Is(err, postgres.ErrDropGaveUp) {
+		logger.Warn("partition drop gave up", "created", created, "dropped", dropped, "error", err)
+		return nil
+	}
+	if err == nil && created+dropped > 0 {
+		logger.Info("partitions maintained", "created", created, "dropped", dropped)
+	}
+	return err
 }
 
 // notifiers is the Provider registry, keyed by Provider name, that serve and work use.
