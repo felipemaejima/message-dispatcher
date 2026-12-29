@@ -112,7 +112,7 @@ Só Project key `publish` ou `admin`, com as regras gerais de [`foundation`](fou
 - **Argumentos mudam a fila**: o RabbitMQ recusa redeclarar uma fila com argumentos diferentes. Um volume de dev com a fila declarada por `foundation` precisa de `docker compose down -v`, como `foundation` já previa. Não há release antes da `v2.0.0`.
 - **Pasta**: `internal/providers/consumers/rabbitmq/` vira `internal/providers/brokers/rabbitmq/`, com `Consumer` e `Publisher`, como decidido em [Topologia](https://github.com/felipemaejima/message-dispatcher/issues/11).
 - **Conexão**: uma por processo, aberta no boot. Sem broker no boot, o processo não sobe, e o `restart: unless-stopped` tenta de novo.
-  - **`serve`**: se a conexão cair, o publish seguinte reabre a conexão antes de publicar. Enquanto o broker não volta, `POST /v1/direct-messages` responde 500, e o resto da API segue de pé. O `/health` de `telemetry` mostra o broker como falho.
+  - **`serve`**: se a conexão cair, o publish seguinte reabre a conexão antes de publicar. Enquanto o broker não volta, `POST /v1/direct-messages` responde 500, e o resto da API segue de pé. O [`/health`](telemetry.md#health) de `telemetry` mostra o broker como falho.
   - **`work`**: se a conexão cair, o consumo para e os handlers seguem o caminho do SIGTERM (terminam as chamadas em andamento e gravam a segunda transação), sem ack possível: o broker devolve as mensagens à fila. Depois o processo loga `error` e sai com 1, e o Compose o sobe de novo. `// ponytail: work sai e o restart reconecta; reconectar no adapter se o restart pesar.`
 
 ### Port `Publisher`
@@ -291,7 +291,7 @@ type History interface {
 - **UUIDs**: o `uuid.UUID` do pacote `uuid` da stdlib (Go 1.27), o mesmo `[16]byte` no core, nos ports e no adapter, sem dependência nova e sem tipo próprio. O v4 vem de `uuid.New()`. O v5 do [Id da Delivery](#identidade-da-delivery) não existe na stdlib (ela traz só v4 e v7): é uma função de `internal/domain` de poucas linhas sobre `crypto/sha1`, que devolve um `uuid.UUID` com os bits de versão e variante da RFC 9562. O adapter o converte para o `uuid` do Postgres, e nenhum tipo do `pgx` atravessa o port.
 - O `Record` grava as linhas de cada tabela numa instrução só, `INSERT … SELECT FROM unnest(…)` com `ON CONFLICT`, porque o `COPY` não aceita `ON CONFLICT`. O que o sqlc não expressa fica em `pgx` à mão no mesmo adapter, como `foundation` prevê.
 - A leitura da API usa um port à parte, só de leitura, com uma função por rota de [Consulta](#consulta-pela-api).
-- O adapter também é o lugar das métricas de histórico de `telemetry`, contadas depois do commit.
+- O adapter também é o lugar das métricas de histórico, contadas depois do commit: ver [Histórico](telemetry.md#histórico) em `telemetry`.
 
 ### Job de partições e retenção
 
@@ -357,9 +357,9 @@ O teste de integração do Resend continua enviando um e-mail real e passa a mon
 
 ## Log
 
-Os campos e níveis são de `telemetry`. Até lá:
+Os campos, os níveis e o que nunca entra em log são de [`telemetry`](telemetry.md#log). Nesta spec:
 - nunca entram em log: Address, `external_id`, `attributes`, `content`, o corpo da Publication e o texto do erro do Provider;
-- a dead-letter loga `warn` com o `reason` e, quando existem, `project` e `id`;
+- a dead-letter loga `warn` com o `reason` e, quando existem, `project` e `publication_id`;
 - a pane de Postgres e a conexão do broker perdida logam `error`.
 
 ## `.env.example`
@@ -388,7 +388,6 @@ Saem `RESEND_API_KEY` e `EMAIL_FROM`. As variáveis do teste do Resend (`RESEND_
 
 | O quê | Spec dona |
 |---|---|
-| Métricas, `/health`, `healthcheck`, campos e níveis de log | `telemetry` |
 | Cadastro de Recipients, busca do `external_id` (`recipient_not_found`), precedência do Address inline e `save` | `recipients-groups` |
 | `type: event`, `POST /v1/events`, `flow_batch`, Flow runs, fila `bulk`, filtro `flow` e colunas de Flow e Template em `deliveries` | `flows` |
 | `delivery_report`, colunas `*_at` e a referência opaca no `Send` | `delivery-reports` |

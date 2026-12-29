@@ -11,7 +11,20 @@ import (
 
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
 	"github.com/felipemaejima/message-dispatcher/internal/ports"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
 	amqp "github.com/rabbitmq/amqp091-go"
+)
+
+var (
+	consumerOutcomes = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "dispatcher_consumer_outcomes_total",
+		Help: "Outcomes the worker applied to the broker.",
+	}, []string{"outcome"})
+	rejectedPublications = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "dispatcher_rejected_publications_total",
+		Help: "Publications the worker dead-lettered, by reason.",
+	}, []string{"reason"})
 )
 
 // prefetch is how many messages a replica handles at once, one goroutine each.
@@ -95,6 +108,14 @@ func (b *Broker) connection() (*amqp.Connection, error) {
 	}
 	b.conn = conn
 	return conn, nil
+}
+
+// Ping is serve's /health check of the broker, outside the Publisher port: nil
+// with the connection open, otherwise it reopens it as a publish would. The
+// dial ignores ctx (it has its own 10 s); /health bounds the wait.
+func (b *Broker) Ping(context.Context) error {
+	_, err := b.connection()
+	return err
 }
 
 // Publish puts body on the queue, persistent, and waits for the broker's
@@ -198,7 +219,7 @@ loop:
 			}
 			wg.Go(func() {
 				out := handler(handlers, d.Body)
-				b.apply(d, out)
+				apply(d, out, b.deadLetter)
 				if out == domain.RetryPostgres {
 					paused.Store(true)
 					select {
@@ -237,24 +258,45 @@ func connectionLost(err *amqp.Error) error {
 // with the reason and acks once that is confirmed: if it is not, the message
 // goes back by nack. retry(attempt, n) rejects only when n passes the
 // x-delivery-count, so the count never exceeds the greatest failed Attempt;
-// every other return is a nack, which does not count.
-func (b *Broker) apply(d amqp.Delivery, out domain.Outcome) {
+// every other return is a nack, which does not count. It counts the outcome
+// once its settlement is accepted (docs/specs/telemetry.md#consumer).
+func apply(d amqp.Delivery, out domain.Outcome, deadLetter func(context.Context, []byte, domain.Reason) error) {
+	var err error
+	outcome := "requeued"
 	switch {
 	case out.Kind == domain.OutcomeAck:
-		d.Ack(false)
-	case out.Kind == domain.OutcomeRetry && out.Cause == domain.CauseAttempt && int64(out.Attempt) > deliveryCount(d):
-		d.Reject(true)
+		outcome, err = "ack", d.Ack(false)
 	case out.Kind == domain.OutcomeDeadLetter:
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if b.publish(ctx, b.queue+".dead", d.Body, amqp.Table{ReasonHeader: string(out.Reason)}) != nil {
-			d.Nack(false, true)
-			return
+		if deadLetter(ctx, d.Body, out.Reason) != nil {
+			err = d.Nack(false, true)
+			break
 		}
-		d.Ack(false)
+		if err = d.Ack(false); err == nil {
+			rejectedPublications.WithLabelValues(string(out.Reason)).Inc()
+		}
+		outcome = "dead_letter"
+	case out.Kind == domain.OutcomeRetry && out.Cause == domain.CauseAttempt:
+		outcome = "retry"
+		if int64(out.Attempt) > deliveryCount(d) {
+			err = d.Reject(true)
+		} else {
+			err = d.Nack(false, true)
+		}
+	case out.Kind == domain.OutcomeRetry && out.Cause == domain.CauseRateLimit:
+		outcome, err = "deferred", d.Nack(false, true)
 	default:
-		d.Nack(false, true)
+		err = d.Nack(false, true)
 	}
+	if err == nil {
+		consumerOutcomes.WithLabelValues(outcome).Inc()
+	}
+}
+
+// deadLetter publishes body to queue.dead with its reason.
+func (b *Broker) deadLetter(ctx context.Context, body []byte, reason domain.Reason) error {
+	return b.publish(ctx, b.queue+".dead", body, amqp.Table{ReasonHeader: string(reason)})
 }
 
 // deliveryCount is the message's x-delivery-count, 0 when absent.

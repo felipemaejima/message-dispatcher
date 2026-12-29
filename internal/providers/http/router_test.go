@@ -12,10 +12,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/felipemaejima/message-dispatcher/docs/api"
+	"github.com/felipemaejima/message-dispatcher/internal/ports/portstest"
 	"github.com/gin-gonic/gin"
 )
 
@@ -23,11 +25,14 @@ func newTestLogger() *slog.Logger { return slog.New(slog.NewJSONHandler(io.Disca
 
 func newTestRouter() *gin.Engine { return router(newTestLogger(), testServices()) }
 
-// newLoggedRouter is newTestRouter with its JSON log kept in the returned buffer.
+// newLoggedRouter is newTestRouter with its JSON log, at debug, kept in the returned buffer.
 func newLoggedRouter() (*gin.Engine, *bytes.Buffer) {
 	var logs bytes.Buffer
-	return router(slog.New(slog.NewJSONHandler(&logs, nil)), testServices()), &logs
+	return router(slog.New(slog.NewJSONHandler(&logs, atDebug)), testServices()), &logs
 }
+
+// atDebug writes every level, as an operator with LOG_LEVEL=debug sees.
+var atDebug = &slog.HandlerOptions{Level: slog.LevelDebug}
 
 func do(r http.Handler, req *http.Request) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
@@ -177,6 +182,89 @@ func requestLine(t *testing.T, logs *bytes.Buffer) map[string]any {
 	return found
 }
 
+func TestOperatorSeesEachRequestLineAtTheLevelOfItsStatusAndThe500sCause(t *testing.T) {
+	for _, tc := range []struct {
+		path, level string
+		status      float64
+		route       string
+		err         bool
+	}{
+		{"/v1/openapi.yaml", "DEBUG", 200, "/v1/openapi.yaml", false},
+		{"/v1/nope", "INFO", 404, "unmatched", false},
+		{"/v1/boom", "ERROR", 500, "/v1/boom", true},
+		{"/v1/panic", "ERROR", 500, "/v1/panic", false},
+	} {
+		r, logs := newLoggedRouter()
+		r.GET("/v1/boom", handle(func(*gin.Context) error { return errors.New("dial postgres") }))
+		r.GET("/v1/panic", func(*gin.Context) { panic("boom") })
+
+		do(r, httptest.NewRequest(http.MethodGet, tc.path, nil))
+
+		line := requestLine(t, logs)
+		if line["level"] != tc.level || line["status"] != tc.status || line["route"] != tc.route {
+			t.Errorf("%s: request line %v, want level %s, status %v and route %s", tc.path, line, tc.level, tc.status, tc.route)
+		}
+		if _, ok := line["error"]; ok != tc.err {
+			t.Errorf("%s: request line %v, want error only on the 500 that is not a panic", tc.path, line)
+		}
+		if panicked := strings.Contains(logs.String(), `"level":"ERROR","msg":"panic"`); panicked != (tc.path == "/v1/panic") {
+			t.Errorf("%s: log %s, want a panic line only beside the panic", tc.path, logs.String())
+		}
+	}
+}
+
+func TestOperatorSeesNoErrorOnARequestLineBelow500(t *testing.T) {
+	r, logs := newLoggedRouter()
+	r.GET("/v1/teapot", func(c *gin.Context) { // as Gin's render does when the write fails
+		_ = c.Error(errors.New("write: broken pipe"))
+		c.Status(http.StatusTeapot)
+	})
+
+	do(r, httptest.NewRequest(http.MethodGet, "/v1/teapot", nil))
+
+	if line := requestLine(t, logs); line["status"] != 418.0 || line["error"] != nil {
+		t.Errorf("request line %v, want 418 without error", line)
+	}
+}
+
+func TestOperatorReadingTheRequestLogNeverSeesTheKeyTheIdempotencyKeyTheRecipientNorTheQuery(t *testing.T) {
+	const message = `{"content": {"email": {"subject": "Oi", "html": "<p>Secret body</p>"}},
+		"to": [{"external_id": "u-carol", "addresses": {"email": "carol@example.com"}, "attributes": {"plan": "gold-tier"}}]}`
+	var logs bytes.Buffer
+	s := testServices()
+	publisher := &portstest.Publisher{}
+	s.Publisher = publisher
+	r := router(slog.New(slog.NewJSONHandler(&logs, atDebug)), s)
+	send := func(method, target, key, body string) int {
+		req := httptest.NewRequest(method, target, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+key)
+		req.Header.Set("Idempotency-Key", "order-carol-77")
+		return do(r, req).Code
+	}
+
+	codes := []int{
+		send(http.MethodPost, "/v1/direct-messages", publishKey, message),                                 // 202
+		send(http.MethodGet, "/v1/projects?recipient=u-carol&channel=carol@example.com", instanceKey, ""), // 200
+		send(http.MethodGet, "/v1/deliveries/u-carol", manageKey, ""),                                     // 404
+		send(http.MethodGet, "/v1/recipients/u-carol%40example.com", manageKey, ""),                       // 404
+	}
+	publisher.Err = errors.New("amqp: no route")
+	codes = append(codes, send(http.MethodPost, "/v1/direct-messages", publishKey, message)) // 500, the replay that fails to publish
+
+	if want := []int{202, 200, 404, 404, 500}; !slices.Equal(codes, want) {
+		t.Fatalf("statuses %v, want %v", codes, want)
+	}
+	for _, secret := range []string{publishKey[4:], instanceKey[4:], manageKey[4:], "Bearer", "order-carol", "u-carol", "carol@example.com",
+		"gold-tier", "Secret body", "recipient=", "/v1/deliveries/u", "/v1/recipients"} {
+		if strings.Contains(logs.String(), secret) {
+			t.Errorf("log leaks %q: %s", secret, logs.String())
+		}
+	}
+	if n := strings.Count(logs.String(), `"msg":"request"`); n != 5 {
+		t.Errorf("%d request lines, want 5: %s", n, logs.String())
+	}
+}
+
 func TestIntegratedSystemGetsTheProblemAHandlerChose(t *testing.T) {
 	r := newTestRouter()
 	r.GET("/v1/conflict", handle(func(*gin.Context) error {
@@ -217,7 +305,7 @@ func (h panicsOnRequestLine) Handle(ctx context.Context, r slog.Record) error {
 
 func TestIntegratedSystemGets500CorrelatedByRequestIDWhenTheRequestLogPanics(t *testing.T) {
 	var logs bytes.Buffer
-	r := router(slog.New(panicsOnRequestLine{slog.NewJSONHandler(&logs, nil)}), testServices())
+	r := router(slog.New(panicsOnRequestLine{slog.NewJSONHandler(&logs, atDebug)}), testServices())
 	r.GET("/v1/silent", func(*gin.Context) {})
 	req := httptest.NewRequest(http.MethodGet, "/v1/silent", nil)
 	req.Header.Set("X-Request-Id", "req-log-panic")

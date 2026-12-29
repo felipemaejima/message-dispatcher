@@ -14,6 +14,9 @@ import (
 	"github.com/felipemaejima/message-dispatcher/internal/ports"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+	dto "github.com/prometheus/client_model/go"
 )
 
 // historyOn returns the History adapter on a fresh database with the
@@ -29,13 +32,16 @@ func historyOn(t *testing.T) (*History, *pgxpool.Pool) {
 
 // firstTouch is the first transaction of a Publication with one Delivery sending
 // and its Attempt, occurred at occurredAt.
-func firstTouch(occurredAt time.Time) domain.HistoryBatch {
+func firstTouch(occurredAt time.Time) domain.HistoryBatch { return firstTouchOf("acme", occurredAt) }
+
+// firstTouchOf is firstTouch for project.
+func firstTouchOf(project string, occurredAt time.Time) domain.HistoryBatch {
 	pub := uuid.New()
-	id := domain.DeliveryID("acme", pub, "", "e:u1", "email")
+	id := domain.DeliveryID(project, pub, "", "e:u1", "email")
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	return domain.HistoryBatch{
-		Publication: &domain.PublicationRecord{Project: "acme", ID: pub, OccurredAt: occurredAt, Type: "direct_message", RecipientCount: 1, ReceivedAt: at},
-		Deliveries: []domain.DeliveryRecord{{ID: id, OccurredAt: occurredAt, Project: "acme", PublicationID: pub, Channel: "email",
+		Publication: &domain.PublicationRecord{Project: project, ID: pub, OccurredAt: occurredAt, Type: "direct_message", RecipientCount: 1, ReceivedAt: at},
+		Deliveries: []domain.DeliveryRecord{{ID: id, OccurredAt: occurredAt, Project: project, PublicationID: pub, Channel: "email",
 			RecipientExternalID: "u1", Address: "a@b.com", Status: domain.StatusSending, AttemptCount: 1, At: at}},
 		Attempts: []domain.AttemptRecord{{DeliveryID: id, OccurredAt: occurredAt, Number: 1, StartedAt: at, Result: domain.ResultSending, Provider: "fake"}},
 	}
@@ -79,6 +85,173 @@ func TestWorkerRedeliveringAPublicationWritesNoRowTwice(t *testing.T) {
 	}
 	if got, _ := history.Deliveries(ctx, "acme", first.Publication.OccurredAt.Add(time.Microsecond), []uuid.UUID{first.Deliveries[0].ID}); len(got) != 0 {
 		t.Errorf("leu %v com outro occurred_at, quer nada", got)
+	}
+}
+
+// metricProject is a Project of its own, so a test reads the global counters
+// of the history without the other tests' counts.
+func metricProject() string { return "metrics-" + uuid.New().String() }
+
+func deliveriesCount(project string, status domain.DeliveryStatus, reason domain.DeliveryReason) float64 {
+	return testutil.ToFloat64(deliveriesTotal.WithLabelValues(project, "email", string(status), string(reason)))
+}
+
+func attemptsCount(project string, result domain.AttemptResult) float64 {
+	return testutil.ToFloat64(attemptsTotal.WithLabelValues(project, "email", "fake", string(result)))
+}
+
+// histogram reads what o has observed.
+func histogram(t *testing.T, o prometheus.Observer) *dto.Histogram {
+	t.Helper()
+	var m dto.Metric
+	if err := o.(prometheus.Metric).Write(&m); err != nil {
+		t.Fatal(err)
+	}
+	return m.GetHistogram()
+}
+
+func TestOperatorSeesARedeliveredPublicationCountedOnce(t *testing.T) {
+	history, _ := historyOn(t)
+	ctx := context.Background()
+	project := metricProject()
+	first := firstTouchOf(project, time.Now().UTC().Truncate(time.Microsecond))
+	second := outcome(first, domain.StatusSent, "", domain.ResultSucceeded, "")
+
+	for _, batch := range []domain.HistoryBatch{first, first, second, second} {
+		if err := history.Record(ctx, batch); err != nil {
+			t.Fatalf("erro gravando: %v", err)
+		}
+	}
+
+	if n := deliveriesCount(project, domain.StatusSending, ""); n != 1 {
+		t.Errorf("deliveries sending %v, quer 1", n)
+	}
+	if n := deliveriesCount(project, domain.StatusSent, ""); n != 1 {
+		t.Errorf("deliveries sent %v, quer 1", n)
+	}
+	if n := attemptsCount(project, domain.ResultSucceeded); n != 1 {
+		t.Errorf("attempts succeeded %v, quer 1", n)
+	}
+	if n := attemptsCount(project, domain.ResultSending); n != 0 {
+		t.Errorf("attempts sending %v, quer 0: só conta a que saiu de sending", n)
+	}
+	if h := histogram(t, attemptDuration.WithLabelValues(project, "email", "fake")); h.GetSampleCount() != 1 || h.GetSampleSum() != 0.12 {
+		t.Errorf("attempt_duration com %d amostras somando %v, quer uma de 0.12 s", h.GetSampleCount(), h.GetSampleSum())
+	}
+}
+
+func TestOperatorSeesNoFailureCountedOverADeliveryAlreadySent(t *testing.T) {
+	history, _ := historyOn(t)
+	ctx := context.Background()
+	project := metricProject()
+	first := firstTouchOf(project, time.Now().UTC().Truncate(time.Microsecond))
+	history.Record(ctx, first)
+	history.Record(ctx, outcome(first, domain.StatusSent, "", domain.ResultSucceeded, ""))
+
+	if err := history.Record(ctx, outcome(first, domain.StatusFailed, domain.AttemptsExhausted, "transient", "down")); err != nil {
+		t.Fatal(err)
+	}
+
+	if n := deliveriesCount(project, domain.StatusFailed, domain.AttemptsExhausted); n != 0 {
+		t.Errorf("deliveries failed %v, quer 0", n)
+	}
+	if n := attemptsCount(project, "transient"); n != 0 {
+		t.Errorf("attempts transient %v, quer 0", n)
+	}
+}
+
+func TestOperatorSeesADeliveryBackFromRetryingCountedAsSendingAndACrashResendNot(t *testing.T) {
+	history, _ := historyOn(t)
+	ctx := context.Background()
+	project := metricProject()
+	first := firstTouchOf(project, time.Now().UTC().Truncate(time.Microsecond))
+	history.Record(ctx, first)
+	history.Record(ctx, outcome(first, domain.StatusRetrying, "", "transient", "down"))
+	again := first // the next round: Attempt 2, back to sending
+	again.Publication, again.Deliveries, again.Attempts = nil, slices.Clone(first.Deliveries), slices.Clone(first.Attempts)
+	again.Deliveries[0].AttemptCount, again.Attempts[0].Number = 2, 2
+
+	if err := history.Record(ctx, again); err != nil {
+		t.Fatal(err)
+	}
+	if n := deliveriesCount(project, domain.StatusSending, ""); n != 2 {
+		t.Errorf("deliveries sending %v depois da volta do retrying, quer 2", n)
+	}
+	if n := deliveriesCount(project, domain.StatusRetrying, ""); n != 1 {
+		t.Errorf("deliveries retrying %v, quer 1", n)
+	}
+
+	crash := again // a crash left Attempt 2 in sending: the redelivery makes Attempt 3
+	crash.Deliveries, crash.Attempts = slices.Clone(again.Deliveries), slices.Clone(again.Attempts)
+	crash.Deliveries[0].AttemptCount, crash.Attempts[0].Number = 3, 3
+	if err := history.Record(ctx, crash); err != nil {
+		t.Fatal(err)
+	}
+	if n := deliveriesCount(project, domain.StatusSending, ""); n != 2 {
+		t.Errorf("deliveries sending %v depois do reenvio após crash, quer 2", n)
+	}
+}
+
+func TestOperatorSeesTheEndToEndLatencyOfASentDelivery(t *testing.T) {
+	history, _ := historyOn(t)
+	ctx := context.Background()
+	project := metricProject()
+	occurredAt := time.Now().UTC().Truncate(time.Second)
+	first := firstTouchOf(project, occurredAt)
+	first.Attempts[0].StartedAt = occurredAt.Add(2 * time.Second)
+	history.Record(ctx, first)
+
+	if err := history.Record(ctx, outcome(first, domain.StatusSent, "", domain.ResultSucceeded, "")); err != nil {
+		t.Fatal(err)
+	}
+
+	// started_at 2 s after occurred_at, plus the 120 ms of the Attempt.
+	if h := histogram(t, deliveryLatency.WithLabelValues(project, "email")); h.GetSampleCount() != 1 || h.GetSampleSum() != 2.12 {
+		t.Errorf("delivery_latency com %d amostras somando %v, quer uma de 2.12 s", h.GetSampleCount(), h.GetSampleSum())
+	}
+}
+
+func TestOperatorSeesTheSizeAndDurationOfEachRecord(t *testing.T) {
+	history, _ := historyOn(t)
+	first := firstTouchOf(metricProject(), time.Now().UTC().Truncate(time.Microsecond))
+	size, write := histogram(t, historyBatchSize), histogram(t, historyWrite)
+
+	if err := history.Record(context.Background(), first); err != nil {
+		t.Fatal(err)
+	}
+
+	after := histogram(t, historyBatchSize)
+	if n, sum := after.GetSampleCount()-size.GetSampleCount(), after.GetSampleSum()-size.GetSampleSum(); n != 1 || sum != 1 {
+		t.Errorf("history_batch_size ganhou %d amostras somando %v, quer uma de 1 Delivery", n, sum)
+	}
+	if after := histogram(t, historyWrite); after.GetSampleCount()-write.GetSampleCount() != 1 || after.GetSampleSum() <= write.GetSampleSum() {
+		t.Errorf("history_write_seconds ganhou %d amostras, quer uma com duração", after.GetSampleCount()-write.GetSampleCount())
+	}
+}
+
+func TestOperatorSeesNothingCountedForARecordThatFails(t *testing.T) {
+	history, _ := historyOn(t)
+	project := metricProject()
+	first := firstTouchOf(project, time.Now().UTC().Truncate(time.Microsecond))
+	first.Attempts[0].Result, first.Attempts[0].Duration = domain.ResultSucceeded, time.Second
+	first.Attempts[0].OccurredAt = time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC) // no partition for it
+	size, write := histogram(t, historyBatchSize), histogram(t, historyWrite)
+
+	if err := history.Record(context.Background(), first); err == nil {
+		t.Fatal("gravou sem partição para a Attempt, quer erro")
+	}
+
+	if n := deliveriesCount(project, domain.StatusSending, ""); n != 0 {
+		t.Errorf("deliveries sending %v, quer 0", n)
+	}
+	if n := attemptsCount(project, domain.ResultSucceeded); n != 0 {
+		t.Errorf("attempts succeeded %v, quer 0", n)
+	}
+	if n := histogram(t, historyBatchSize).GetSampleCount() - size.GetSampleCount(); n != 0 {
+		t.Errorf("history_batch_size ganhou %d amostras, quer 0", n)
+	}
+	if n := histogram(t, historyWrite).GetSampleCount() - write.GetSampleCount(); n != 0 {
+		t.Errorf("history_write_seconds ganhou %d amostras, quer 0", n)
 	}
 }
 

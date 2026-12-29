@@ -101,7 +101,7 @@ Fica em `internal/providers/http/` e é aplicado por grupo de rota, não globalm
 - Todo 401 leva `WWW-Authenticate: Bearer`.
 - A checagem de escopo é uma função de `internal/domain` (o escopo da chave cobre o escopo exigido pela rota, com `admin` cobrindo `publish` e `manage`), para valer igual onde mais for chamada.
 - **Uma query por request**, pelo índice único do hash, sem cache. Assim a revogação vale na hora. `// ponytail: one lookup per request; a short-TTL cache if the benchmark blames authentication.`
-- **Log**: a chave e o header `Authorization` nunca entram em log, em nenhum nível. O `id` da chave e o `project` entram no contexto de log do request. Os demais campos e níveis são de `telemetry`.
+- **Log**: a chave e o header `Authorization` nunca entram em log, em nenhum nível. O `id` da chave e o `project` entram no contexto de log do request. Os demais campos e níveis são de [`telemetry`](telemetry.md#log).
 
 ## `audit_log`
 
@@ -169,7 +169,6 @@ Nenhuma variável nova: o `serve` e o `instance-key` usam o `DATABASE_URL` que `
 | Rotas de publicação e de consulta do histórico, com os seus escopos | `direct-message` |
 | Linhas de auditoria de Channels, com as credenciais redigidas | `channels` |
 | Linhas de auditoria de Recipients, Groups, Templates e Flows | `recipients-groups`, `templates`, `flows` |
-| Campos e níveis de log do request, métricas HTTP | `telemetry` |
 | Rota de webhook fora do Bearer | `delivery-reports` |
 
 Fora do v2: login humano, JWT/OAuth, gestão de Instance keys pela API, leitura da auditoria pela Instance key, emissão de chave pelo `admin`, expiração de chave, renomear ou apagar Project e rate limit da API (fica com o proxy do operador).

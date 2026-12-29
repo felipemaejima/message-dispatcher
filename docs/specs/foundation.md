@@ -39,7 +39,7 @@ Termos em [`GLOSSARY.md`](../../GLOSSARY.md). Decisões de origem, no mapa [Mapa
 
 Valem para toda rota pública que as specs seguintes criarem. Nesta spec, a única rota é `GET /v1/openapi.yaml`, e cada regra é provada por teste unitário com rota registrada só no teste. Gin fica confinado em `internal/providers/http/`: nenhum `*gin.Context` entra em `internal/application`, e os handlers passam `c.Request.Context()` adiante.
 
-- **Montagem**: `gin.New()` com recovery e um middleware de log em `slog`, nessa ordem: o recovery é o mais externo, e um panic no próprio middleware de log, ou no do `X-Request-Id`, também cai nele. Os campos e níveis desse log são de `telemetry`.
+- **Montagem**: `gin.New()` com recovery e um middleware de log em `slog`, nessa ordem: o recovery é o mais externo, e um panic no próprio middleware de log, ou no do `X-Request-Id`, também cai nele. Os campos e níveis desse log são de [`telemetry`](telemetry.md#log).
   - O recovery responde 500 `internal` em Problem Details, com o `request_id` e sem stack nem detalhe interno no corpo. O valor do panic e a stack vão para uma linha `panic` em `slog`, nível `error`, com `request_id`, `panic` (o valor) e `stack`, nunca em texto solto no stderr.
   - A linha do request de um handler em panic sai com status 500, ou com o status já enviado, se a resposta já tinha sido escrita.
   - Resposta já escrita: o recovery não escreve outro corpo, só registra o panic.
@@ -130,7 +130,7 @@ Valem para toda rota pública que as specs seguintes criarem. Nesta spec, a úni
 
 - `log/slog` com handler JSON no stdout, nível por `LOG_LEVEL` (`debug`/`info`/`warn`/`error`, padrão `info`). Valor inválido falha no boot.
 - Sai `internal/providers/logger`, que gravava em `storage/logs/` e se perdia com o container. `storage` sai do `.gitignore`.
-- Os campos fixos (`cmd`, `version`), os de contexto, os níveis por tipo de evento e o que nunca entra em log são de `telemetry`. Até lá, o v1 loga com o que tem, sem payload (ver [Fluxo v1](#fluxo-v1-até-direct-message)).
+- Os campos fixos (`cmd`, `version`), os de contexto, os níveis por tipo de evento e o que nunca entra em log são de [`telemetry`](telemetry.md#log).
 
 ## Imagem
 
@@ -162,7 +162,7 @@ O `docker-compose.yml` vira dois arquivos. O projeto é open-source: o `compose.
   - `api` e `worker` dependem do `migrate` com `condition: service_completed_successfully`;
   - `api` e `worker` não dependem do broker: falham no boot se ele não responder, e o `restart: unless-stopped` tenta de novo;
   - o `migrate` é one-shot (`restart: "no"`).
-- **Healthchecks**: `postgres` (`pg_isready`) e `rabbitmq` (`rabbitmq-diagnostics -q ping`). Os de `api` e `worker` chegam com o subcomando `healthcheck`, de `telemetry`. Até lá, `up --wait` espera a infra `healthy`, o `migrate` concluído e `api`/`worker` em `running`.
+- **Healthchecks**: `postgres` (`pg_isready`) e `rabbitmq` (`rabbitmq-diagnostics -q ping`), e os de `api` e `worker`, pelo subcomando `healthcheck` de [`telemetry`](telemetry.md#compose). `up --wait` espera a infra, `api` e `worker` `healthy` e o `migrate` concluído.
 - **Worker**: sem `container_name`, para escalar com `--scale worker=N` (e para o overlay de `benchmark`), e com `stop_grace_period: 30s`.
 - **Logs**: todos os serviços usam `logging: {driver: local}`, por âncora YAML. O `json-file` padrão não rotaciona, e o `slog` a 1k/s enche o disco.
 - **TLS** fica fora do Compose: o README indica um proxy reverso na frente da API. O TLS do broker é do operador.
@@ -218,7 +218,7 @@ GitHub Actions em `.github/workflows/`, runner `ubuntu-latest`.
   6. `govulncheck`, com versão fixada.
 
   O `golangci-lint` fica fora: o `vet` basta até uma dor real aparecer.
-- **Job `integration`**: `make up` constrói a imagem (só amd64), roda o `migrate` e espera o `--wait`. Depois roda `make test-integration` contra Postgres e RabbitMQ, sem `.env` e sem segredo: valem as senhas padrão do `Makefile`, e o teste do Resend pula. É também o smoke test da imagem e do `compose.yml`, então não há job de build separado no PR. Até `telemetry`, `api`/`worker` não têm healthcheck, e `running` não prova que o processo ficou de pé: um container em loop de restart também passa. O smoke test completo só vale a partir de `telemetry`. Ele cresce com as specs: o Provider `fake` entra em `channels`, os healthchecks de `api`/`worker` em `telemetry` e o Redis em `redis-broker`. Não há testcontainers-go.
+- **Job `integration`**: `make up` constrói a imagem (só amd64), roda o `migrate` e espera o `--wait`. Depois roda `make test-integration` contra Postgres e RabbitMQ, sem `.env` e sem segredo: valem as senhas padrão do `Makefile`, e o teste do Resend pula. É também o smoke test da imagem e do `compose.yml`, então não há job de build separado no PR. Com os healthchecks de `api`/`worker` de [`telemetry`](telemetry.md#compose), o `make up` falha se um deles não ficar `healthy`, e um container em loop de restart não passa. O smoke test cresce com as specs: o Provider `fake` entra em `channels`, os healthchecks de `api`/`worker` em `telemetry` e o Redis em `redis-broker`. Não há testcontainers-go.
 - **Cadeia de suprimento e forks**:
   - só `pull_request`, nunca `pull_request_target`;
   - `permissions: contents: read` no nível do workflow;
@@ -272,7 +272,7 @@ Depois desta spec:
 | `MESSAGES_QUEUE` | nome da fila (padrão `messages`) |
 | `LOG_LEVEL` | nível do `slog` (padrão `info`) |
 
-As specs seguintes acrescentam as suas: `TELEMETRY_ADDR` (`telemetry`), `HISTORY_RETENTION_DAYS` (`direct-message`), `CREDENTIALS_KEY`/`CREDENTIALS_KEY_PREVIOUS` e `FAKE_PROVIDER_ENABLED` (`channels`), e `BROKER`, `COMPOSE_FILE`, `REDIS_PASSWORD` e `REDIS_URL` (`redis-broker`, que também tira o `rabbitmq` do `compose.yml` e põe cada broker num arquivo Compose próprio).
+As specs seguintes acrescentam as suas: `HISTORY_RETENTION_DAYS` (`direct-message`), `CREDENTIALS_KEY`/`CREDENTIALS_KEY_PREVIOUS` e `FAKE_PROVIDER_ENABLED` (`channels`), e `BROKER`, `COMPOSE_FILE`, `REDIS_PASSWORD` e `REDIS_URL` (`redis-broker`, que também tira o `rabbitmq` do `compose.yml` e põe cada broker num arquivo Compose próprio).
 
 ## Docs que mudam junto
 
@@ -294,7 +294,6 @@ As specs seguintes acrescentam as suas: `TELEMETRY_ADDR` (`telemetry`), `HISTORY
 | `instance-key`, Projects, Project keys, middleware de auth, `audit_log`, a primeira migration e a configuração do sqlc | `tenancy` |
 | Channels, `GET /providers`, cifragem de credenciais, Provider `fake` e `FAKE_PROVIDER_ENABLED` | `channels` |
 | Envelope v2, `Publisher` com confirms, topologia completa do broker, pasta `brokers/`, histórico e partições, `HISTORY_RETENTION_DAYS` e a remoção do v1 | `direct-message` |
-| `/metrics`, `/health`, `TELEMETRY_ADDR`, subcomando `healthcheck`, healthchecks de `api`/`worker` e os campos de log | `telemetry` |
 | `bench/compose.bench.yml`, k6 e `make bench` | `benchmark` |
 | Redis Streams, `BROKER`, `COMPOSE_FILE`, `REDIS_PASSWORD`, `REDIS_URL` e um arquivo Compose por broker | `redis-broker` |
 

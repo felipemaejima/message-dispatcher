@@ -67,19 +67,20 @@ const maxRateWait = 5 * time.Second
 // write happens, on a context without its cancellation.
 func (h *DirectMessages) Handle(ctx context.Context, body []byte) domain.Outcome {
 	m, err := domain.ParseDirectMessage(body)
+	log := h.logger.With(logAttrs(m)...)
 	db := context.WithoutCancel(ctx)
 	if r := (*domain.Rejection)(nil); errors.As(err, &r) {
-		return h.reject(db, m, *r)
+		return h.reject(db, log, m, *r)
 	}
 	switch found, err := h.projectExists(db, m.Project); {
 	case err != nil:
-		return h.failed(m, err)
+		return failed(log, err)
 	case !found:
-		return h.deadLetter(m, domain.ReasonUnknownProject)
+		return deadLetter(log, domain.ReasonUnknownProject)
 	}
 	at := now()
 	if m.OccurredAt.Before(at.Add(-h.retention)) || m.OccurredAt.After(at.Add(domain.DaysAhead*24*time.Hour)) {
-		return h.reject(db, m, domain.Rejection{Reason: domain.ReasonOutOfWindow})
+		return h.reject(db, log, m, domain.Rejection{Reason: domain.ReasonOutOfWindow})
 	}
 
 	names := slices.Sorted(maps.Keys(m.Content))
@@ -91,14 +92,14 @@ func (h *DirectMessages) Handle(ctx context.Context, body []byte) domain.Outcome
 	}
 	states, err := h.history.Deliveries(db, m.Project, m.OccurredAt, ids)
 	if err != nil {
-		return h.failed(m, err)
+		return failed(log, err)
 	}
 	if len(states) == len(ids) && !slices.ContainsFunc(slices.Collect(maps.Values(states)), func(s domain.DeliveryState) bool { return !s.Status.Final() }) {
 		return domain.Ack
 	}
 	routes, err := h.routes(db, m, names)
 	if err != nil {
-		return h.failed(m, err)
+		return failed(log, err)
 	}
 
 	// ponytail: uma transação por Publication; juntar Publications num commit se o S1 acusar o Postgres.
@@ -156,14 +157,14 @@ func (h *DirectMessages) Handle(ctx context.Context, body []byte) domain.Outcome
 		for _, r := range slices.Backward(reserved) { // the last first: Cancel gives back no token booked after it
 			r.Cancel()
 		}
-		return h.failed(m, err)
+		return failed(log, err)
 	}
-	h.logExhausted(m, first.Deliveries)
+	logRecorded(log, first, routes)
 	out := domain.Ack
 	for _, name := range names {
 		if deferred[name] {
 			out = domain.RetryRateLimit
-			h.logger.Warn("deliveries deferred", append(logAttrs(m), "channel", name)...)
+			log.Warn("deliveries deferred", "channel", name)
 		}
 	}
 	if len(sends) == 0 {
@@ -230,32 +231,63 @@ func (h *DirectMessages) Handle(ctx context.Context, body []byte) domain.Outcome
 	}
 	if len(second.Deliveries) > 0 {
 		if err := h.history.Record(db, second); err != nil {
-			return h.failed(m, err)
+			return failed(log, err)
 		}
 	}
-	h.logExhausted(m, second.Deliveries)
+	logRecorded(log, second, routes)
 	for _, d := range second.Deliveries {
 		if d.Status == domain.StatusRetrying {
 			out = domain.Prevail(out, domain.RetryAttempt(d.AttemptCount))
-			h.logger.Info("delivery retrying", deliveryAttrs(m, d)...)
 		}
 	}
 	return out
 }
 
-// logExhausted warns of each recorded Delivery that ran out of Attempts.
-func (h *DirectMessages) logExhausted(m domain.DirectMessage, recorded []domain.DeliveryRecord) {
-	for _, d := range recorded {
-		if d.Reason == domain.AttemptsExhausted {
-			h.logger.Warn("delivery failed", append(deliveryAttrs(m, d), "reason", d.Reason)...)
+// logRecorded logs each Delivery of a recorded batch at the level of its
+// status (docs/specs/telemetry.md#níveis), and at debug each Attempt that
+// left sending. A Delivery's line carries its id, Channel and, when it has
+// them, Provider, Attempt count and reason, and the HTTP status and code of its Provider's error,
+// never the error's text nor the Recipient.
+func logRecorded(log *slog.Logger, batch domain.HistoryBatch, routes map[string]route) {
+	attempts := map[uuid.UUID]domain.AttemptRecord{}
+	for _, a := range batch.Attempts {
+		if a.Result != domain.ResultSending {
+			attempts[a.DeliveryID] = a
 		}
 	}
-}
-
-// deliveryAttrs is the project and id of m and d's id, Channel and Attempt
-// count, as log attributes: never the Recipient.
-func deliveryAttrs(m domain.DirectMessage, d domain.DeliveryRecord) []any {
-	return append(logAttrs(m), "delivery_id", d.ID.String(), "channel", d.Channel, "attempt", d.AttemptCount)
+	for _, d := range batch.Deliveries {
+		attrs := []any{"delivery_id", d.ID.String(), "channel", d.Channel}
+		if p := routes[d.Channel].channel.Provider; p != "" {
+			attrs = append(attrs, "provider", p)
+		}
+		if d.AttemptCount > 0 {
+			attrs = append(attrs, "attempt", d.AttemptCount)
+		}
+		if d.Reason != "" {
+			attrs = append(attrs, "reason", d.Reason)
+		}
+		a, attempted := attempts[d.ID]
+		if a.HTTPStatus != 0 {
+			attrs = append(attrs, "http_status", a.HTTPStatus)
+		}
+		if a.ProviderCode != "" {
+			attrs = append(attrs, "provider_code", a.ProviderCode)
+		}
+		dlog := log.With(attrs...)
+		if attempted {
+			dlog.Debug("attempt", "result", a.Result)
+		}
+		switch d.Status {
+		case domain.StatusSent:
+			dlog.Debug("delivery sent")
+		case domain.StatusSkipped:
+			dlog.Debug("delivery skipped")
+		case domain.StatusRetrying:
+			dlog.Info("delivery retrying")
+		case domain.StatusFailed:
+			dlog.Warn("delivery failed")
+		}
+	}
 }
 
 // outcome applies a Send's result to its Attempt and Delivery: any error not a
@@ -338,15 +370,15 @@ func (h *DirectMessages) projectExists(ctx context.Context, slug string) (bool, 
 // reject records a Publication refused before any Delivery, for its Project to
 // see, and dead-letters it. Nothing is recorded without a Project that exists:
 // malformed and too_large never read one.
-func (h *DirectMessages) reject(ctx context.Context, m domain.DirectMessage, r domain.Rejection) domain.Outcome {
+func (h *DirectMessages) reject(ctx context.Context, log *slog.Logger, m domain.DirectMessage, r domain.Rejection) domain.Outcome {
 	if m.Project == "" {
-		return h.deadLetter(m, r.Reason)
+		return deadLetter(log, r.Reason)
 	}
 	switch found, err := h.projectExists(ctx, m.Project); {
 	case err != nil:
-		return h.failed(m, err)
+		return failed(log, err)
 	case !found:
-		return h.deadLetter(m, r.Reason)
+		return deadLetter(log, r.Reason)
 	}
 	rejection := domain.RejectedPublication{Project: m.Project, ReceivedAt: now(), Reason: r.Reason, Errors: r.Errors}
 	if m.ID != (uuid.UUID{}) {
@@ -354,32 +386,33 @@ func (h *DirectMessages) reject(ctx context.Context, m domain.DirectMessage, r d
 	}
 	// ponytail: rejeição repetida na reentrega; chave de deduplicação se incomodar.
 	if err := h.history.Reject(ctx, rejection); err != nil {
-		return h.failed(m, err)
+		return failed(log, err)
 	}
-	return h.deadLetter(m, r.Reason)
+	return deadLetter(log, r.Reason)
 }
 
-// deadLetter logs the reason and, when they came, the project and id: never the body.
-func (h *DirectMessages) deadLetter(m domain.DirectMessage, reason domain.Reason) domain.Outcome {
-	h.logger.Warn("publication dead-lettered", append([]any{"reason", reason}, logAttrs(m)...)...)
+// deadLetter logs the reason on log, which carries the project and
+// publication_id when they came: never the body.
+func deadLetter(log *slog.Logger, reason domain.Reason) domain.Outcome {
+	log.Warn("publication dead-lettered", "reason", reason)
 	return domain.DeadLetter(reason)
 }
 
 // failed is a Postgres failure: the Publication goes back to the queue, and
 // the consumer pauses until Postgres answers.
-func (h *DirectMessages) failed(m domain.DirectMessage, err error) domain.Outcome {
-	h.logger.Error("postgres failed", append(logAttrs(m), "error", err)...)
+func failed(log *slog.Logger, err error) domain.Outcome {
+	log.Error("postgres failed", "error", err)
 	return domain.RetryPostgres
 }
 
-// logAttrs is the project and id of m that came, as log attributes.
+// logAttrs is the project and publication_id of m that came, as log attributes.
 func logAttrs(m domain.DirectMessage) []any {
 	var attrs []any
 	if m.Project != "" {
 		attrs = append(attrs, "project", m.Project)
 	}
 	if m.ID != (uuid.UUID{}) {
-		attrs = append(attrs, "id", m.ID.String())
+		attrs = append(attrs, "publication_id", m.ID.String())
 	}
 	return attrs
 }

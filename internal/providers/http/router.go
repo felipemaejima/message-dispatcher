@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strconv"
 	"time"
 	"uuid"
 
@@ -16,7 +17,26 @@ import (
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
 	"github.com/felipemaejima/message-dispatcher/internal/ports"
 	"github.com/gin-gonic/gin"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
 )
+
+var (
+	httpRequests = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "dispatcher_http_requests_total",
+		Help: "API requests, by route template, method and status.",
+	}, []string{"route", "method", "code"})
+	httpDuration = promauto.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "dispatcher_http_request_duration_seconds",
+		Help:    "API request duration, by route template and method.",
+		Buckets: prometheus.DefBuckets,
+	}, []string{"route", "method"})
+)
+
+// standardMethods are the method label's values; any other method, which the
+// client chooses freely, is other, so it cannot grow the series.
+var standardMethods = []string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut,
+	http.MethodPatch, http.MethodDelete, http.MethodConnect, http.MethodOptions, http.MethodTrace}
 
 func init() { gin.SetMode(gin.ReleaseMode) } // no debug lines in the JSON log
 
@@ -84,9 +104,11 @@ func requestID(c *gin.Context) {
 }
 
 // logRequests writes one line per request, also when a panic passes through on
-// its way to recovery. It logs the route template, not the path, which may carry
-// an external_id, and the key_id and project of an authenticated key; the fields
-// and levels belong to telemetry.
+// its way to recovery, at debug for a 2xx, info for a 4xx and error for a 5xx
+// (docs/specs/telemetry.md#log). It logs the route template, never the path nor
+// the query, which may carry an external_id, and the key_id and project of an
+// authenticated key. It also counts the request and its duration by the same
+// route (docs/specs/telemetry.md#http).
 func logRequests(logger *slog.Logger) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		start := time.Now()
@@ -96,19 +118,33 @@ func logRequests(logger *slog.Logger) gin.HandlerFunc {
 			if !returned && !c.Writer.Written() { // recovery answers this panic with a 500
 				status = http.StatusInternalServerError
 			}
-			attrs := []any{"method", c.Request.Method, "route", c.FullPath(), "status", status,
-				"duration_ms", time.Since(start).Milliseconds(), requestIDKey, c.GetString(requestIDKey)}
+			route := c.FullPath()
+			if route == "" {
+				route = "unmatched"
+			}
+			elapsed := time.Since(start)
+			method := c.Request.Method
+			if !slices.Contains(standardMethods, method) {
+				method = "other"
+			}
+			httpRequests.WithLabelValues(route, method, strconv.Itoa(status)).Inc()
+			httpDuration.WithLabelValues(route, method).Observe(elapsed.Seconds())
+			attrs := []any{"method", c.Request.Method, "route", route, "status", status,
+				"duration_ms", elapsed.Milliseconds(), requestIDKey, c.GetString(requestIDKey)}
 			if k, ok := principal(c); ok {
 				attrs = append(attrs, "key_id", k.ID)
 				if !k.IsInstanceKey() {
 					attrs = append(attrs, "project", k.Project)
 				}
 			}
-			level := slog.LevelInfo
-			if status >= http.StatusInternalServerError {
+			level := slog.LevelDebug
+			switch {
+			case status >= http.StatusInternalServerError:
 				level = slog.LevelError
+			case status >= http.StatusBadRequest:
+				level = slog.LevelInfo
 			}
-			if len(c.Errors) > 0 {
+			if status >= http.StatusInternalServerError && len(c.Errors) > 0 { // only abort's 500 is meant for the log
 				attrs = append(attrs, "error", c.Errors.Errors())
 			}
 			logger.Log(c.Request.Context(), level, "request", attrs...)

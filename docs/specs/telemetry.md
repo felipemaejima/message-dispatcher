@@ -1,6 +1,6 @@
 # Spec: telemetry
 
-Status: planejada
+Status: implementada
 
 Sexta das 12 specs do v2, depois de [`direct-message`](direct-message.md) e ao lado de [`delivery-guarantees`](delivery-guarantees.md). Ela entrega o que quem opera a instância precisa para ver o serviço por fora:
 - a porta interna `TELEMETRY_ADDR`, com `/metrics` e `/health`, em `serve` e `work`;
@@ -28,9 +28,9 @@ Quatro fatias. A primeira é a base das métricas, e as três seguintes são ind
 
 ## Porta de telemetria
 
-- **`TELEMETRY_ADDR`**, padrão `:9090`. `serve` e `work` abrem nela um `net/http` à parte, com só duas rotas: `GET /metrics` e `GET /health`. Valor que o `net.Listen` recusa faz o processo não subir.
+- **`TELEMETRY_ADDR`**, padrão `127.0.0.1:9090` no binário: fora do Compose, a porta sem autenticação não escuta em todas as interfaces. O `compose.yml` passa `:9090` (`TELEMETRY_ADDR: ${TELEMETRY_ADDR:-:9090}`), que a rede do Compose e o publish do dev precisam. `serve` e `work` abrem nela um `net/http` à parte, com só duas rotas: `GET /metrics` e `GET /health`. Valor que o `net.Listen` recusa faz o processo não subir.
 - **Fora do Gin**: o listener vive em `internal/providers/telemetry/`, com um `http.ServeMux` da stdlib. A porta pública da API serve só a API, então `/metrics` e `/health` não são rotas `/v1`, não entram no OpenAPI nem no teste de drift, e não passam pela autenticação nem pelas métricas HTTP.
-- **Sem autenticação**: a porta é interna. O `compose.yml` de prod nunca a publica. O Prometheus futuro entra na rede do Compose e raspa `api:9090` e cada `worker`.
+- **Sem autenticação**: a porta é interna. O `compose.yml` de prod nunca a publica. O Prometheus futuro entra na rede do Compose e raspa `api:9090` e cada `worker`, que o `:9090` do `compose.yml` alcança.
 - **Ciclo de vida**: o listener abre antes de qualquer outra coisa no boot (antes do job de partições do `work`) e fecha por último no desligamento. Assim, um `work` ainda no job de partições responde 503, e não conexão recusada.
 - `migrate`, `instance-key`, `rotate-credentials` e `healthcheck` são one-shot e não abrem a porta.
 
@@ -49,12 +49,18 @@ Um endpoint só, com semântica de readiness. O Compose tem um estado de health 
 - **Broker no `serve`**: o `Publisher` RabbitMQ ganha `Ping(ctx) error` no tipo concreto, fora do port. Com a conexão aberta, devolve nil. Com ela fechada, tenta reabri-la pelo mesmo caminho do publish ([`direct-message`](direct-message.md#topologia)) e devolve o erro se não conseguir. Assim o health também cura a conexão, sem esperar o próximo publish.
 - **Consumer ativo no `work`**: um `atomic.Bool` no `work`, em `cmd/`, ligado logo antes de chamar `Consume` e desligado quando ele retorna. Fica desligado durante o job de partições do boot, durante a pausa por pane de Postgres de [`delivery-guarantees`](delivery-guarantees.md#pausa-por-pane-de-postgres) e depois do SIGTERM. Uma conexão de broker perdida faz o `work` sair ([`direct-message`](direct-message.md#topologia)), então não há checagem de broker à parte.
 - **Sem interface nova**: as checagens são funções montadas no `cmd/main.go` e passadas ao listener como uma lista de (nome, função). O core não sabe do health.
-- O corpo do 503 não traz o texto do erro. A causa vai no log `error` da própria falha.
+- O corpo do 503 não traz o texto do erro. A causa vai no log `error` da própria falha. A falha do `consumer` vem da pausa, que já tem o seu (`consumer paused`); a de `postgres` e `broker`, com o processo ocioso, não teria nenhum, então a checagem a loga ela mesma:
+  - **`health check failed`**, nível `error`, com `check` (o nome em `failing`) e `error`, **uma vez por entrada em falha**: a checagem guarda se a última sondagem falhou, e só a passagem de ok para falha loga. O healthcheck do Compose sonda a cada 10 s, então uma pane loga uma vez, e a próxima, depois de uma sondagem ok, loga de novo. A volta não loga.
+  - **`errNotReady` não loga nem conta como falha**: é a checagem antes de o `cmd/main.go` abrir o pool ou o broker, um estado do boot, não uma pane. Se contasse, a primeira falha real logo depois do boot não seria uma entrada em falha e sairia muda. O `consumer` só falha por `errNotReady`, e não loga.
+  - O log sai quando a função da checagem volta, não no timeout de 1 s do handler: o `pool.Ping` respeita o contexto e volta em 1 s, e o `Ping` do `Publisher` só volta com a discagem, até 10 s depois.
+- **Antes do pool e do broker**: como a porta abre primeiro, as checagens de `postgres` e `broker` falham até o `cmd/main.go` abrir o que elas checam. Um `serve` subindo responde 503 com os dois nomes.
+- **O timeout é do `/health`**: cada checagem roda numa goroutine, e o handler a dá por falha em 1 s mesmo se ela ignorar o contexto. O `Ping` do `Publisher` ignora: a discagem do amqp091-go tem os seus 10 s.
+- **`consumer` depois do SIGTERM**: falha assim que o contexto do `work` acaba, mesmo com o `Consume` ainda terminando o que tinha em mãos.
 
 ## Subcomando `healthcheck`
 
 - Lê `TELEMETRY_ADDR`, toma a porta e faz `GET http://127.0.0.1:<porta>/health`, com timeout de 3 s (as duas checagens de 1 s e folga). Sai com 0 no 200 e com 1 em qualquer outro caso, sem imprimir nada.
-- Só precisa de `TELEMETRY_ADDR`, que o `compose.yml` declara no `environment:` de `api` e `worker` (`TELEMETRY_ADDR: ${TELEMETRY_ADDR:-}`), os dois serviços que a leem. Vazia vale o padrão. Não lê `DATABASE_URL` nem as outras obrigatórias de `serve`/`work`.
+- Só precisa de `TELEMETRY_ADDR`, que o `compose.yml` declara no `environment:` de `api` e `worker` (`TELEMETRY_ADDR: ${TELEMETRY_ADDR:-:9090}`), os dois serviços que a leem. Vazia, vale o padrão do binário: o `healthcheck` usa só a porta. Não lê `DATABASE_URL` nem as outras obrigatórias de `serve`/`work`.
 - Entra no `switch` de `cmd/main.go`, como [`foundation`](foundation.md#binário-e-subcomandos) previa.
 
 ## Compose
@@ -73,7 +79,7 @@ Um endpoint só, com semântica de readiness. O Compose tem um estado de health 
 
   Forma exec, porque a imagem distroless não tem shell. O `start_period` cobre o job de partições do boot do `work`, e o `start_interval` faz o `up --wait` não esperar 10 s à toa. O `start_interval` exige Docker Engine 25 ou mais novo, e o README diz isso.
 - Com isso, o `up --wait` espera `api` e `worker` `healthy`, não só `running`. Um container em loop de restart deixa de passar.
-- **`compose.dev.yml`** publica a porta de telemetria no localhost: `127.0.0.1:9090:9090` no `api` e `127.0.0.1::9090` no `worker`. A porta do host do `worker` é efêmera, para não quebrar `--scale worker=N`, e `docker compose port worker 9090` a mostra.
+- **`compose.dev.yml`** publica a porta de telemetria no localhost: `127.0.0.1:${TELEMETRY_PORT:-9090}:9090` no `api` e `127.0.0.1::9090` no `worker`. O `TELEMETRY_PORT` só muda a porta do host, como o `API_PORT`, para dois `make up` ao mesmo tempo. A porta do host do `worker` é efêmera, para não quebrar `--scale worker=N`, e `docker compose port worker 9090` a mostra.
 - **Job `integration`**: o `make up` agora falha se `api` ou `worker` não ficarem `healthy`, e o smoke test da imagem e do `compose.yml` fica completo, como [`foundation`](foundation.md#ci) previa. O teste ponta a ponta de `direct-message` passa também a conferir, pela rede do Compose, que `GET http://api:9090/health` e `GET http://worker:9090/health` respondem 200, Com o ticket 2, confere também que o `/metrics` do `worker` conta as Deliveries `sent` e `skipped` que ele gerou.
 
 ## Métricas
@@ -111,8 +117,9 @@ Medidas no adapter Postgres do port `History` de [`direct-message`](direct-messa
   - a Delivery em `sending` reenviada depois de um crash, que ganha uma Attempt e continua `sending`, não conta;
   - `reason` é o da linha, vazio quando não há (`sending`, `retrying`, `sent`).
   - Sem `provider`: a Delivery `failed` por `channel_not_configured` não tem um.
-- **`attempts_total`** e **`attempt_duration_seconds`**: uma unidade por Attempt que saiu de `sending` para um desfecho (`succeeded`/`transient`/`rate_limited`/`permanent`), na segunda transação, com o `provider` da Attempt e a duração gravada em `duration_ms`. A instrução das Attempts também devolve, por `RETURNING`, só as linhas que a sua guarda (`result` ainda `sending`) alterou, e só essas contam. A Attempt que fica em `sending` por crash nunca conta.
-- **`delivery_latency_seconds`**: na transição para `sent`, `started_at` + `duration_ms` da Attempt `succeeded` − `occurred_at` da Publication. É a definição do p99 ponta a ponta do gate do [benchmark](https://github.com/felipemaejima/message-dispatcher/issues/17#issuecomment-8123390791).
+- **`attempts_total`** e **`attempt_duration_seconds`**: uma unidade por Attempt que saiu de `sending` para um desfecho (`succeeded`/`transient`/`rate_limited`/`permanent`), na segunda transação, com o `provider` da Attempt e a duração gravada em `duration_ms`. A instrução das Attempts também devolve, por `RETURNING`, só as linhas que a sua guarda (`result` ainda `sending`) alterou, e só essas contam. A Attempt que fica em `sending` por crash nunca conta. O `project` e o `channel` da Attempt, que a tabela `attempts` não tem, vêm da Delivery dela no mesmo lote: o handler sempre grava a Attempt junto da sua Delivery.
+- **`delivery_latency_seconds`**: na transição para `sent`, `started_at` + `duration_ms` da Attempt `succeeded` − `occurred_at` da Publication. Os três valores são os gravados, devolvidos pelo `RETURNING` das duas instruções (o `duration_ms` em milissegundos inteiros). É a definição do p99 ponta a ponta do gate do [benchmark](https://github.com/felipemaejima/message-dispatcher/issues/17#issuecomment-8123390791).
+  - **Latência negativa não é observada**: o `occurred_at` pode estar até `domain.DaysAhead` (7) dias à frente e os relógios do integrador e do worker divergem, então o fim da Attempt pode cair antes dele. A amostra sai do histogram (sem levar a 0, que distorceria os buckets baixos), para não puxar o `_sum` nem o p99 do gate. O `deliveries_total` conta o `sent` mesmo assim.
 - **`history_batch_size`**: o número de Deliveries no `Record`. **`history_write_seconds`**: a duração da transação do `Record`.
 - Se o plano B do gravador separado vier, as métricas vão com o adapter.
 
@@ -131,7 +138,7 @@ Medidas no adapter RabbitMQ, **depois que o desfecho é aplicado** ao broker.
   | `requeue` (sobra do SIGTERM) | `requeued` |
   | `dead_letter(reason)` | `dead_letter` |
 
-  Conta o que foi aplicado: um `dead_letter` cujo publish na `.dead` falhou e voltou por `nack` conta `requeued`.
+  Conta o que foi aplicado: um `dead_letter` cujo publish na `.dead` falhou e voltou por `nack` conta `requeued`. O `ack`, `nack` ou `reject` que o amqp091-go recusa (canal já fechado) não conta nada: o broker devolve a mensagem sozinho.
 - **`rejected_publications_total`**: uma unidade por `dead_letter` aplicado (publish na `.dead` confirmado e `ack` na original), com o `reason` do enum de [`direct-message`](direct-message.md#motivos-de-dead-letter) (`malformed`, `too_large`, `unsupported_version`, `unknown_type`, `invalid`, `unknown_project`, `out_of_window`). Conta também `malformed` e `too_large`, que não ganham linha em `rejected_publications`. Sem `project`: a Publication inválida pode não ter.
 - O adiamento por rate limit não gera linha no histórico. Ele só aparece como `deferred`, sem `project` nem `channel`, e o log `warn` leva os dois.
 
@@ -145,7 +152,7 @@ Por isso, `rejected_publications_total` conta só a dead-letter decidida pelo wo
 - `rabbitmq_global_messages_dead_lettered_delivery_limit_total{queue_type="rabbit_quorum_queue"}` ([`metrics.md`](https://github.com/rabbitmq/rabbitmq-server/blob/main/deps/rabbitmq_prometheus/metrics.md)), no `/metrics` padrão da porta 15692. Como a `.dead` não tem dead-letter própria, todo incremento é poison de `MESSAGES_QUEUE`;
 - a profundidade da `.dead` soma as duas origens. A diferença para `rejected_publications_total` é o poison.
 
-O README aponta as duas. O nome e o endpoint vêm do `metrics.md` da `main` do RabbitMQ, e que o contador sai no `/metrics` padrão é dedução do prefixo `rabbitmq_` (o `/metrics/detailed` usa `rabbitmq_detailed_`). O ticket que escreve o README confere os dois contra um nó 4.3 (`curl rabbitmq:15692/metrics` na rede do Compose) antes de citá-los.
+O README aponta as duas. Conferido num nó 4.3.9 (`curl rabbitmq:15692/metrics` na rede do Compose, com um poison forçado): o contador sai no `/metrics` padrão, com um rótulo a mais, `dead_letter_strategy`, que é `at_most_once` na topologia de [`direct-message`](direct-message.md#topologia) (sem `x-dead-letter-strategy`). A profundidade por fila sai em `rabbitmq_detailed_queue_messages{vhost,queue}`, e o `/metrics` padrão traz `rabbitmq_queue_messages` sem rótulo, a soma de todas as filas.
 
 ### HTTP
 
@@ -153,6 +160,7 @@ No middleware de [`foundation`](foundation.md#api-regras-gerais), em `internal/p
 
 - **`route`**: o template do Gin (`c.FullPath()`, como `/v1/publications/:id`), nunca o caminho com os valores. Uma rota inexistente vira `unmatched`.
 - **`code`**: o status da resposta. O histogram não leva `code`.
+- **`method`**: o método HTTP, quando é um dos nove padrão (`GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `CONNECT`, `OPTIONS`, `TRACE`). Qualquer outro vira `other`: o cliente escolhe o método livremente, e sem isso cada token novo criaria uma série. A linha de log do request leva o método como veio.
 
 ### Buckets
 
@@ -168,13 +176,13 @@ Histogramas clássicos, com buckets fixos no código:
 ### Cardinalidade
 
 - **Rótulos fechados**: só `project`, `channel`, `provider`, `status`, `reason`, `result`, `outcome`, `version` e, no HTTP, `route`/`method`/`code`. `flows` acrescenta `queue`.
-- Os valores de `status`, `reason`, `result` e `outcome` vêm de enums de `internal/domain`, nunca do texto do Provider.
+- Os valores de `status`, `reason` e `result` vêm de enums de `internal/domain`, e os de `outcome` derivam do `Outcome` do domínio, do seu `Kind` e da sua `Cause` (a [tabela do `Consumer`](#consumer)): `deferred` e `requeued` não têm constante própria. Nunca do texto do Provider.
 - **Nunca são rótulo**: nome de Event, Flow, Template ou Group, `external_id`, Address e qualquer id.
 - O custo aceito é dezenas de Projects × poucos Channels por instância.
 
 ### Backlog
 
-A profundidade das filas fica fora do app: o plugin `rabbitmq_prometheus` (porta 15692) do RabbitMQ. O `/metrics` padrão dele agrega todas as filas, e a profundidade por fila, inclusive a da `.dead`, sai de `/metrics/detailed?family=queue_coarse_metrics`. O README aponta os dois. A porta não é publicada no prod: o Prometheus futuro a alcança pela rede do Compose.
+A profundidade das filas fica fora do app: o plugin `rabbitmq_prometheus` (porta 15692) do RabbitMQ. O `/metrics` padrão dele agrega todas as filas, em `rabbitmq_queue_messages`, sem rótulo, e a profundidade por fila, inclusive a da `.dead`, sai de `/metrics/detailed?family=queue_coarse_metrics`, em `rabbitmq_detailed_queue_messages{vhost,queue}`, como [Poison](#poison) conferiu. O README aponta os dois. A porta não é publicada no prod: o Prometheus futuro a alcança pela rede do Compose.
 
 ## Log
 
@@ -185,6 +193,8 @@ A profundidade das filas fica fora do app: o plugin `rabbitmq_prometheus` (porta
 - **Em todo log**: `time`, `level`, `msg`, `cmd` (`serve`, `work`, `migrate`, `instance-key`, `rotate-credentials`) e `version`. O `logger` de cada subcomando nasce em `cmd/main.go` com `slog.New(handler).With("cmd", …, "version", …)` e vira o `slog.Default()`.
   - **Desvio**: a resolução do [Contrato de telemetria](https://github.com/felipemaejima/message-dispatcher/issues/20#issuecomment-8125158539) dava o `version` como o `DISPATCHER_VERSION`. Aqui ele é o `main.version` do binário (o `-ldflags` de [`foundation`](foundation.md#binário-e-subcomandos)), o mesmo do `build_info`. Na release ele é a tag, a mesma do `DISPATCHER_VERSION` do `compose.yml`, e lê-lo do binário evita que um `.env` errado minta no log.
 - **De contexto, quando existem**: `project`, `publication_id`, `delivery_id`, `channel`, `provider`, `attempt` (o número), `reason`, `http_status` e `provider_code` (do erro do Provider) e `error`. O handler da Publication monta um `slog.With("project", …, "publication_id", …)` no começo e o estende por Delivery. O `publication_id` é a chave de correlação entre a API e o worker. `flows` acrescenta `flow_run_id`.
+  - O `slog.With` sai do logger que o `cmd/main.go` injeta no handler, o mesmo do `slog.Default()`: o core não lê estado global.
+  - Cada Delivery gravada ganha uma linha pelo seu `status` (`delivery sent`, `delivery skipped`, `delivery retrying`, `delivery failed`, nos níveis da tabela), e cada Attempt que saiu de `sending`, uma linha `attempt`, em `debug`, com o `result`. As duas levam `delivery_id`, `channel` e, quando há, `provider`, `attempt` (de 1 em diante), `reason`, `http_status` e `provider_code`.
 - **Request da API**: uma linha por request, emitida pelo middleware de log de [`foundation`](foundation.md#api-regras-gerais) depois do handler, com `request_id` (o `X-Request-Id` de `foundation`), `method`, `route` (o mesmo template das métricas), `status`, `duration_ms` e, quando a chave autentica, `project` e `key_id` ([`tenancy`](tenancy.md#middleware-de-autenticação)). Nunca o caminho cru nem a query string: o `external_id` e os filtros de `GET /v1/deliveries` viajam neles.
 - **5xx**: o adaptador de erro de `foundation` guarda o erro interno no contexto do Gin (`c.Error`), e a linha do request o leva em `error`.
 - **Panic**: o recovery de `foundation` escreve uma linha `panic`, nível `error`, com `request_id`, o valor em `panic` e a `stack`. A linha do request desse request sai com status 500 (ou o já enviado), sem `error`: o `request_id` liga as duas.
@@ -210,9 +220,9 @@ Em nenhum nível:
 | Nível | O quê |
 |---|---|
 | `debug` | request 2xx; Delivery `sent` ou `skipped`; cada Attempt |
-| `info` | boot (com as portas), topologia declarada, desligamento; tick do job de partições que criou ou apagou algo, com as contagens; `rotate-credentials` com as contagens; retomada do consumo depois da pausa; request 4xx; Delivery que vai para `retrying` |
+| `info` | boot (com as portas: `api started` com `addr` e `telemetry_addr`, `worker started` com `queue` e `telemetry_addr`), topologia declarada (`topology declared`, com `queue`, depois do `Dial` do broker em `serve` e `work`), desligamento; tick do job de partições que criou ou apagou algo, com as contagens; `rotate-credentials` com as contagens; retomada do consumo depois da pausa; request 4xx; Delivery que vai para `retrying` |
 | `warn` | Delivery `failed`; dead-letter, com `reason` e, quando existem, `project` e `publication_id`; adiamento por rate limit, com `project` e `channel` |
-| `error` | Postgres ou broker fora, inclusive a pausa por pane de Postgres (uma vez por pausa) e a conexão do broker perdida; credencial que nenhuma chave decifra, com `project` e `channel`; request 5xx |
+| `error` | Postgres ou broker fora, inclusive a checagem do `/health` que passa a falhar (`health check failed`, uma vez por entrada em falha, ver [`/health`](#health)), a pausa por pane de Postgres (uma vez por pausa) e a conexão do broker perdida; credencial que nenhuma chave decifra, com `project` e `channel`; request 5xx |
 
 - Sucesso por unidade só em `debug`. No padrão (`info`), o volume se vê pelas métricas.
 - As linhas de `info`, `warn` e `error` que [`channels`](channels.md#log), [`direct-message`](direct-message.md#log) e [`delivery-guarantees`](delivery-guarantees.md#log) já fixaram ficam como estão: esta tabela as reúne.
@@ -222,7 +232,8 @@ Em nenhum nível:
 
 | Variável | Uso |
 |---|---|
-| `TELEMETRY_ADDR` | endereço da porta interna de `/metrics` e `/health` em `serve` e `work` (padrão `:9090`). Nunca publicada no prod |
+| `TELEMETRY_ADDR` | endereço da porta interna de `/metrics` e `/health` em `serve` e `work` (padrão `127.0.0.1:9090` no binário, `:9090` no `compose.yml`). Nunca publicada no prod |
+| `TELEMETRY_PORT` | só do `make up`: porta do localhost em que o `compose.dev.yml` publica a telemetria do `api` (padrão `9090`) |
 
 ## Docs que mudam junto
 
@@ -269,6 +280,8 @@ Fora do v2: tracing distribuído (OTel, com o `traceparent` num header do broker
 - Depois de uma Direct message com um Recipient com Address e outro sem, o `/metrics` do `worker` mostra `dispatcher_deliveries_total` com `status="sent"` e com `status="skipped",reason="missing_address"`, e `dispatcher_attempts_total{result="succeeded"}`.
 - Os testes unitários provam:
   - o `/health`: 200 com todas as checagens ok, 503 com os nomes das que falham na ordem da tabela, e o timeout de 1 s numa checagem que trava;
+  - a checagem que falha: uma linha `health check failed` com `check` e `error` por entrada em falha, nenhuma nas sondagens seguintes nem no `errNotReady`, e outra depois de uma sondagem ok;
+  - o `delivery_latency_seconds` não observa a transição para `sent` cujo fim da Attempt cai antes do `occurred_at`;
   - o `healthcheck`: sai com 0 no 200 e com 1 no 503 e sem listener;
   - o `Consumer`, com um canal falso: cada desfecho incrementa o seu `outcome`, o `dead_letter` incrementa `rejected_publications_total` com o `reason`, e o `dead_letter` cujo publish falha conta `requeued` e não conta rejeição;
   - o HTTP: `route` é o template do Gin, e uma rota inexistente vira `unmatched`;

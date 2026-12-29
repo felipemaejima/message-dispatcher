@@ -16,6 +16,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
 )
 
 // History implements ports.History in pgx by hand: sqlc does not express the
@@ -49,7 +51,10 @@ func (h *History) Deliveries(ctx context.Context, project string, occurredAt tim
 }
 
 func (h *History) Record(ctx context.Context, batch domain.HistoryBatch) error {
-	return pgx.BeginFunc(ctx, h.pool, func(tx pgx.Tx) error {
+	start := time.Now()
+	var changed []changedDelivery
+	var done []doneAttempt
+	err := pgx.BeginFunc(ctx, h.pool, func(tx pgx.Tx) (err error) {
 		if p := batch.Publication; p != nil {
 			if _, err := tx.Exec(ctx, `INSERT INTO publications (project, id, occurred_at, type, recipient_count, received_at)
 				VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING`,
@@ -57,18 +62,103 @@ func (h *History) Record(ctx context.Context, batch domain.HistoryBatch) error {
 				return err
 			}
 		}
-		if err := recordDeliveries(ctx, tx, batch.Deliveries); err != nil {
+		if changed, err = recordDeliveries(ctx, tx, batch.Deliveries); err != nil {
 			return err
 		}
-		return recordAttempts(ctx, tx, batch.Attempts)
+		done, err = recordAttempts(ctx, tx, batch.Attempts)
+		return err
 	})
+	if err != nil {
+		return err
+	}
+	historyWrite.Observe(time.Since(start).Seconds())
+	historyBatchSize.Observe(float64(len(batch.Deliveries)))
+	observe(batch, changed, done)
+	return nil
+}
+
+// The history's metrics (docs/specs/telemetry.md#histórico), counted after the
+// commit of a Record and only for what it changed.
+var (
+	deliveriesTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "dispatcher_deliveries_total",
+		Help: "Deliveries that entered each status.",
+	}, []string{"project", "channel", "status", "reason"})
+	attemptsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "dispatcher_attempts_total",
+		Help: "Attempts that left sending, by result.",
+	}, []string{"project", "channel", "provider", "result"})
+	attemptDuration = promauto.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "dispatcher_attempt_duration_seconds",
+		Help:    "Duration of the Attempts that left sending.",
+		Buckets: []float64{0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 15, 30},
+	}, []string{"project", "channel", "provider"})
+	deliveryLatency = promauto.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "dispatcher_delivery_latency_seconds",
+		Help:    "From the Publication's occurred_at to the end of the Attempt that sent the Delivery.",
+		Buckets: []float64{0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 300, 900, 1800, 3600, 7200},
+	}, []string{"project", "channel"})
+	historyBatchSize = promauto.NewHistogram(prometheus.HistogramOpts{
+		Name:    "dispatcher_history_batch_size",
+		Help:    "Deliveries in each Record of the history.",
+		Buckets: []float64{1, 5, 10, 50, 100, 500, 1000, 5000, 10000},
+	})
+	historyWrite = promauto.NewHistogram(prometheus.HistogramOpts{
+		Name: "dispatcher_history_write_seconds",
+		Help: "Duration of the transaction of each Record of the history.",
+	})
+)
+
+// changedDelivery is a Delivery a Record created or moved to another status.
+type changedDelivery struct {
+	id         uuid.UUID
+	occurredAt time.Time
+	status     domain.DeliveryStatus
+	reason     domain.DeliveryReason
+}
+
+// doneAttempt is an Attempt a Record moved out of sending.
+type doneAttempt struct {
+	deliveryID uuid.UUID
+	startedAt  time.Time
+	duration   time.Duration
+	result     domain.AttemptResult
+	provider   string
+}
+
+// observe counts what a committed Record changed; the Project and Channel of
+// an Attempt are its Delivery's, which comes in the same batch.
+// ponytail: a Delivery da Attempt vem no mesmo lote (o handler grava as duas juntas), senão project e channel saem vazios; se um dia não vier, o RETURNING das Attempts junta deliveries por delivery_id.
+func observe(batch domain.HistoryBatch, changed []changedDelivery, done []doneAttempt) {
+	deliveries := make(map[uuid.UUID]domain.DeliveryRecord, len(batch.Deliveries))
+	for _, d := range batch.Deliveries {
+		deliveries[d.ID] = d
+	}
+	sentAt := map[uuid.UUID]time.Time{} // the end of each Attempt that succeeded
+	for _, a := range done {
+		d := deliveries[a.deliveryID]
+		attemptsTotal.WithLabelValues(d.Project, d.Channel, a.provider, string(a.result)).Inc()
+		attemptDuration.WithLabelValues(d.Project, d.Channel, a.provider).Observe(a.duration.Seconds())
+		if a.result == domain.ResultSucceeded {
+			sentAt[a.deliveryID] = a.startedAt.Add(a.duration)
+		}
+	}
+	for _, c := range changed {
+		d := deliveries[c.id]
+		deliveriesTotal.WithLabelValues(d.Project, d.Channel, string(c.status), string(c.reason)).Inc()
+		// An occurred_at ahead of the worker's clock (up to domain.DaysAhead, or skew) is no latency.
+		if at, ok := sentAt[c.id]; ok && c.status == domain.StatusSent && !at.Before(c.occurredAt) {
+			deliveryLatency.WithLabelValues(d.Project, d.Channel).Observe(at.Sub(c.occurredAt).Seconds())
+		}
+	}
 }
 
 // recordDeliveries inserts the Deliveries or moves forward the ones not yet
-// final; the Address of one that had it stays.
-func recordDeliveries(ctx context.Context, tx pgx.Tx, ds []domain.DeliveryRecord) error {
+// final; the Address of one that had it stays. It returns the ones it created
+// or whose status it changed.
+func recordDeliveries(ctx context.Context, tx pgx.Tx, ds []domain.DeliveryRecord) ([]changedDelivery, error) {
 	if len(ds) == 0 {
-		return nil
+		return nil, nil
 	}
 	n := len(ds)
 	ids, publications := make([]pgtype.UUID, n), make([]pgtype.UUID, n)
@@ -81,7 +171,8 @@ func recordDeliveries(ctx context.Context, tx pgx.Tx, ds []domain.DeliveryRecord
 		externalIDs[i], addresses[i], statuses[i], reasons[i] = text(d.RecipientExternalID), text(d.Address), string(d.Status), text(string(d.Reason))
 		counts[i], at[i] = int32(d.AttemptCount), d.At
 	}
-	_, err := tx.Exec(ctx, `INSERT INTO deliveries (id, occurred_at, project, publication_id, channel, recipient_external_id,
+	// pgx surfaces the query's error through ForEachRow.
+	rows, _ := tx.Query(ctx, `INSERT INTO deliveries (id, occurred_at, project, publication_id, channel, recipient_external_id,
 			address, status, reason, attempt_count, created_at, updated_at)
 		SELECT id, occurred_at, project, publication_id, channel, recipient_external_id, address, status, reason, attempt_count, at, at
 		FROM unnest($1::uuid[], $2::timestamptz[], $3::text[], $4::uuid[], $5::text[], $6::text[], $7::text[], $8::text[],
@@ -89,15 +180,29 @@ func recordDeliveries(ctx context.Context, tx pgx.Tx, ds []domain.DeliveryRecord
 			AS d (id, occurred_at, project, publication_id, channel, recipient_external_id, address, status, reason, attempt_count, at)
 		ON CONFLICT (id, occurred_at) DO UPDATE SET status = excluded.status, reason = excluded.reason,
 			attempt_count = excluded.attempt_count, address = coalesce(excluded.address, deliveries.address), updated_at = excluded.updated_at
-		WHERE deliveries.status NOT IN ('sent', 'failed', 'skipped')`,
+		WHERE deliveries.status NOT IN ('sent', 'failed', 'skipped')
+		RETURNING new.id, new.occurred_at, old.status, new.status, new.reason`,
 		ids, occurred, projects, publications, channels, externalIDs, addresses, statuses, reasons, counts, at)
-	return err
+	var changed []changedDelivery
+	var c changedDelivery
+	var id pgtype.UUID
+	var old, reason pgtype.Text
+	_, err := pgx.ForEachRow(rows, []any{&id, &c.occurredAt, &old, &c.status, &reason}, func() error {
+		if old.Valid && old.String == string(c.status) {
+			return nil // moved forward within its status: sending again, with a new Attempt
+		}
+		c.id, c.reason = uuid.UUID(id.Bytes), domain.DeliveryReason(reason.String)
+		changed = append(changed, c)
+		return nil
+	})
+	return changed, err
 }
 
-// recordAttempts inserts the Attempts or writes the outcome of the ones still sending.
-func recordAttempts(ctx context.Context, tx pgx.Tx, as []domain.AttemptRecord) error {
+// recordAttempts inserts the Attempts or writes the outcome of the ones still
+// sending. It returns the ones it moved out of sending.
+func recordAttempts(ctx context.Context, tx pgx.Tx, as []domain.AttemptRecord) ([]doneAttempt, error) {
 	if len(as) == 0 {
-		return nil
+		return nil, nil
 	}
 	n := len(as)
 	ids, occurred, started := make([]pgtype.UUID, n), make([]time.Time, n), make([]time.Time, n)
@@ -117,16 +222,30 @@ func recordAttempts(ctx context.Context, tx pgx.Tx, as []domain.AttemptRecord) e
 		messageIDs[i], codes[i] = text(noNUL(a.ProviderMessageID)), text(noNUL(a.ProviderCode))
 		errs[i] = text(truncate(noNUL(a.Error), maxError))
 	}
-	_, err := tx.Exec(ctx, `INSERT INTO attempts (delivery_id, occurred_at, number, started_at, duration_ms, result, provider,
+	// pgx surfaces the query's error through ForEachRow.
+	rows, _ := tx.Query(ctx, `INSERT INTO attempts (delivery_id, occurred_at, number, started_at, duration_ms, result, provider,
 			provider_message_id, http_status, provider_code, error)
 		SELECT * FROM unnest($1::uuid[], $2::timestamptz[], $3::int[], $4::timestamptz[], $5::bigint[], $6::text[], $7::text[],
 			$8::text[], $9::int[], $10::text[], $11::text[])
 		ON CONFLICT (delivery_id, number, occurred_at) DO UPDATE SET duration_ms = excluded.duration_ms, result = excluded.result,
 			provider_message_id = excluded.provider_message_id, http_status = excluded.http_status,
 			provider_code = excluded.provider_code, error = excluded.error
-		WHERE attempts.result = 'sending'`,
+		WHERE attempts.result = 'sending'
+		RETURNING delivery_id, started_at, duration_ms, result, provider`,
 		ids, occurred, numbers, started, durations, results, providers, messageIDs, statuses, codes, errs)
-	return err
+	var done []doneAttempt
+	var a doneAttempt
+	var id pgtype.UUID
+	var ms pgtype.Int8
+	_, err := pgx.ForEachRow(rows, []any{&id, &a.startedAt, &ms, &a.result, &a.provider}, func() error {
+		if a.result == domain.ResultSending {
+			return nil // inserted, or written again, still without an outcome
+		}
+		a.deliveryID, a.duration = uuid.UUID(id.Bytes), time.Duration(ms.Int64)*time.Millisecond
+		done = append(done, a)
+		return nil
+	})
+	return done, err
 }
 
 func (h *History) Reject(ctx context.Context, r domain.RejectedPublication) error {

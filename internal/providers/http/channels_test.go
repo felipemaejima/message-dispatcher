@@ -338,7 +338,7 @@ func TestOperatorSeesNoCredentialNorSettingInTheLogOfChannelWrites(t *testing.T)
 	var logs bytes.Buffer
 	s := testServices()
 	s.Channels = application.NewChannels(&portstest.Channels{}, testNotifiers())
-	r := router(slog.New(slog.NewJSONHandler(&logs, nil)), s)
+	r := router(slog.New(slog.NewJSONHandler(&logs, atDebug)), s)
 
 	for _, body := range []string{
 		emailChannel, // 201

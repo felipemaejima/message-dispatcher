@@ -28,6 +28,9 @@ import (
 
 func noEnv(string) string { return "" }
 
+// bareLogger is a JSON logger at info without the fixed fields, for tests of a line's own fields.
+func bareLogger(w io.Writer) *slog.Logger { return slog.New(slog.NewJSONHandler(w, nil)) }
+
 func TestOperatorWithoutKnownSubcommandSeesUsageAndExitCode2(t *testing.T) {
 	for _, args := range [][]string{nil, {"bogus"}} {
 		var stdout, stderr bytes.Buffer
@@ -204,6 +207,26 @@ func TestOperatorMigratingAnUnreachableDatabaseSeesTheFailureWithoutThePassword(
 	}
 }
 
+func TestOperatorReadingTheLogOfAnySubcommandSeesWhichSubcommandAndVersionWroteEachLine(t *testing.T) {
+	vars := map[string]string{"DATABASE_URL": "postgres://app:s3cret@127.0.0.1:1/app", "RABBITMQ_BROKER_URL": "amqp://127.0.0.1:1",
+		"CREDENTIALS_KEY": devKey, "LOG_LEVEL": "debug"}
+	for _, cmd := range []string{"serve", "work", "migrate", "rotate-credentials"} {
+		var stdout, stderr bytes.Buffer
+
+		run(context.Background(), []string{cmd}, env(vars), &stdout, &stderr)
+
+		lines := bytes.Split(bytes.TrimSpace(stdout.Bytes()), []byte("\n"))
+		if len(stdout.Bytes()) == 0 {
+			t.Errorf("%s: no log line", cmd)
+		}
+		for _, line := range lines {
+			if bytes.Count(line, []byte(`"version":`)) != 1 || !bytes.Contains(line, []byte(`"cmd":"`+cmd+`","version":"dev"`)) {
+				t.Errorf("%s: line %s, want cmd %s and version dev once", cmd, line, cmd)
+			}
+		}
+	}
+}
+
 func TestOperatorRotatingCredentialsSeesEachUnreadableChannelAndTheCountsAndExitsByThem(t *testing.T) {
 	for _, tc := range []struct {
 		unreadable []postgres.ChannelRef
@@ -219,7 +242,7 @@ func TestOperatorRotatingCredentialsSeesEachUnreadableChannelAndTheCountsAndExit
 	} {
 		var stdout bytes.Buffer
 
-		code := reportRotation(newLogger(&stdout, slog.LevelInfo), 3, tc.unreadable, tc.err)
+		code := reportRotation(bareLogger(&stdout), 3, tc.unreadable, tc.err)
 
 		if code != tc.code {
 			t.Errorf("%v %v: exit %d, want %d", tc.unreadable, tc.err, code, tc.code)
@@ -255,7 +278,7 @@ func TestOperatorSeesOneLinePerPartitionJobThatChangedSomethingAndOnlyACreationG
 	} {
 		var stdout bytes.Buffer
 
-		err := reportPartitions(newLogger(&stdout, slog.LevelInfo), tc.created, tc.dropped, tc.deleted, tc.err, tc.boot)
+		err := reportPartitions(bareLogger(&stdout), tc.created, tc.dropped, tc.deleted, tc.err, tc.boot)
 
 		if (err != nil) != tc.fails {
 			t.Errorf("%d %d %d %v boot %v: error %v, want failure %v", tc.created, tc.dropped, tc.deleted, tc.err, tc.boot, err, tc.fails)
@@ -483,7 +506,7 @@ func TestOperatorSeesTheWorkerPauseOnceOnAPostgresOutageAndResumeWhenItAnswers(t
 		return nil
 	}
 
-	err := consumeWithPauses(context.Background(), newLogger(&stdout, slog.LevelInfo), time.Millisecond, consume, ping)
+	err := consumeWithPauses(context.Background(), bareLogger(&stdout), time.Millisecond, consume, ping)
 
 	if err != nil || consumes != 2 || pings != 3 {
 		t.Errorf("error %v, %d consumes, %d pings, want nil, 2 and 3: probe until Postgres answers, then consume again", err, consumes, pings)
@@ -506,7 +529,7 @@ func TestOperatorStoppingAPausedWorkerHasItExitAtOnce(t *testing.T) {
 	done := make(chan error, 1)
 
 	go func() {
-		done <- consumeWithPauses(ctx, newLogger(io.Discard, slog.LevelInfo), time.Hour, consume, ping)
+		done <- consumeWithPauses(ctx, bareLogger(io.Discard), time.Hour, consume, ping)
 	}()
 
 	select {
@@ -516,5 +539,103 @@ func TestOperatorStoppingAPausedWorkerHasItExitAtOnce(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the paused worker did not exit on SIGTERM")
+	}
+}
+
+func TestOperatorBootingWithATelemetryAddressListenRefusesSeesTheProcessNotStart(t *testing.T) {
+	for _, subcommand := range []string{"serve", "work"} {
+		vars := maps.Clone(workEnv)
+		vars["TELEMETRY_ADDR"] = "9090" // no colon: net.Listen refuses it, before the database or the broker
+		var stdout, stderr bytes.Buffer
+
+		code := run(context.Background(), []string{subcommand}, env(vars), &stdout, &stderr)
+
+		if code != 1 || !strings.Contains(stdout.String(), "missing port in address") {
+			t.Errorf("%s: exit %d, stdout %q, want 1 with the listen error", subcommand, code, stdout.String())
+		}
+	}
+}
+
+// healthOn is the env of a healthcheck aimed at a telemetry port answering status to /health.
+func healthOn(t *testing.T, status int) func(string) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/health" {
+			http.NotFound(w, r)
+			return
+		}
+		w.WriteHeader(status)
+	}))
+	t.Cleanup(srv.Close)
+	_, port, _ := strings.Cut(srv.Listener.Addr().String(), ":")
+	return env(map[string]string{"TELEMETRY_ADDR": ":" + port})
+}
+
+func TestComposeProbingAContainerGets0OnlyWhenItsHealthAnswers200(t *testing.T) {
+	noListener := httptest.NewServer(http.NotFoundHandler())
+	_, freed, _ := strings.Cut(noListener.Listener.Addr().String(), ":")
+	noListener.Close()
+	for name, tc := range map[string]struct {
+		getenv func(string) string
+		want   int
+	}{
+		"200":         {healthOn(t, http.StatusOK), 0},
+		"503":         {healthOn(t, http.StatusServiceUnavailable), 1},
+		"no listener": {env(map[string]string{"TELEMETRY_ADDR": "127.0.0.1:" + freed}), 1},
+	} {
+		var stdout, stderr bytes.Buffer
+
+		code := run(context.Background(), []string{"healthcheck"}, tc.getenv, &stdout, &stderr)
+
+		if code != tc.want || stdout.Len()+stderr.Len() != 0 {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q, want %d and nothing printed", name, code, stdout.String(), stderr.String(), tc.want)
+		}
+	}
+}
+
+func TestOperatorProbingABootingProcessSeesACheckFailUntilWhatItChecksIsOpen(t *testing.T) {
+	c := lateCheck{name: "postgres", logger: bareLogger(io.Discard)}
+	if c.check(context.Background()) == nil {
+		t.Error("unset check: nil, want a failure")
+	}
+	down := errors.New("down")
+
+	c.set(func(context.Context) error { return down })
+
+	if err := c.check(context.Background()); err != down {
+		t.Errorf("set check: %v, want the function's error", err)
+	}
+}
+
+func TestOperatorSeesAHealthCheckFailureLoggedOncePerOutageWithItsCause(t *testing.T) {
+	var stdout bytes.Buffer
+	c := lateCheck{name: "postgres", logger: bareLogger(&stdout)}
+	c.check(context.Background()) // booting: not ready, not an outage
+	var down error
+	c.set(func(context.Context) error { return down })
+
+	for _, err := range []error{errors.New("connection refused"), errors.New("connection refused"), nil, errors.New("no route to host")} {
+		down = err
+		c.check(context.Background())
+	}
+
+	lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
+	want := []string{
+		`"level":"ERROR","msg":"health check failed","check":"postgres","error":"connection refused"`,
+		`"level":"ERROR","msg":"health check failed","check":"postgres","error":"no route to host"`,
+	}
+	if len(lines) != len(want) {
+		t.Fatalf("log %s, want one error per outage, none while booting", stdout.String())
+	}
+	for i, w := range want {
+		if !strings.Contains(lines[i], w) {
+			t.Errorf("line %s, want %s", lines[i], w)
+		}
+	}
+}
+
+func TestAnOperatorRunningTheBinaryOutsideComposeGetsTheTelemetryPortOnLoopbackOnly(t *testing.T) {
+	if got := telemetryAddr(env(nil)); got != "127.0.0.1:9090" {
+		t.Errorf("telemetryAddr without TELEMETRY_ADDR = %q, want 127.0.0.1:9090", got)
 	}
 }

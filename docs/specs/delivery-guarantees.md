@@ -117,7 +117,7 @@ Qualquer falha de Postgres no handler (o `Deliveries`, o `Record`, o `Reject`, a
 3. Quando o último desfecho é aplicado, `Consume` retorna `ports.ErrConsumerPaused`, um erro sentinela ao lado do port. Se o `ctx` também acabou (SIGTERM), ele retorna nil; se a conexão caiu antes de o consumo parar, o erro da conexão, e o `work` sai com 1 como em `direct-message`; uma queda depois disso não muda o retorno, e a chamada seguinte reconecta. Um `retry(postgres)` que chega depois de o consumo parar por outro motivo também conta, porque o adapter decide depois de esperar os handlers.
 4. O `work` loga `error` uma vez, sonda o Postgres com `pool.Ping` a cada **5 s**, cada sonda com prazo de 5 s, e, quando ele responde, loga `info` e chama `Consume` de novo.
 
-- Enquanto pausado, o `/health` de `telemetry` responde 503, porque o consumer não está ativo. Um SIGTERM durante a pausa sai na hora, sem nada em mãos.
+- Enquanto pausado, o [`/health`](telemetry.md#health) de `telemetry` responde 503, porque o consumer não está ativo. Um SIGTERM durante a pausa sai na hora, sem nada em mãos.
 - A pausa vive no `work`, em `cmd/`, onde o pool já existe. O core não ganha interface.
 - As Attempts `sending` de uma Publication que voltou depois de chamar o Provider são reenviadas na volta: é a janela de duplicata do [ADR 0004](../adr/0004-application-owned-retry.md).
 
@@ -142,7 +142,7 @@ O adiamento não pode gastar Attempt, e `direct-message` grava a Attempt `sendin
 11. **Desfecho** pela [precedência](#port-consumer).
 
 - **Sempre há progresso**: a ordem do `to` adia a cauda, então cada volta envia ao menos a primeira Delivery do Channel, a não ser que outras Publications já tenham reservado os próximos 5 s do bucket.
-- O adiamento não gera linha no histórico. Ele aparece como `deferred` nas métricas de `telemetry` e num log `warn` com `project` e `channel`, um por Channel adiado em cada volta.
+- O adiamento não gera linha no histórico. Ele aparece como `deferred` nas [métricas do `Consumer`](telemetry.md#consumer) e num log `warn` com `project` e `channel`, um por Channel adiado em cada volta.
 - **Cancelar da última para a primeira**: o `Cancel` do `x/time/rate` não devolve os tokens que outras reservas marcaram depois da cancelada. Por isso, quando a primeira transação falha, as reservas da Publication são canceladas na ordem inversa, e a volta seguinte acha o bucket como estava, menos o token de uma reserva cujo horário já passou: o `Cancel` não devolve esse token. É o caso da primeira reserva quando ela era de espera zero e o relógio andou até a falha; a volta seguinte espera então um intervalo a mais.
 - **SIGTERM durante a espera**: a goroutine do Channel para de esperar e não chama o `Send`, como em qualquer Delivery ainda não chamada. As reservas dos envios que não acontecem são canceladas da última para a primeira, como na falha da primeira transação.
 - **Custo de uma Publication grande num Channel lento**: cada volta envia cerca de 5 s de taxa e espera pelo menos 2 min. A 2 envios/s, 1.000 Recipients levam umas 90 voltas, mais de 3 h, contra uns 8 min no ritmo do bucket. Numa fila com outras Publications, as voltas se intercalam e o bucket não fica ocioso. O README traz a conta. `// ponytail: teto de 5 s e atraso mínimo de 2 min; o S7 recalibra.`
@@ -219,7 +219,7 @@ Depois da autenticação, da validação do body (400) e do carimbo candidato co
 
 ## Log
 
-Campos e níveis de `telemetry`. Nesta spec:
+Campos e níveis de [`telemetry`](telemetry.md#log). Nesta spec:
 - `info`: Delivery que vai para `retrying`, retomada do consumo depois da pausa;
 - `warn`: adiamento por rate limit, com `project` e `channel`; Delivery `failed` por `attempts_exhausted`;
 - `error`: pausa por pane de Postgres, uma vez por pausa.
@@ -271,7 +271,6 @@ Sem mudança no `GLOSSARY.md`, no `.env.example` nem no `payload.json`: não há
 
 | O quê | Spec dona |
 |---|---|
-| Rótulos e contagem das métricas (`consumer_outcomes_total`, poison do broker), `/health` | `telemetry` |
 | Cenários S5, S6 e S7, calibração do prefetch e do semáforo, recalibração do teto de 5 s | `benchmark` |
 | `Idempotency-Key` em `POST /v1/events`, fila `bulk` e retry por fila, `flow_batch` com o mesmo desfecho | `flows` |
 | `delivery_report` com `ack` ou `retry(postgres)` | `delivery-reports` |
