@@ -501,7 +501,9 @@ func TestOperatorStoppingAPausedWorkerHasItExitAtOnce(t *testing.T) {
 	ping := func(context.Context) error { return errors.New("connection refused") }
 	done := make(chan error, 1)
 
-	go func() { done <- consumeWithPauses(ctx, newLogger(io.Discard, slog.LevelInfo), time.Hour, consume, ping) }()
+	go func() {
+		done <- consumeWithPauses(ctx, newLogger(io.Discard, slog.LevelInfo), time.Hour, consume, ping)
+	}()
 
 	select {
 	case err := <-done:
