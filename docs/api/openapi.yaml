@@ -572,6 +572,157 @@ paths:
           $ref: "#/components/responses/Problem"
         "500":
           $ref: "#/components/responses/Problem"
+  /rejected-publications:
+    get:
+      summary: Lista as Publications que o worker recusou no Project da chave, da mais nova para a mais antiga
+      description: |
+        Project key publish, manage ou admin. O Project e sempre o da chave. Uma linha por
+        recusa do worker (unsupported_version, unknown_type, invalid, out_of_window) cujo
+        project existe; malformed, too_large e unknown_project nao gravam nada, e o corpo
+        nunca e guardado. Uma reentrega da mesma mensagem pode gravar uma segunda linha.
+        Ordem por (received_at, id) desc. O intervalo e from <= received_at < to. from
+        ausente, ou from/to fora do RFC 3339: 400 validation. O historico e eventual: a
+        linha aparece depois que o worker consome a mensagem.
+      security:
+        - bearer: []
+      parameters:
+        - name: from
+          in: query
+          required: true
+          description: Inicio do intervalo, inclusivo
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          description: Fim do intervalo, exclusivo; padrao agora
+          schema:
+            type: string
+            format: date-time
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/cursor"
+      responses:
+        "200":
+          description: Pagina das recusas
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - properties:
+                      data:
+                        items:
+                          $ref: "#/components/schemas/RejectedPublication"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+  /publications/{id}:
+    get:
+      summary: Le uma Publication do Project da chave, com as Deliveries contadas
+      description: |
+        So Project key publish, manage ou admin. O historico e eventual: 404 ate o worker
+        consumir a Publication, e tambem para um id inexistente, que nao e UUID ou de outro
+        Project. As contagens sao calculadas a cada chamada.
+      security:
+        - bearer: []
+      parameters:
+        - $ref: "#/components/parameters/historyId"
+        - $ref: "#/components/parameters/occurredAt"
+      responses:
+        "200":
+          description: A Publication
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Publication"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "409":
+          $ref: "#/components/responses/Problem"
+  /publications/{id}/deliveries:
+    get:
+      summary: Lista as Deliveries de uma Publication do Project da chave, por id
+      description: |
+        So Project key publish, manage ou admin. Ordem por id asc. O 404 e o 409 sao os da
+        Publication, como em GET /publications/{id}: uma Publication que nao existe nao da
+        pagina vazia.
+      security:
+        - bearer: []
+      parameters:
+        - $ref: "#/components/parameters/historyId"
+        - $ref: "#/components/parameters/occurredAt"
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/cursor"
+      responses:
+        "200":
+          description: Pagina das Deliveries
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - properties:
+                      data:
+                        items:
+                          $ref: "#/components/schemas/Delivery"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "409":
+          $ref: "#/components/responses/Problem"
+  /deliveries/{id}:
+    get:
+      summary: Le uma Delivery do Project da chave, com as Attempts
+      description: |
+        So Project key publish, manage ou admin. O occurred_at e o da Publication, de que o id
+        da Delivery deriva: a mesma Publication publicada com dois occurred_at da o mesmo id de
+        Delivery, e sem occurred_at responde 409 ambiguous-id. 404 como em
+        GET /publications/{id}.
+      security:
+        - bearer: []
+      parameters:
+        - $ref: "#/components/parameters/historyId"
+        - $ref: "#/components/parameters/occurredAt"
+      responses:
+        "200":
+          description: A Delivery
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Delivery"
+                  - type: object
+                    required: [attempts]
+                    properties:
+                      attempts:
+                        type: array
+                        description: Por number; [] numa Delivery sem Attempt (pulada, ou falhou antes do envio)
+                        items:
+                          $ref: "#/components/schemas/Attempt"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "409":
+          $ref: "#/components/responses/Problem"
 components:
   securitySchemes:
     bearer:
@@ -600,6 +751,24 @@ components:
       description: O next_cursor da pagina anterior, so com os mesmos filtros
       schema:
         type: string
+    historyId:
+      name: id
+      in: path
+      required: true
+      description: O id; um valor que nao e UUID responde 404
+      schema:
+        type: string
+        format: uuid
+    occurredAt:
+      name: occurred_at
+      in: query
+      description: |
+        O occurred_at da Publication, em RFC 3339; fora do formato, 400 validation. Opcional:
+        com ele, a busca vai direto a particao do dia; sem ele, um id com mais de um
+        occurred_at no Project responde 409 ambiguous-id, com os candidates.
+      schema:
+        type: string
+        format: date-time
   responses:
     Problem:
       description: Erro; o type diz qual
@@ -745,6 +914,35 @@ components:
           description: O recurso antes da escrita, sem segredos; null numa criacao
         after:
           description: O recurso depois da escrita, sem segredos; null numa remocao
+    RejectedPublication:
+      type: object
+      required: [id, received_at, publication_id, reason, errors]
+      properties:
+        id:
+          type: integer
+        received_at:
+          type: string
+          format: date-time
+          description: Quando o worker recusou
+        publication_id:
+          type: [string, "null"]
+          format: uuid
+          description: O id da Publication, null se nao veio ou nao e UUID
+        reason:
+          type: string
+          enum: [unsupported_version, unknown_type, invalid, out_of_window]
+          description: O mesmo valor do header x-dispatcher-reason da dead-letter
+        errors:
+          type: [array, "null"]
+          description: So em invalid, um erro por campo, como nos errors de um Problem; null nos outros
+          items:
+            type: object
+            required: [rule]
+            properties:
+              field:
+                type: string
+              rule:
+                type: string
     Scope:
       type: string
       enum: [publish, manage, admin]
@@ -796,6 +994,12 @@ components:
         request_id:
           type: string
           description: O mesmo valor do header X-Request-Id
+        candidates:
+          type: array
+          description: So no type ambiguous-id; os occurred_at do id, para repetir com ?occurred_at=
+          items:
+            type: string
+            format: date-time
         errors:
           type: array
           description: So nos types validation e invalid-configuration; um erro por campo
@@ -808,6 +1012,106 @@ components:
                 description: Caminho JSON do campo (to[3].external_id); ausente quando o erro e do corpo inteiro
               rule:
                 type: string
+    Publication:
+      type: object
+      required: [id, type, occurred_at, received_at, recipient_count, delivery_counts]
+      properties:
+        id:
+          type: string
+          format: uuid
+        type:
+          type: string
+          enum: [direct_message]
+        occurred_at:
+          type: string
+          format: date-time
+        received_at:
+          type: string
+          format: date-time
+          description: Quando o worker a consumiu
+        recipient_count:
+          type: integer
+        delivery_counts:
+          type: array
+          description: Quantas Deliveries em cada status e reason, por status e reason; [] sem Delivery
+          items:
+            type: object
+            required: [status, reason, count]
+            properties:
+              status:
+                $ref: "#/components/schemas/DeliveryStatus"
+              reason:
+                type: [string, "null"]
+              count:
+                type: integer
+    DeliveryStatus:
+      type: string
+      enum: [sending, retrying, sent, failed, skipped]
+      description: sent, failed e skipped sao finais
+    Delivery:
+      type: object
+      required: [id, publication_id, occurred_at, channel, recipient, address, status, reason, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        publication_id:
+          type: string
+          format: uuid
+        occurred_at:
+          type: string
+          format: date-time
+          description: O da Publication
+        channel:
+          type: string
+        recipient:
+          type: object
+          required: [external_id]
+          properties:
+            external_id:
+              type: [string, "null"]
+              description: null para o Recipient so com Addresses
+        address:
+          type: [string, "null"]
+          description: O Address usado no envio; null quando a Delivery foi pulada ou falhou antes de ter um
+        status:
+          $ref: "#/components/schemas/DeliveryStatus"
+        reason:
+          type: [string, "null"]
+          description: Por que ficou failed ou skipped (channel_not_configured, invalid_content, recipient_not_found, missing_address, attempts_exhausted, provider_rejected)
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    Attempt:
+      type: object
+      required: [number, started_at, duration_ms, result, provider, provider_message_id, http_status, provider_code, error]
+      properties:
+        number:
+          type: integer
+        started_at:
+          type: string
+          format: date-time
+        duration_ms:
+          type: [integer, "null"]
+          description: null enquanto sending
+        result:
+          type: string
+          enum: [sending, succeeded, permanent, transient, rate_limited]
+        provider:
+          type: string
+        provider_message_id:
+          type: [string, "null"]
+        http_status:
+          type: [integer, "null"]
+          description: null sem resposta do Provider
+        provider_code:
+          type: [string, "null"]
+        error:
+          type: [string, "null"]
+          description: A mensagem do Provider, ate 1 KiB
     Page:
       description: Pagina de toda listagem; cada uma restringe items de data com allOf.
       type: object

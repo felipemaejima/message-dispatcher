@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -443,4 +444,68 @@ type countedProjects struct {
 func (c *countedProjects) Project(ctx context.Context, slug string) (domain.Project, error) {
 	c.calls++
 	return c.Projects.Project(ctx, slug)
+}
+
+func TestSystemPublishingWhatTheWorkerRefusesSeesWhyWhenItsProjectExists(t *testing.T) {
+	id := uuid.MustParse(publicationUUID)
+	invalid := domain.FieldErrors{{Field: "to", Rule: "min"}}
+	for _, tc := range []struct {
+		name string
+		body []byte
+		want []domain.RejectedPublication // ReceivedAt is not compared
+	}{
+		{"malformed", []byte(`{"project":"acme"`), nil},
+		{"too_large", publish(t, func(m map[string]any) { m["pad"] = strings.Repeat("x", domain.MaxPublicationSize) }), nil},
+		{"unsupported_version", publish(t, func(m map[string]any) { m["version"] = 1 }),
+			[]domain.RejectedPublication{{Project: "acme", PublicationID: &id, Reason: domain.ReasonUnsupportedVersion}}},
+		{"unknown_type without id", publish(t, func(m map[string]any) { m["type"] = "event"; delete(m, "id") }),
+			[]domain.RejectedPublication{{Project: "acme", Reason: domain.ReasonUnknownType}}},
+		{"invalid", publish(t, func(m map[string]any) { m["to"] = []any{} }),
+			[]domain.RejectedPublication{{Project: "acme", PublicationID: &id, Reason: domain.ReasonInvalid, Errors: invalid}}},
+		{"out_of_window", publish(t, func(m map[string]any) { m["occurred_at"] = "2020-01-01T00:00:00Z" }),
+			[]domain.RejectedPublication{{Project: "acme", PublicationID: &id, Reason: domain.ReasonOutOfWindow}}},
+		{"unknown_project", publish(t, func(m map[string]any) { m["project"] = "globex" }), nil},
+		{"project of another Project, invalid", publish(t, func(m map[string]any) { m["project"] = "globex"; m["to"] = []any{} }), nil},
+		{"project not a string", publish(t, func(m map[string]any) { m["project"] = 7; m["to"] = []any{} }), nil},
+	} {
+		w := newWorker()
+		before := time.Now()
+
+		out := w.handle(t, tc.body)
+
+		if out.Kind != domain.OutcomeDeadLetter {
+			t.Errorf("%s: outcome %+v, want dead_letter", tc.name, out)
+		}
+		for i := range w.history.Rejected {
+			if r := &w.history.Rejected[i]; r.ReceivedAt.Before(before) || r.ReceivedAt.After(time.Now()) {
+				t.Errorf("%s: received_at %v, want now", tc.name, r.ReceivedAt)
+			} else {
+				r.ReceivedAt = time.Time{}
+			}
+		}
+		if got := w.history.Rejected; len(got) != len(tc.want) || (len(got) == 1 && !reflect.DeepEqual(got, tc.want)) {
+			t.Errorf("%s: recorded %+v, want %+v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestSystemPublishingWhatTheWorkerRefusesWhilePostgresFailsHasItRequeuedNotLost(t *testing.T) {
+	for _, step := range []string{"project", "reject"} {
+		w := newWorker()
+		switch step {
+		case "project":
+			w.projects = failingProjects{}
+		case "reject":
+			w.history.Err = errors.New("connection reset")
+		}
+
+		out := w.handle(t, publish(t, func(m map[string]any) { m["version"] = 1 }))
+
+		if out != domain.Requeue {
+			t.Errorf("%s: outcome %+v, want requeue", step, out)
+		}
+		if !strings.Contains(w.logs.String(), `"level":"ERROR"`) {
+			t.Errorf("%s: log %s, want an error", step, w.logs.String())
+		}
+	}
 }

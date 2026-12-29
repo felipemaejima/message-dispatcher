@@ -19,7 +19,7 @@ Cada spec acrescenta aqui os `type`s que usa.
 
 ## validation
 
-**400.** O request não passa. Num `limit` fora de 1–500, num `cursor` que não decodifica ou veio de outros filtros, ou, em `GET /v1/audit-log`, num `from` ausente ou num `from`/`to` fora do RFC 3339, o `detail` diz qual, sem `errors`. Num corpo com JSON malformado, campo desconhecido, ou uma regra de forma ou de invariante quebrada, a extensão `errors` lista cada erro, com o caminho JSON do campo em `field` e a regra em `rule`:
+**400.** O request não passa. Num `limit` fora de 1–500, num `cursor` que não decodifica ou veio de outros filtros, ou, em `GET /v1/audit-log`, num `from` ausente ou num `from`/`to` fora do RFC 3339, ou, nas consultas do histórico por id, num `occurred_at` fora do RFC 3339, o `detail` diz qual, sem `errors`. Num corpo com JSON malformado, campo desconhecido, ou uma regra de forma ou de invariante quebrada, a extensão `errors` lista cada erro, com o caminho JSON do campo em `field` e a regra em `rule`:
 
 ```json
 {
@@ -43,11 +43,26 @@ JSON malformado (sintaxe, tipo errado, corpo vazio, algo depois do valor) vem co
 
 ## not-found
 
-**404.** O recurso não existe, existe em outro Project, ou a rota não existe.
+**404.** O recurso não existe, existe em outro Project, ou a rota não existe. Nas consultas do histórico por id (`/publications/{id}`, `/publications/{id}/deliveries`, `/deliveries/{id}`), também um `id` que não é UUID e uma Publication que o worker ainda não consumiu: o histórico é eventual.
 
 ## already-exists
 
 **409.** A chave natural do que o request cria já existe (em `POST /v1/projects`, o slug; em `POST /v1/channels`, o `name` no Project da chave). Nada é gravado. As criações das specs seguintes reaproveitam este `type`.
+
+## ambiguous-id
+
+**409.** Nas consultas do histórico por id sem `?occurred_at=`, o `id` existe com mais de um `occurred_at` no Project da chave: uma Publication publicada de novo com o mesmo `id` (direto na fila) e outro `occurred_at`. O id de uma Delivery deriva do `id` da Publication, então `GET /v1/deliveries/{id}` também responde assim. A extensão `candidates` lista os `occurred_at`, em ordem crescente, para repetir a consulta com um deles:
+
+```json
+{
+  "type": "https://github.com/felipemaejima/message-dispatcher/blob/main/docs/api/problems.md#ambiguous-id",
+  "title": "Conflict",
+  "status": 409,
+  "detail": "the id was published at more than one occurred_at: repeat with one of the candidates",
+  "request_id": "0b9e6c1e-6f0d-4c1a-9d4e-3f1f1d2a7c55",
+  "candidates": ["2026-12-27T13:03:00.123456Z", "2026-12-27T14:03:00.123456Z"]
+}
+```
 
 ## invalid-configuration
 

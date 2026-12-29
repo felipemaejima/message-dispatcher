@@ -271,7 +271,7 @@ Quatro tabelas particionadas por `RANGE` diário, sem partição `DEFAULT` e sem
 - **`publications`**: uma linha por Publication aceita, com `type`, `recipient_count` e `received_at`. Sem `content` nem `to`.
 - **`deliveries`**: a linha nasce no primeiro toque. Não há `pending` gravado.
 - **`attempts`**: o `number` é o `attempt_count` da Delivery depois do incremento. O `started_at` é gravado na primeira transação, e a duração e o desfecho na segunda. Uma Attempt que ficou em `sending` por crash fica assim para sempre.
-- **`rejected_publications`**: só nas rejeições decididas pelo worker e só quando o `project` existe. Leva o `id` se ele veio, o `reason` e, em `invalid`, os erros `{field, rule}` em `detail`, sem o corpo. O poison, decidido pelo broker, fica fora.
+- **`rejected_publications`**: só nas rejeições decididas pelo worker e só quando o `project` existe. Leva o `id` se ele veio, o `reason` e, em `invalid`, os erros `{field, rule}` em `detail`, sem o corpo. O `field` ecoa as chaves do corpo, e o adapter tira dele o NUL, que o `jsonb` recusa: sem isso, o `Reject` falharia e a Publication voltaria à fila para sempre. O poison, decidido pelo broker, fica fora.
 
 ### Port do histórico
 
@@ -323,12 +323,13 @@ Todas sob `/v1`, com o cursor e o formato de página de [`foundation`](foundatio
 | `GET /deliveries` | `manage` | página de Deliveries, por (`occurred_at`, `id`) desc |
 | `GET /rejected-publications` | `publish`, `manage` | página de rejeições, por (`received_at`, `id`) desc |
 
-- **`occurred_at` opcional** nas três rotas por id. Com ele, a busca poda as partições. Sem ele, se o `id` existe com mais de um `occurred_at` no Project, a resposta é 409 `ambiguous-id`, com a extensão `candidates` (a lista dos `occurred_at`). O mesmo vale para `GET /deliveries/{id}`, porque o id da Delivery deriva do `id` da Publication.
-- **404**: inexistente, em outro Project, ou ainda não consumida pelo worker. A doc avisa que o histórico é eventual.
+- **`occurred_at` opcional** nas três rotas por id. Com ele, a busca poda as partições. Sem ele, se o `id` existe com mais de um `occurred_at` no Project, a resposta é 409 `ambiguous-id`, com a extensão `candidates` (a lista dos `occurred_at`, em ordem crescente). Um `occurred_at` fora do RFC 3339 responde 400 `validation`. O mesmo vale para `GET /deliveries/{id}`, porque o id da Delivery deriva do `id` da Publication.
+- **404**: inexistente, em outro Project, ou ainda não consumida pelo worker, e também um `id` que não é UUID, que não nomeia nada. Em `GET /publications/{id}/deliveries`, o 404 e o 409 são os da Publication: uma Publication que não existe não dá página vazia. A doc avisa que o histórico é eventual.
 - **Publication**: `{id, type, occurred_at, received_at, recipient_count, delivery_counts: [{status, reason, count}]}`. As contagens são calculadas sob demanda. `// ponytail: contagem sob demanda; contadores agregados se o S9 pesar.`
-- **Delivery**: `{id, publication_id, occurred_at, channel, recipient: {external_id}, address, status, reason, created_at, updated_at}`. Em `GET /deliveries/{id}`, mais `attempts: [{number, started_at, duration_ms, result, provider, provider_message_id, http_status, provider_code, error}]`.
+- **Delivery**: `{id, publication_id, occurred_at, channel, recipient: {external_id}, address, status, reason, created_at, updated_at}`. Em `GET /deliveries/{id}`, mais `attempts: [{number, started_at, duration_ms, result, provider, provider_message_id, http_status, provider_code, error}]`, por `number`, `[]` numa Delivery sem Attempt.
+- **`null`**: o que a coluna guarda como nulo vem `null` no JSON, nunca omitido: `reason` (inclusive na contagem), `recipient.external_id`, `address` e, na Attempt, `provider_message_id`, `http_status`, `provider_code` e `error`. O `duration_ms` é `null` enquanto a Attempt está `sending`.
 - **`GET /deliveries`**: `from` obrigatório, `to` com padrão "agora", ambos sobre `occurred_at`, e os filtros `status`, `reason`, `channel`, `recipient` (`external_id`) e `publication` (id). Os filtros filtram dentro de (`project`, período). Não há busca pelo valor do Address. O filtro `flow` chega com `flows`.
-- **`GET /rejected-publications`**: `from` obrigatório e `to`, sobre `received_at`, sem outros filtros. Item: `{id, received_at, publication_id, reason, errors}`.
+- **`GET /rejected-publications`**: `from` obrigatório e `to`, sobre `received_at` (`from` ≤ `received_at` < `to`, em RFC 3339, como em `GET /audit-log`), sem outros filtros. Item: `{id, received_at, publication_id, reason, errors}`. `publication_id` é `null` quando o `id` não veio, e `errors` é `null` fora de `invalid`. O port só de leitura é o `ports.HistoryReader`, e "`publish`, `manage`" vale para qualquer Project key (o `admin` cobre os dois).
 - Sem `from` onde ele é obrigatório: 400.
 
 ## Remoção do v1

@@ -22,7 +22,10 @@ import (
 // INSERT … SELECT FROM unnest(…) of a batch.
 type History struct{ pool *pgxpool.Pool }
 
-var _ ports.History = (*History)(nil)
+var (
+	_ ports.History       = (*History)(nil)
+	_ ports.HistoryReader = (*History)(nil)
+)
 
 func NewHistory(pool *pgxpool.Pool) *History { return &History{pool} }
 
@@ -129,8 +132,13 @@ func recordAttempts(ctx context.Context, tx pgx.Tx, as []domain.AttemptRecord) e
 func (h *History) Reject(ctx context.Context, r domain.RejectedPublication) error {
 	var detail []byte
 	if r.Errors != nil {
+		// A field path echoes the body's keys, and jsonb refuses a NUL: it would requeue the Publication forever.
+		errs := make(domain.FieldErrors, len(r.Errors))
+		for i, e := range r.Errors {
+			errs[i] = domain.FieldError{Field: noNUL(e.Field), Rule: e.Rule}
+		}
 		var err error
-		if detail, err = json.Marshal(r.Errors); err != nil {
+		if detail, err = json.Marshal(errs); err != nil {
 			return err
 		}
 	}
@@ -141,6 +149,34 @@ func (h *History) Reject(ctx context.Context, r domain.RejectedPublication) erro
 	_, err := h.pool.Exec(ctx, `INSERT INTO rejected_publications (project, received_at, publication_id, reason, detail)
 		VALUES ($1, $2, $3, $4, $5)`, r.Project, r.ReceivedAt, id, string(r.Reason), detail)
 	return err
+}
+
+func (h *History) RejectedPublications(ctx context.Context, f ports.RejectedFilter, limit int) ([]domain.RejectedPublication, error) {
+	rows, err := h.pool.Query(ctx, `SELECT id, received_at, publication_id, reason, detail FROM rejected_publications
+		WHERE project = $1 AND received_at >= $2 AND received_at < $3 AND (received_at, id) < ($4, $5)
+		ORDER BY received_at DESC, id DESC LIMIT $6`, f.Project, f.From, f.To, f.After.ReceivedAt, f.After.ID, limit)
+	if err != nil {
+		return nil, err
+	}
+	var out []domain.RejectedPublication
+	var r domain.RejectedPublication
+	var id pgtype.UUID
+	var detail []byte
+	_, err = pgx.ForEachRow(rows, []any{&r.ID, &r.ReceivedAt, &id, &r.Reason, &detail}, func() error {
+		r.Project, r.PublicationID, r.Errors = f.Project, nil, nil
+		if id.Valid {
+			u := uuid.UUID(id.Bytes)
+			r.PublicationID = &u
+		}
+		if detail != nil {
+			if err := json.Unmarshal(detail, &r.Errors); err != nil {
+				return err
+			}
+		}
+		out = append(out, r)
+		return nil
+	})
+	return out, err
 }
 
 // partitionsLock is the advisory lock key of the partition job.
