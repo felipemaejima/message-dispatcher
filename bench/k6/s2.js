@@ -28,7 +28,7 @@ export const options = {
   summaryTrendStats: ['avg', 'min', 'med', 'max', 'p(90)', 'p(95)', 'p(99)'],
 };
 
-const body = JSON.stringify({
+export const body = JSON.stringify({
   content: { fake: { subject: 'bench', html: payloadHTML() } },
   to: [{ addresses: { email: 'bench@example.com' } }],
 });
