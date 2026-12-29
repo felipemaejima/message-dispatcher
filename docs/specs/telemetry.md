@@ -134,7 +134,7 @@ Medidas no adapter RabbitMQ, **depois que o desfecho é aplicado** ao broker.
   | `requeue` (sobra do SIGTERM) | `requeued` |
   | `dead_letter(reason)` | `dead_letter` |
 
-  Conta o que foi aplicado: um `dead_letter` cujo publish na `.dead` falhou e voltou por `nack` conta `requeued`.
+  Conta o que foi aplicado: um `dead_letter` cujo publish na `.dead` falhou e voltou por `nack` conta `requeued`. O `ack`, `nack` ou `reject` que o amqp091-go recusa (canal já fechado) não conta nada: o broker devolve a mensagem sozinho.
 - **`rejected_publications_total`**: uma unidade por `dead_letter` aplicado (publish na `.dead` confirmado e `ack` na original), com o `reason` do enum de [`direct-message`](direct-message.md#motivos-de-dead-letter) (`malformed`, `too_large`, `unsupported_version`, `unknown_type`, `invalid`, `unknown_project`, `out_of_window`). Conta também `malformed` e `too_large`, que não ganham linha em `rejected_publications`. Sem `project`: a Publication inválida pode não ter.
 - O adiamento por rate limit não gera linha no histórico. Ele só aparece como `deferred`, sem `project` nem `channel`, e o log `warn` leva os dois.
 
@@ -148,7 +148,7 @@ Por isso, `rejected_publications_total` conta só a dead-letter decidida pelo wo
 - `rabbitmq_global_messages_dead_lettered_delivery_limit_total{queue_type="rabbit_quorum_queue"}` ([`metrics.md`](https://github.com/rabbitmq/rabbitmq-server/blob/main/deps/rabbitmq_prometheus/metrics.md)), no `/metrics` padrão da porta 15692. Como a `.dead` não tem dead-letter própria, todo incremento é poison de `MESSAGES_QUEUE`;
 - a profundidade da `.dead` soma as duas origens. A diferença para `rejected_publications_total` é o poison.
 
-O README aponta as duas. O nome e o endpoint vêm do `metrics.md` da `main` do RabbitMQ, e que o contador sai no `/metrics` padrão é dedução do prefixo `rabbitmq_` (o `/metrics/detailed` usa `rabbitmq_detailed_`). O ticket que escreve o README confere os dois contra um nó 4.3 (`curl rabbitmq:15692/metrics` na rede do Compose) antes de citá-los.
+O README aponta as duas. Conferido num nó 4.3.9 (`curl rabbitmq:15692/metrics` na rede do Compose, com um poison forçado): o contador sai no `/metrics` padrão, com um rótulo a mais, `dead_letter_strategy`, que é `at_most_once` na topologia de [`direct-message`](direct-message.md#topologia) (sem `x-dead-letter-strategy`). A profundidade por fila sai em `rabbitmq_detailed_queue_messages{vhost,queue}`, e o `/metrics` padrão traz `rabbitmq_queue_messages` sem rótulo, a soma de todas as filas.
 
 ### HTTP
 
@@ -156,6 +156,7 @@ No middleware de [`foundation`](foundation.md#api-regras-gerais), em `internal/p
 
 - **`route`**: o template do Gin (`c.FullPath()`, como `/v1/publications/:id`), nunca o caminho com os valores. Uma rota inexistente vira `unmatched`.
 - **`code`**: o status da resposta. O histogram não leva `code`.
+- **`method`**: o método HTTP, quando é um dos nove padrão (`GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `CONNECT`, `OPTIONS`, `TRACE`). Qualquer outro vira `other`: o cliente escolhe o método livremente, e sem isso cada token novo criaria uma série. A linha de log do request leva o método como veio.
 
 ### Buckets
 

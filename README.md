@@ -679,6 +679,48 @@ do `worker`.
 
 Os valores de `status`, `reason` e `result` são os do histórico, nunca o texto do Provider.
 
+#### Métricas do `Consumer` e do HTTP
+
+| Métrica | Tipo | Rótulos | Processo |
+|---|---|---|---|
+| `dispatcher_consumer_outcomes_total` | counter | `outcome` | `work` |
+| `dispatcher_rejected_publications_total` | counter | `reason` | `work` |
+| `dispatcher_http_requests_total` | counter | `route`, `method`, `code` | `serve` |
+| `dispatcher_http_request_duration_seconds` | histogram (buckets padrão do `client_golang`) | `route`, `method` | `serve` |
+
+- **`outcome`**: o desfecho que o worker aplicou ao broker. `ack`; `retry` (uma Delivery foi
+  para `retrying`); `deferred` (adiada pelo rate limit do Channel, sem linha no histórico);
+  `requeued` (pane de Postgres, sobra do SIGTERM, ou dead-letter cujo publish na `.dead` falhou
+  e voltou para a fila); `dead_letter`. O settle que o canal já fechado recusa não conta.
+- **`reason`**: uma unidade por dead-letter aplicada (publish na `.dead` confirmado e `ack` na
+  original), com o `x-dispatcher-reason` de [Direct messages](#direct-messages), inclusive
+  `malformed` e `too_large`, que não ganham linha em `GET /v1/rejected-publications`.
+- **`route`**: o template da rota (`/v1/publications/:id`), nunca o caminho com os valores; uma
+  rota inexistente é `unmatched`. **`method`**: um dos nove métodos padrão, ou `other`.
+  **`code`**: o status da resposta. Uma vez por request, depois do handler.
+
+#### Backlog e poison
+
+A profundidade das filas e o poison vêm do próprio RabbitMQ, pelo plugin `rabbitmq_prometheus`
+da imagem oficial, na porta 15692 (não publicada: o Prometheus a alcança pela rede do Compose,
+em `rabbitmq:15692`). Conferido no RabbitMQ 4.3:
+
+- **Backlog**: `GET /metrics` traz `rabbitmq_queue_messages`, a soma de todas as filas. A
+  profundidade por fila, inclusive a da `.dead`, sai de
+  `GET /metrics/detailed?family=queue_coarse_metrics`, em
+  `rabbitmq_detailed_queue_messages{vhost="/",queue="messages.dead"}` (e `_ready`/`_unacked`).
+- **Poison**: a mensagem que estoura o `x-delivery-limit` (20) vai para a `.dead` pelo broker,
+  sem passar pelo worker, e não conta em `dispatcher_rejected_publications_total`. Ela aparece em
+  `rabbitmq_global_messages_dead_lettered_delivery_limit_total{queue_type="rabbit_quorum_queue",dead_letter_strategy="at_most_once"}`,
+  no `/metrics` padrão. A `.dead` não tem dead-letter própria, então todo incremento é poison da
+  `MESSAGES_QUEUE`. A profundidade da `.dead` soma as duas origens: enquanto ninguém a drena, ela
+  menos a soma de `dispatcher_rejected_publications_total` dos workers é o poison.
+
+```bash
+docker run --rm --network <projeto>_default curlimages/curl -s rabbitmq:15692/metrics
+docker run --rm --network <projeto>_default curlimages/curl -s "rabbitmq:15692/metrics/detailed?family=queue_coarse_metrics"
+```
+
 ### Em produção
 
 O prod usa só o `compose.yml`, com a imagem publicada no GHCR. Ele é seguro por
