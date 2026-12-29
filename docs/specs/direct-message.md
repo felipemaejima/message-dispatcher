@@ -92,7 +92,7 @@ Só Project key `publish` ou `admin`, com as regras gerais de [`foundation`](fou
 - **Tamanho depois do carimbo**: se o objeto carimbado passar de 1 MiB, responde 413. Assim um body de quase 1 MiB não é aceito pela API e mandado para a dead-letter pelo worker.
 - **Sem pré-checagem de Channel**: a API não confere se os Channels existem nem o conteúdo. A configuração pode mudar entre aceitar e entregar, e isso é do worker.
 - **Resposta**: `202 {"id", "occurred_at"}` com `Location: /v1/publications/{id}?occurred_at=…` (URL-escaped). O GET pode responder 404 até o worker consumir a Publication.
-- **Falha ao publicar** (broker fora, confirm negativo, mensagem sem rota, timeout de 5 s no confirm): 500 `internal`, sem detalhe. O cliente pode repetir. Sem `Idempotency-Key`, que chega com `delivery-guarantees`, a repetição pode duplicar, e o README avisa.
+- **Falha ao publicar** (broker fora, confirm negativo, mensagem sem rota, timeout de 5 s no confirm): 500 `internal`, sem detalhe. O cliente pode repetir: com o [`Idempotency-Key`](delivery-guarantees.md#idempotency-key), a repetição republica o mesmo `id`; sem ele, pode duplicar, e o README avisa.
 
 | Caso | Status | `type` |
 |---|---|---|
@@ -387,7 +387,6 @@ Saem `RESEND_API_KEY` e `EMAIL_FROM`. As variáveis do teste do Resend (`RESEND_
 | O quê | Spec dona |
 |---|---|
 | Token bucket e semáforo por Channel, adiamento acima de 5 s | `delivery-guarantees` |
-| `Idempotency-Key` em `POST /v1/direct-messages` | `delivery-guarantees` |
 | Métricas, `/health`, `healthcheck`, campos e níveis de log | `telemetry` |
 | Cadastro de Recipients, busca do `external_id` (`recipient_not_found`), precedência do Address inline e `save` | `recipients-groups` |
 | `type: event`, `POST /v1/events`, `flow_batch`, Flow runs, fila `bulk`, filtro `flow` e colunas de Flow e Template em `deliveries` | `flows` |

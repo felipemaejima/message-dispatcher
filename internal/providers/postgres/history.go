@@ -197,13 +197,15 @@ var (
 // from today − retentionDays to today + domain.DaysAhead + 1, then drops the
 // ones of the days before that window, under an advisory lock: with wait, a
 // replica arriving later waits for the first; without, it skips while another
-// holds it. It returns how many it created and dropped. The day past
+// holds it. After the partitions it deletes, in one statement, the
+// idempotency_keys older than 24 h. It returns how many partitions it created
+// and dropped and how many keys it deleted. The day past
 // domain.DaysAhead covers the hour after midnight UTC, before the next tick,
 // when now + DaysAhead already falls on it.
-func RunPartitionJob(ctx context.Context, pool *pgxpool.Pool, retentionDays int, now time.Time, wait bool) (created, dropped int, err error) {
+func RunPartitionJob(ctx context.Context, pool *pgxpool.Pool, retentionDays int, now time.Time, wait bool) (created, dropped, deleted int, err error) {
 	conn, err := pool.Acquire(ctx) // the lock is the session's: one connection for all of it
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	defer conn.Release()
 	if wait {
@@ -211,11 +213,11 @@ func RunPartitionJob(ctx context.Context, pool *pgxpool.Pool, retentionDays int,
 	} else {
 		var locked bool
 		if err = conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1)`, partitionsLock).Scan(&locked); err == nil && !locked {
-			return 0, 0, nil // another replica is running it
+			return 0, 0, 0, nil // another replica is running it
 		}
 	}
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	defer conn.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock($1)`, partitionsLock)
 	today := now.UTC().Truncate(24 * time.Hour)
@@ -225,7 +227,7 @@ func RunPartitionJob(ctx context.Context, pool *pgxpool.Pool, retentionDays int,
 			name := fmt.Sprintf("%s_p%s", table, day.Format("20060102"))
 			var exists bool
 			if err := conn.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL`, name).Scan(&exists); err != nil {
-				return created, dropped, err
+				return created, dropped, 0, err
 			}
 			if exists {
 				continue
@@ -233,7 +235,7 @@ func RunPartitionJob(ctx context.Context, pool *pgxpool.Pool, retentionDays int,
 			err := underLockTimeout(ctx, conn, fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s PARTITION OF %s FOR VALUES FROM ('%s') TO ('%s')`,
 				name, table, day.Format("2006-01-02 15:04-07"), day.AddDate(0, 0, 1).Format("2006-01-02 15:04-07")), ErrCreateGaveUp, name)
 			if err != nil {
-				return created, dropped, err
+				return created, dropped, 0, err
 			}
 			created++
 		}
@@ -244,7 +246,7 @@ func RunPartitionJob(ctx context.Context, pool *pgxpool.Pool, retentionDays int,
 			WHERE i.inhparent = $1::regclass`, table)
 		names, err := pgx.CollectRows(rows, pgx.RowTo[string])
 		if err != nil {
-			return created, dropped, err
+			return created, dropped, 0, err
 		}
 		for _, name := range names {
 			day, err := time.Parse("20060102", strings.TrimPrefix(name, table+"_p"))
@@ -252,12 +254,14 @@ func RunPartitionJob(ctx context.Context, pool *pgxpool.Pool, retentionDays int,
 				continue // not one of the job's, or inside the window
 			}
 			if err := underLockTimeout(ctx, conn, `DROP TABLE `+pgx.Identifier{name}.Sanitize(), ErrDropGaveUp, name); err != nil {
-				return created, dropped, err
+				return created, dropped, 0, err
 			}
 			dropped++
 		}
 	}
-	return created, dropped, nil
+	// ponytail: DELETE único por tick; em lotes se o S8 acusar.
+	tag, err := conn.Exec(ctx, `DELETE FROM idempotency_keys WHERE created_at < $1`, now.Add(-idempotencyKeyTTL))
+	return created, dropped, int(tag.RowsAffected()), err
 }
 
 // underLockTimeout runs sql in its own transaction under the 5 s lock_timeout,

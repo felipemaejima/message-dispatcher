@@ -227,14 +227,15 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 	srv := &http.Server{
 		Addr: ":8080",
 		Handler: httpapi.New(logger, httpapi.Services{
-			Keys:          postgres.NewKeys(pool),
-			Projects:      application.NewProjects(postgres.NewProjects(pool)),
-			ProjectKeys:   application.NewProjectKeys(postgres.NewKeys(pool), postgres.NewProjects(pool)),
-			AuditLog:      postgres.NewAuditLog(pool),
-			Channels:      application.NewChannels(channels, registry),
-			Notifiers:     registry,
-			Publisher:     broker,
-			HistoryReader: postgres.NewHistory(pool),
+			Keys:            postgres.NewKeys(pool),
+			Projects:        application.NewProjects(postgres.NewProjects(pool)),
+			ProjectKeys:     application.NewProjectKeys(postgres.NewKeys(pool), postgres.NewProjects(pool)),
+			AuditLog:        postgres.NewAuditLog(pool),
+			Channels:        application.NewChannels(channels, registry),
+			Notifiers:       registry,
+			Publisher:       broker,
+			IdempotencyKeys: postgres.NewIdempotencyKeys(pool),
+			HistoryReader:   postgres.NewHistory(pool),
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
@@ -286,8 +287,8 @@ func work(ctx context.Context, args []string, getenv func(string) string, stdout
 		return 1
 	}
 	partitionJob := func(now time.Time, wait bool) error {
-		created, dropped, err := postgres.RunPartitionJob(ctx, pool, cfg.retentionDays, now, wait)
-		return reportPartitions(logger, created, dropped, err, wait)
+		created, dropped, deleted, err := postgres.RunPartitionJob(ctx, pool, cfg.retentionDays, now, wait)
+		return reportPartitions(logger, created, dropped, deleted, err, wait)
 	}
 	// Before consuming: without the window's partitions every insert would fail.
 	if err := partitionJob(time.Now(), true); err != nil {
@@ -356,14 +357,14 @@ func consumeWithPauses(ctx context.Context, logger *slog.Logger, every time.Dura
 	}
 }
 
-// reportPartitions logs the partition job that created or dropped something,
+// reportPartitions logs the partition job that created, dropped or deleted something,
 // and a give-up on the lock_timeout as a warning: the next run tries again. At
 // boot a creation that gave up is the caller's, like any other failure: without
 // the window's partitions every insert would fail.
-func reportPartitions(logger *slog.Logger, created, dropped int, err error, boot bool) error {
+func reportPartitions(logger *slog.Logger, created, dropped, deleted int, err error, boot bool) error {
 	gaveUp := errors.Is(err, postgres.ErrDropGaveUp) || !boot && errors.Is(err, postgres.ErrCreateGaveUp)
-	if (err == nil || gaveUp) && created+dropped > 0 {
-		logger.Info("partitions maintained", "created", created, "dropped", dropped)
+	if (err == nil || gaveUp) && created+dropped+deleted > 0 {
+		logger.Info("partitions maintained", "created", created, "dropped", dropped, "idempotency_keys_deleted", deleted)
 	}
 	if gaveUp {
 		logger.Warn("partition job gave up", "error", err)

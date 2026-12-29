@@ -31,7 +31,7 @@ Cada spec acrescenta aqui os `type`s que usa.
 }
 ```
 
-JSON malformado (sintaxe, tipo errado, corpo vazio, algo depois do valor) vem como um erro só, sem `field`: `{"rule": "json"}`. Campo desconhecido também, com `rule` `unknown`. Um valor fora do formato exigido (o slug de um Project, o `name` e o `address_label` de um Channel) vem com `rule` `pattern`, um valor fora da lista permitida (o `scope` de uma Project key) com `rule` `oneof`, e um número que precisa ser maior que zero (o `rate_limit` de um Channel) com `rule` `gt`. Num `PATCH /v1/channels/{name}` com `provider`, os `settings` e as `credentials` que faltam vêm com `rule` `required`, e o `name` no corpo é um campo desconhecido.
+JSON malformado (sintaxe, tipo errado, corpo vazio, algo depois do valor) vem como um erro só, sem `field`: `{"rule": "json"}`. Campo desconhecido também, com `rule` `unknown`. Um valor fora do formato exigido (o slug de um Project, o `name` e o `address_label` de um Channel) vem com `rule` `pattern`, um valor fora da lista permitida (o `scope` de uma Project key) com `rule` `oneof`, e um número que precisa ser maior que zero (o `rate_limit` de um Channel) com `rule` `gt`. Em `POST /v1/direct-messages`, um header `Idempotency-Key` fora da regra (vazio, repetido, acima de 255 caracteres, ou com caractere fora de ASCII 0x20–0x7E, aspas ou barra invertida) vem nos `errors` com `field` `Idempotency-Key` e `rule` `pattern`. Num `PATCH /v1/channels/{name}` com `provider`, os `settings` e as `credentials` que faltam vêm com `rule` `required`, e o `name` no corpo é um campo desconhecido.
 
 ## unauthorized
 
@@ -64,6 +64,10 @@ JSON malformado (sintaxe, tipo errado, corpo vazio, algo depois do valor) vem co
 }
 ```
 
+## idempotency-key-in-flight
+
+**409.** Em `POST /v1/direct-messages`, outra requisição com o mesmo `Idempotency-Key` e o mesmo body ainda está publicando. Nada é publicado. Repita em alguns segundos: a trava é solta depois do publish e, se o `serve` caiu, vence sozinha em 30 s.
+
 ## invalid-configuration
 
 **422.** O JSON está bem formado, mas a configuração atual o recusa. Nada é gravado. Em `POST /v1/channels`, e em `PATCH /v1/channels/{name}` que mexe em `provider`, `settings` ou `credentials` (sobre o Channel resultante):
@@ -74,6 +78,10 @@ JSON malformado (sintaxe, tipo errado, corpo vazio, algo depois do valor) vem co
 - a validação do próprio Provider (um `from` que não é e-mail): a mensagem no `detail`, sem `errors`. Ela nunca ecoa o valor de uma credencial.
 
 `templates` e `flows` reaproveitam este `type`.
+
+## idempotency-key-reused
+
+**422.** Em `POST /v1/direct-messages`, o `Idempotency-Key` já foi usado com outro body neste Project nas últimas 24 h. Nada é publicado. O body conta byte a byte: os mesmos campos em outra ordem são outro body. Use outra chave para outra Publication.
 
 ## payload-too-large
 
