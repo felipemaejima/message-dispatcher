@@ -177,7 +177,7 @@ mostra o `worker` consumindo.
 
 O binário tem um subcomando por papel (`dispatcher serve`, `dispatcher work`,
 `dispatcher migrate`, `dispatcher instance-key`, `dispatcher rotate-credentials`); sem subcomando, imprime o uso e sai com 2. A config vem só do ambiente: faltando variável
-obrigatória, o boot falha listando todas. O log sai em JSON no stdout (`slog`), sem o corpo da mensagem.
+obrigatória, o boot falha listando todas. O log sai em JSON no stdout (`slog`), sem o corpo da mensagem (ver [Logs](#logs)).
 No SIGTERM, o `work` para de consumir, termina as chamadas ao Provider em andamento, grava o
 desfecho e sai dentro dos 30 s do Compose (ver [Direct messages](#direct-messages)).
 
@@ -451,7 +451,7 @@ O worker trata cada Publication assim:
 1. valida o envelope; depois confere o Project (o encontrado fica em memória, porque Project
    não é apagado) e a janela de `occurred_at`. Recusada, a mensagem vai para
    `<MESSAGES_QUEUE>.dead` com o header `x-dispatcher-reason`, num log `warn` com o `reason` e,
-   quando vieram, `project` e `id`;
+   quando vieram, `project` e `publication_id`;
 2. para cada Recipient × Channel de `content`, uma **Delivery**, com id derivado (UUID v5) de
    `project`, `id`, Recipient e Channel: republicar a mesma Publication (mesmo `project`, `id`
    e `occurred_at`) acha as mesmas Deliveries, e as finais não são enviadas de novo;
@@ -690,6 +690,36 @@ As queries ficam em `internal/providers/postgres/queries/`, e o sqlc gera o Go d
 `internal/providers/postgres/db/`, lendo o schema das migrations. Mudou query ou
 migration, rode `make sqlc` e commite o gerado: o `make ci` falha se ele estiver velho.
 O `serve`, o `work`, o `instance-key` e o `rotate-credentials` abrem um `pgxpool` só por processo, a partir do `DATABASE_URL`.
+
+### Logs
+
+`slog` JSON no stdout, uma linha por evento, chaves em snake_case, nível mínimo por `LOG_LEVEL`
+(padrão `info`). Toda linha leva `time`, `level`, `msg`, `cmd` (o subcomando: `serve`, `work`,
+`migrate` ou `rotate-credentials`) e `version` (a do binário). O `instance-key` e o
+`healthcheck` não logam.
+
+- **Worker**: as linhas de uma Publication levam `project` e `publication_id`, a chave que liga a
+  API ao worker, e as de uma Delivery acrescentam `delivery_id`, `channel`, `provider`, `attempt`
+  (o número) e, quando há, `reason`. Um erro do Provider aparece só por `http_status` e
+  `provider_code`, nunca pelo texto, que fica no histórico. O campo `error` é só de erro de
+  infraestrutura (Postgres, broker, decifragem).
+- **API**: uma linha `request` por request, com `request_id` (o `X-Request-Id`), `method`,
+  `route` (o template, como `/v1/publications/:id`, ou `unmatched`), `status`, `duration_ms` e,
+  com a chave autenticada, `key_id` e `project`. Um 500 leva o erro interno em `error`. Um panic
+  escreve, ao lado, uma linha `panic` com `request_id`, `panic` e `stack`.
+
+| Nível | O quê |
+|---|---|
+| `debug` | request 2xx; Delivery `sent` ou `skipped`; cada Attempt (`attempt`, com o `result`) |
+| `info` | boot, topologia, desligamento; rodada do job de partições que criou ou apagou algo; `rotate-credentials` com as contagens; `consumer resumed`; request 4xx; Delivery que vai para `retrying` |
+| `warn` | Delivery `failed`; dead-letter, com `reason`; adiamento por rate limit, com `project` e `channel` |
+| `error` | Postgres ou broker fora (`consumer paused` uma vez por pausa, a conexão do broker perdida); credencial que nenhuma chave decifra, com `project` e `channel`; request 5xx e panic |
+
+No padrão (`info`), o sucesso por unidade não aparece. Nunca entram em log, em nenhum nível: o
+Address, o `external_id` e os `attributes` do Recipient; `content`, `data` e o corpo da
+Publication; as chaves e o header `Authorization` (o `key_id` entra); `credentials`, `settings`,
+`CREDENTIALS_KEY` e `CREDENTIALS_KEY_PREVIOUS`; os bodies de request e response, o caminho cru e
+a query string; o valor do `Idempotency-Key` e a impressão digital; o texto do erro do Provider.
 
 ### Comandos disponíveis
 

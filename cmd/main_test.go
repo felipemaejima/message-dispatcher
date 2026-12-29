@@ -28,6 +28,9 @@ import (
 
 func noEnv(string) string { return "" }
 
+// bareLogger is a JSON logger at info without the fixed fields, for tests of a line's own fields.
+func bareLogger(w io.Writer) *slog.Logger { return slog.New(slog.NewJSONHandler(w, nil)) }
+
 func TestOperatorWithoutKnownSubcommandSeesUsageAndExitCode2(t *testing.T) {
 	for _, args := range [][]string{nil, {"bogus"}} {
 		var stdout, stderr bytes.Buffer
@@ -204,6 +207,26 @@ func TestOperatorMigratingAnUnreachableDatabaseSeesTheFailureWithoutThePassword(
 	}
 }
 
+func TestOperatorReadingTheLogOfAnySubcommandSeesWhichSubcommandAndVersionWroteEachLine(t *testing.T) {
+	vars := map[string]string{"DATABASE_URL": "postgres://app:s3cret@127.0.0.1:1/app", "RABBITMQ_BROKER_URL": "amqp://127.0.0.1:1",
+		"CREDENTIALS_KEY": devKey, "LOG_LEVEL": "debug"}
+	for _, cmd := range []string{"serve", "work", "migrate", "rotate-credentials"} {
+		var stdout, stderr bytes.Buffer
+
+		run(context.Background(), []string{cmd}, env(vars), &stdout, &stderr)
+
+		lines := bytes.Split(bytes.TrimSpace(stdout.Bytes()), []byte("\n"))
+		if len(stdout.Bytes()) == 0 {
+			t.Errorf("%s: no log line", cmd)
+		}
+		for _, line := range lines {
+			if bytes.Count(line, []byte(`"version":`)) != 1 || !bytes.Contains(line, []byte(`"cmd":"`+cmd+`","version":"dev"`)) {
+				t.Errorf("%s: line %s, want cmd %s and version dev once", cmd, line, cmd)
+			}
+		}
+	}
+}
+
 func TestOperatorRotatingCredentialsSeesEachUnreadableChannelAndTheCountsAndExitsByThem(t *testing.T) {
 	for _, tc := range []struct {
 		unreadable []postgres.ChannelRef
@@ -219,7 +242,7 @@ func TestOperatorRotatingCredentialsSeesEachUnreadableChannelAndTheCountsAndExit
 	} {
 		var stdout bytes.Buffer
 
-		code := reportRotation(newLogger(&stdout, slog.LevelInfo), 3, tc.unreadable, tc.err)
+		code := reportRotation(bareLogger(&stdout), 3, tc.unreadable, tc.err)
 
 		if code != tc.code {
 			t.Errorf("%v %v: exit %d, want %d", tc.unreadable, tc.err, code, tc.code)
@@ -255,7 +278,7 @@ func TestOperatorSeesOneLinePerPartitionJobThatChangedSomethingAndOnlyACreationG
 	} {
 		var stdout bytes.Buffer
 
-		err := reportPartitions(newLogger(&stdout, slog.LevelInfo), tc.created, tc.dropped, tc.deleted, tc.err, tc.boot)
+		err := reportPartitions(bareLogger(&stdout), tc.created, tc.dropped, tc.deleted, tc.err, tc.boot)
 
 		if (err != nil) != tc.fails {
 			t.Errorf("%d %d %d %v boot %v: error %v, want failure %v", tc.created, tc.dropped, tc.deleted, tc.err, tc.boot, err, tc.fails)
@@ -483,7 +506,7 @@ func TestOperatorSeesTheWorkerPauseOnceOnAPostgresOutageAndResumeWhenItAnswers(t
 		return nil
 	}
 
-	err := consumeWithPauses(context.Background(), newLogger(&stdout, slog.LevelInfo), time.Millisecond, consume, ping)
+	err := consumeWithPauses(context.Background(), bareLogger(&stdout), time.Millisecond, consume, ping)
 
 	if err != nil || consumes != 2 || pings != 3 {
 		t.Errorf("error %v, %d consumes, %d pings, want nil, 2 and 3: probe until Postgres answers, then consume again", err, consumes, pings)
@@ -506,7 +529,7 @@ func TestOperatorStoppingAPausedWorkerHasItExitAtOnce(t *testing.T) {
 	done := make(chan error, 1)
 
 	go func() {
-		done <- consumeWithPauses(ctx, newLogger(io.Discard, slog.LevelInfo), time.Hour, consume, ping)
+		done <- consumeWithPauses(ctx, bareLogger(io.Discard), time.Hour, consume, ping)
 	}()
 
 	select {

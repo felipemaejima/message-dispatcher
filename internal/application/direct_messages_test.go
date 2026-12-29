@@ -83,7 +83,7 @@ type worker struct {
 
 func newWorker() *worker {
 	w := &worker{history: &portstest.History{}, notifier: &recordingNotifier{}, logs: &bytes.Buffer{}}
-	logger := slog.New(slog.NewJSONHandler(w.logs, nil))
+	logger := slog.New(slog.NewJSONHandler(w.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	channels := &portstest.Channels{Stored: []domain.Channel{
 		{Project: "acme", Name: "email", Provider: "mail", AddressLabel: "email", Settings: map[string]any{}, Credentials: map[string]any{}},
 		{Project: "acme", Name: "orphan", Provider: "gone", AddressLabel: "email", Settings: map[string]any{}, Credentials: map[string]any{}},
@@ -136,12 +136,115 @@ func (w *worker) statuses() []string {
 func (w *worker) handle(t *testing.T, body []byte) domain.Outcome {
 	t.Helper()
 	out := w.Handle(context.Background(), body)
-	for _, secret := range []string{"alice@example.com", "+5511999999999", "u-alice", "u-bob", "Secret body"} {
+	for _, secret := range []string{"alice@example.com", "+5511999999999", "u-alice", "u-bob", "Secret body", providerSays} {
 		if strings.Contains(w.logs.String(), secret) {
 			t.Errorf("log leaks %q: %s", secret, w.logs.String())
 		}
 	}
 	return out
+}
+
+// providerSays is the text of a Provider's error, which may echo an Address: never logged.
+const providerSays = "provider says alice@example.com is unknown"
+
+// lines is each JSON log line whose msg is msg.
+func (w *worker) lines(t *testing.T, msg string) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for raw := range bytes.Lines(w.logs.Bytes()) {
+		var line map[string]any
+		if err := json.Unmarshal(raw, &line); err != nil {
+			t.Fatalf("log line %q is not JSON: %v", raw, err)
+		}
+		if line["msg"] == msg {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+// has reports whether line carries every field of want, and none of absent.
+func has(line map[string]any, want map[string]any, absent ...string) bool {
+	for k, v := range want {
+		if line[k] != v {
+			return false
+		}
+	}
+	for _, k := range absent {
+		if _, ok := line[k]; ok {
+			return false
+		}
+	}
+	return true
+}
+
+func TestOperatorAtDebugFollowsAPublicationThroughEachDeliveryAndAttemptByItsContext(t *testing.T) {
+	w := newWorker()
+
+	w.handle(t, publish(t, nil))
+
+	pub := uuid.MustParse(publicationUUID)
+	alice := domain.DeliveryID("acme", pub, "", "e:u-alice", "email").String()
+	bob := domain.DeliveryID("acme", pub, "", "e:u-bob", "email").String()
+	context := map[string]any{"project": "acme", "publication_id": publicationUUID}
+	sent, skipped, attempts := w.lines(t, "delivery sent"), w.lines(t, "delivery skipped"), w.lines(t, "attempt")
+	if len(sent) != 1 || !has(sent[0], merge(context, map[string]any{"level": "DEBUG", "delivery_id": alice, "channel": "email",
+		"provider": "mail", "attempt": 1.0}), "reason", "error") {
+		t.Errorf("sent lines %v, want alice's at debug with its context", sent)
+	}
+	if len(skipped) != 2 || !slices.ContainsFunc(skipped, func(l map[string]any) bool {
+		return has(l, merge(context, map[string]any{"level": "DEBUG", "delivery_id": bob, "channel": "email", "reason": "recipient_not_found"}))
+	}) {
+		t.Errorf("skipped lines %v, want two at debug, bob's with recipient_not_found", skipped)
+	}
+	if len(attempts) != 1 || !has(attempts[0], merge(context, map[string]any{"level": "DEBUG", "delivery_id": alice, "provider": "mail",
+		"attempt": 1.0, "result": "succeeded"}), "http_status", "provider_code", "error") {
+		t.Errorf("attempt lines %v, want alice's first, succeeded, at debug", attempts)
+	}
+}
+
+func merge(a, b map[string]any) map[string]any {
+	m := maps.Clone(a)
+	maps.Copy(m, b)
+	return m
+}
+
+func TestOperatorSeesAProviderRefusalByItsReasonStatusAndCodeNeverItsText(t *testing.T) {
+	for _, tc := range []struct {
+		err         error
+		msg, level  string
+		reason      any
+		status      any
+		code, class any
+	}{
+		{&domain.ProviderError{Class: domain.ClassPermanent, HTTPStatus: 422, Code: "validation_error", Message: providerSays},
+			"delivery failed", "WARN", "provider_rejected", 422.0, "validation_error", "permanent"},
+		{&domain.ProviderError{Class: domain.ClassTransient, HTTPStatus: 503, Message: providerSays},
+			"delivery retrying", "INFO", nil, 503.0, nil, "transient"},
+		{errors.New(providerSays), "delivery retrying", "INFO", nil, nil, nil, "transient"},
+	} {
+		w := newWorker()
+		w.notifier.fail = func(domain.OutboundDelivery) error { return tc.err }
+
+		w.handle(t, publish(t, nil))
+
+		want := map[string]any{"level": tc.level, "project": "acme", "publication_id": publicationUUID, "channel": "email", "provider": "mail",
+			"attempt": 1.0}
+		absent := []string{"error"}
+		for k, v := range map[string]any{"reason": tc.reason, "http_status": tc.status, "provider_code": tc.code} {
+			if v == nil {
+				absent = append(absent, k)
+			} else {
+				want[k] = v
+			}
+		}
+		if lines := w.lines(t, tc.msg); len(lines) != 1 || !has(lines[0], want, absent...) {
+			t.Errorf("%v: %s lines %v, want one with %v and without %v", tc.err, tc.msg, lines, want, absent)
+		}
+		if lines := w.lines(t, "attempt"); len(lines) != 1 || lines[0]["result"] != tc.class || lines[0]["http_status"] != tc.status {
+			t.Errorf("%v: attempt lines %v, want one %v with the status", tc.err, lines, tc.class)
+		}
+	}
 }
 
 func TestSystemPublishingADirectMessageHasItSentAndTheOutcomesRecorded(t *testing.T) {
@@ -196,19 +299,20 @@ func TestSystemPublishingWhatTheWorkerRefusesHasItDeadLetteredWithItsReason(t *t
 		if out != domain.DeadLetter(tc.want) || w.history.Writes != 0 || len(w.notifier.sent) != 0 {
 			t.Errorf("%s: outcome %+v, %d writes, %d sends, want dead_letter(%s) with nothing written nor sent", tc.want, out, w.history.Writes, len(w.notifier.sent), tc.want)
 		}
-		if !strings.Contains(w.logs.String(), `"level":"WARN","msg":"publication dead-lettered","reason":"`+string(tc.want)+`"`) {
+		if lines := w.lines(t, "publication dead-lettered"); len(lines) != 1 || !has(lines[0], map[string]any{"level": "WARN", "reason": string(tc.want)}) {
 			t.Errorf("%s: log %s, want a warn with the reason", tc.want, w.logs.String())
 		}
 	}
 }
 
-func TestOperatorSeesTheProjectAndIDOfADeadLetterWhenTheyCame(t *testing.T) {
+func TestOperatorSeesTheProjectAndPublicationIDOfADeadLetterWhenTheyCame(t *testing.T) {
 	w := newWorker()
 
 	w.handle(t, publish(t, func(m map[string]any) { m["project"] = "globex" }))
 
-	if !strings.Contains(w.logs.String(), `"reason":"unknown_project","project":"globex","id":"`+publicationUUID+`"`) {
-		t.Errorf("log %s, want the reason with project and id", w.logs.String())
+	if lines := w.lines(t, "publication dead-lettered"); len(lines) != 1 ||
+		!has(lines[0], map[string]any{"reason": "unknown_project", "project": "globex", "publication_id": publicationUUID}) {
+		t.Errorf("log %s, want the reason with project and publication_id", w.logs.String())
 	}
 }
 
@@ -565,7 +669,7 @@ func TestSystemWhoseProviderFailsAgainRetriesTheWholePublicationByItsFurthestAtt
 	if n := strings.Count(w.logs.String(), `"level":"INFO","msg":"delivery retrying"`); n != 2 {
 		t.Errorf("log %s, want an info per Delivery retrying", w.logs.String())
 	}
-	if !strings.Contains(w.logs.String(), `"channel":"email","attempt":4`) {
+	if !strings.Contains(w.logs.String(), `"channel":"email","provider":"mail","attempt":4`) {
 		t.Errorf("log %s, want the channel and the Attempt number", w.logs.String())
 	}
 }
@@ -679,7 +783,7 @@ func TestSystemPublishingToARateLimitedChannelHasTheTailBeyond5sDeferredWithoutR
 		if took := time.Since(start); took != 5*time.Second {
 			t.Errorf("took %v, want 5s: one send a second", took)
 		}
-		if n := strings.Count(w.logs.String(), `"level":"WARN","msg":"deliveries deferred"`); n != 1 || !strings.Contains(w.logs.String(), `"project":"acme","id":"`+publicationUUID+`","channel":"email"`) {
+		if n := strings.Count(w.logs.String(), `"level":"WARN","msg":"deliveries deferred"`); n != 1 || !strings.Contains(w.logs.String(), `"project":"acme","publication_id":"`+publicationUUID+`","channel":"email"`) {
 			t.Errorf("log %s, want one warn with project and channel", w.logs.String())
 		}
 	})
