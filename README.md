@@ -756,7 +756,7 @@ O Go do `Makefile` roda em container `golang:1.27`, fora da rede do host. Só o
 URLs que o `compose.yml` monta (ou as do `.env`, se definidas). Ele não usa as
 portas publicadas: dois `make up` ao mesmo tempo (worktrees paralelos) só precisam de
 `API_PORT`, `BROKER_PORT`, `POSTGRES_PORT` e `RABBITMQ_MANAGEMENT_PORT` diferentes em cada um,
-e só um deles por vez publica a telemetria do `api`, fixa em `127.0.0.1:9090`.
+e a telemetria do `api` é fixa em `127.0.0.1:9090`: com a porta tomada, o `api` do segundo não sobe.
 
 ---
 

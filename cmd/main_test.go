@@ -569,3 +569,17 @@ func TestComposeProbingAContainerGets0OnlyWhenItsHealthAnswers200(t *testing.T) 
 		}
 	}
 }
+
+func TestOperatorProbingABootingProcessSeesACheckFailUntilWhatItChecksIsOpen(t *testing.T) {
+	var c lateCheck
+	if c.check(context.Background()) == nil {
+		t.Error("unset check: nil, want a failure")
+	}
+	down := errors.New("down")
+
+	c.set(func(context.Context) error { return down })
+
+	if err := c.check(context.Background()); err != down {
+		t.Errorf("set check: %v, want the function's error", err)
+	}
+}

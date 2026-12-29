@@ -50,6 +50,9 @@ Um endpoint só, com semântica de readiness. O Compose tem um estado de health 
 - **Consumer ativo no `work`**: um `atomic.Bool` no `work`, em `cmd/`, ligado logo antes de chamar `Consume` e desligado quando ele retorna. Fica desligado durante o job de partições do boot, durante a pausa por pane de Postgres de [`delivery-guarantees`](delivery-guarantees.md#pausa-por-pane-de-postgres) e depois do SIGTERM. Uma conexão de broker perdida faz o `work` sair ([`direct-message`](direct-message.md#topologia)), então não há checagem de broker à parte.
 - **Sem interface nova**: as checagens são funções montadas no `cmd/main.go` e passadas ao listener como uma lista de (nome, função). O core não sabe do health.
 - O corpo do 503 não traz o texto do erro. A causa vai no log `error` da própria falha.
+- **Antes do pool e do broker**: como a porta abre primeiro, as checagens de `postgres` e `broker` falham até o `cmd/main.go` abrir o que elas checam. Um `serve` subindo responde 503 com os dois nomes.
+- **O timeout é do `/health`**: cada checagem roda numa goroutine, e o handler a dá por falha em 1 s mesmo se ela ignorar o contexto. O `Ping` do `Publisher` ignora: a discagem do amqp091-go tem os seus 10 s.
+- **`consumer` depois do SIGTERM**: falha assim que o contexto do `work` acaba, mesmo com o `Consume` ainda terminando o que tinha em mãos.
 
 ## Subcomando `healthcheck`
 
