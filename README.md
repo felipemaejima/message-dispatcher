@@ -634,7 +634,8 @@ não a abrem. Não é rota da API: na porta 8080, `/metrics` e `/health` respond
   `dispatcher_build_info{version="<versão do binário>"} 1`.
 - **`/health`**: readiness, com as checagens abaixo, em sequência, cada uma com 1 s de
   timeout. Responde `200 {"status":"ok"}` ou `503 {"status":"unavailable","failing":["postgres"]}`,
-  com os nomes das que falham nessa ordem e sem o texto do erro (a causa vai no log da própria falha).
+  com os nomes das que falham nessa ordem e sem o texto do erro. A causa de `postgres` e `broker`
+  vai numa linha `health check failed` (ver [Logs](#logs)); a do `consumer`, no `consumer paused`.
 
 | Processo | Checagem | Nome em `failing` |
 |---|---|---|
@@ -673,7 +674,7 @@ do `worker`.
 | `dispatcher_deliveries_total` | counter | `project`, `channel`, `status`, `reason` | Deliveries que entraram em cada `status` (`retrying` → `sending` conta um `sending`; o reenvio de uma `sending` depois de um crash não conta). `reason` vazio quando não há |
 | `dispatcher_attempts_total` | counter | `project`, `channel`, `provider`, `result` | Attempts que saíram de `sending` para `succeeded`, `transient`, `rate_limited` ou `permanent` |
 | `dispatcher_attempt_duration_seconds` | histogram | `project`, `channel`, `provider` | duração dessas Attempts (buckets 0,05 s a 30 s) |
-| `dispatcher_delivery_latency_seconds` | histogram | `project`, `channel` | latência ponta a ponta na transição para `sent`: `started_at` + `duration_ms` da Attempt `succeeded` − `occurred_at` da Publication (buckets 0,1 s a 2 h) |
+| `dispatcher_delivery_latency_seconds` | histogram | `project`, `channel` | latência ponta a ponta na transição para `sent`: `started_at` + `duration_ms` da Attempt `succeeded` − `occurred_at` da Publication (buckets 0,1 s a 2 h). Negativa (`occurred_at` à frente do relógio do worker) não é observada |
 | `dispatcher_history_batch_size` | histogram | (nenhum) | Deliveries por gravação (buckets 1 a 10000) |
 | `dispatcher_history_write_seconds` | histogram | (nenhum) | duração da transação de cada gravação |
 
@@ -805,6 +806,12 @@ O `serve`, o `work`, o `instance-key` e o `rotate-credentials` abrem um `pgxpool
   (o número) e `reason`, quando há. Um erro do Provider aparece só por `http_status` e
   `provider_code`, nunca pelo texto, que fica no histórico. O campo `error` é só de erro de
   infraestrutura (Postgres, broker, decifragem).
+- **Boot**: `topology declared`, com `queue`, depois que o broker declara as filas; `api started`
+  com `addr` (a da API) e `telemetry_addr`, e `worker started` com `queue` e `telemetry_addr`.
+- **`/health`**: uma checagem de `postgres` ou `broker` que passa a falhar escreve uma linha
+  `health check failed`, nível `error`, com `check` e `error`, uma vez por pane: as sondagens
+  seguintes não repetem, e só depois de uma sondagem ok a próxima falha loga de novo. A falha do
+  boot, antes de o processo abrir o pool ou o broker, não loga.
 - **API**: uma linha `request` por request, com `request_id` (o `X-Request-Id`), `method`,
   `route` (o template, como `/v1/publications/:id`, ou `unmatched`), `status`, `duration_ms` e,
   com a chave autenticada, `key_id` e `project`. Um 500 leva o erro interno em `error`. Um panic
@@ -813,9 +820,9 @@ O `serve`, o `work`, o `instance-key` e o `rotate-credentials` abrem um `pgxpool
 | Nível | O quê |
 |---|---|
 | `debug` | request 2xx; Delivery `sent` ou `skipped`; cada Attempt (`attempt`, com o `result`) |
-| `info` | boot, desligamento; rodada do job de partições que criou ou apagou algo; `rotate-credentials` com as contagens; `consumer resumed`; request 4xx; Delivery que vai para `retrying` |
+| `info` | boot (`api started`, `worker started`, com as portas), `topology declared`, desligamento; rodada do job de partições que criou ou apagou algo; `rotate-credentials` com as contagens; `consumer resumed`; request 4xx; Delivery que vai para `retrying` |
 | `warn` | Delivery `failed`; dead-letter, com `reason`; adiamento por rate limit, com `project` e `channel` |
-| `error` | Postgres ou broker fora (`consumer paused` uma vez por pausa, a conexão do broker perdida); credencial que nenhuma chave decifra, com `project` e `channel`; request 5xx e panic |
+| `error` | Postgres ou broker fora (`health check failed` uma vez por pane, `consumer paused` uma vez por pausa, a conexão do broker perdida); credencial que nenhuma chave decifra, com `project` e `channel`; request 5xx e panic |
 
 No padrão (`info`), o sucesso por unidade não aparece. Nunca entram em log, em nenhum nível: o
 Address, o `external_id` e os `attributes` do Recipient; `content`, `data` e o corpo da

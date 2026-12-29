@@ -179,13 +179,20 @@ func telemetryAddr(getenv func(string) string) string {
 	return ":9090"
 }
 
-// errNotReady fails a /health check: the cause, if any, is logged where it happens.
+// errNotReady fails a /health check while booting or with the consumer off:
+// not an outage, so never logged as one (the pause logs its own).
 var errNotReady = errors.New("not ready")
 
 // lateCheck is a /health check that fails until set: the telemetry port opens
-// before the pool and the broker it checks.
+// before the pool and the broker it checks. Once set, it logs the cause of a
+// failure at error, once per passage from ok to failing: the Compose probes
+// every 10 s. The line comes when the function returns, which a Ping that
+// ignores its context does after the handler's 1 s.
 type lateCheck struct {
-	f atomic.Pointer[func(context.Context) error]
+	name    string
+	logger  *slog.Logger
+	f       atomic.Pointer[func(context.Context) error]
+	failing atomic.Bool
 }
 
 func (c *lateCheck) set(f func(context.Context) error) { c.f.Store(&f) }
@@ -195,7 +202,11 @@ func (c *lateCheck) check(ctx context.Context) error {
 	if f == nil {
 		return errNotReady
 	}
-	return (*f)(ctx)
+	err := (*f)(ctx)
+	if wasFailing := c.failing.Swap(err != nil); err != nil && !wasFailing {
+		c.logger.Error("health check failed", "check", c.name, "error", err)
+	}
+	return err
 }
 
 // credentialsKey decodes the variable name, which must be 32 bytes in standard
@@ -239,7 +250,7 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 
 	logger := newLogger(stdout, cfg.logLevel, "serve")
 	// First up and last down: its checks fail until the pool and the broker are open.
-	var postgresUp, brokerUp lateCheck
+	postgresUp, brokerUp := lateCheck{name: "postgres", logger: logger}, lateCheck{name: "broker", logger: logger}
 	telemetrySrv, err := telemetry.Listen(cfg.telemetryAddr, version,
 		[]telemetry.Check{{Name: "postgres", Func: postgresUp.check}, {Name: "broker", Func: brokerUp.check}})
 	if err != nil {
@@ -271,6 +282,7 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 		return 1
 	}
 	defer broker.Close()
+	logger.Info("topology declared", "queue", cfg.queue)
 	brokerUp.set(broker.Ping)
 	// Timeouts bound a slow or idle client: the body is at most 1 MiB, so 30 s to read it is ample.
 	srv := &http.Server{
@@ -290,7 +302,7 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
-	logger.Info("api started", "addr", srv.Addr)
+	logger.Info("api started", "addr", srv.Addr, "telemetry_addr", cfg.telemetryAddr)
 
 	failed := make(chan error, 1)
 	go func() { failed <- srv.ListenAndServe() }()
@@ -321,7 +333,7 @@ func work(ctx context.Context, args []string, getenv func(string) string, stdout
 	logger := newLogger(stdout, cfg.logLevel, "work")
 	// First up and last down, so the partition job answers 503, not refused. The
 	// consumer is active only inside Consume: off at boot, in a pause and after SIGTERM.
-	var postgresUp lateCheck
+	postgresUp := lateCheck{name: "postgres", logger: logger}
 	var consuming atomic.Bool
 	telemetrySrv, err := telemetry.Listen(cfg.telemetryAddr, version, []telemetry.Check{
 		{Name: "postgres", Func: postgresUp.check},
@@ -383,7 +395,8 @@ func work(ctx context.Context, args []string, getenv func(string) string, stdout
 		return 1
 	}
 	defer broker.Close()
-	logger.Info("worker started", "queue", cfg.queue)
+	logger.Info("topology declared", "queue", cfg.queue)
+	logger.Info("worker started", "queue", cfg.queue, "telemetry_addr", cfg.telemetryAddr)
 
 	handler := application.NewDirectMessages(postgres.NewHistory(pool), postgres.NewProjects(pool),
 		application.NewChannelCache(channels, logger), registry, cfg.retentionDays, logger)
