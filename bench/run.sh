@@ -108,5 +108,7 @@ median() { sort -n | awk '{a[NR] = $1} END {if (!NR) print "-"; else print NR % 
     "$(awk '$2 == "yes" {print $4}' "$dir/rows" | median)" \
     "$(awk '$2 == "yes" {print $5}' "$dir/rows" | median)"
   awk '$4 < 120 {printf "aviso: a rodada %s drenou em %s s, menos de 2 min: aumente o PRELOAD\n", $1, $4}' "$dir/rows"
+  # S1: uma Delivery por Publication; o que falta caiu na dead-letter (queue.csv) ou em rejected_publications.
+  awk -v p="$PRELOAD" '$3 != p {printf "aviso: a rodada %s tem %s Deliveries sent de %s Publications\n", $1, $3, p}' "$dir/rows"
 } | tee "$dir/summary.txt"
 rm "$dir/rows"

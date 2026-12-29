@@ -83,7 +83,7 @@ O `bench/run.sh` repete `RUNS` vezes, cada uma do zero:
 7. Fila vazia e sem mensagem em voo (`messages` 0, que inclui as não confirmadas): o `report.sql` e as leituras finais. A contagem do `rabbitmqctl` atrasa uns segundos, então a conferência das `PRELOAD` mensagens do passo 5 espera por ela, com limite de 5 min.
 8. **Validade**: `docker inspect` de cada `worker` confere `HostConfig.NanoCpus` e `HostConfig.Memory` contra `WORKER_CPUS` e `WORKER_MEMORY`, logo depois de subir, e o script aborta se não baterem. No fim, um `worker` com `State.OOMKilled` ou `RestartCount` > 0 marca a rodada como inválida.
 
-No fim, o script imprime uma tabela com os números de cada rodada e a mediana de cada número, e a grava em `summary.txt`. Vale a mediana, das rodadas válidas. No S1, as colunas são `run`, `valid`, `sent` (Deliveries `sent`), `drain_s` (da primeira à última conclusão) e `sent_per_s` (a vazão de drenagem). Ao sair, por erro ou não, o script derruba o projeto com `down -v`.
+No fim, o script imprime uma tabela com os números de cada rodada e a mediana de cada número, e a grava em `summary.txt`. Vale a mediana, das rodadas válidas. No S1, as colunas são `run`, `valid`, `sent` (Deliveries `sent`), `drain_s` (da primeira à última conclusão) e `sent_per_s` (a vazão de drenagem), e um aviso quando `sent` difere de `PRELOAD`, porque uma rodada cujas mensagens caem na dead-letter também esvazia a fila. Ao sair, por erro ou não, o script derruba o projeto com `down -v`.
 
 ### Pré-carga
 
@@ -104,7 +104,7 @@ Roda por `docker compose exec -T postgres psql -X -U app -d app -v project=bench
 - **Vazão de drenagem**: as Attempts `succeeded`, ordenadas pela conclusão, sem os primeiros e os últimos 10% (o aquecimento e a cauda). Vazão = 80% de N ÷ o intervalo entre a primeira e a última restantes. O corte por contagem vale para qualquer `PRELOAD`.
 - **Vazão de chegada**: as Attempts `succeeded` concluídas no patamar ÷ a duração do patamar. O patamar vai de `min(occurred_at)` + aquecimento até + aquecimento + duração, com os dois em segundos nas variáveis `warmup` e `duration` do `psql`. Sem `duration`, como no S1, que não tem patamar, a vazão de chegada e a latência não rodam.
 - **Latência ponta a ponta**: `started_at + duration_ms − occurred_at` das Attempts `succeeded` cuja `occurred_at` cai no patamar, com p50, p95, p99 e p99.9 (`percentile_cont`). É a mesma definição do `delivery_latency_seconds` de [`telemetry`](telemetry.md#histórico).
-- **Postgres**: as 15 instruções de maior `total_exec_time` do `pg_stat_statements`, com `calls`, `mean_exec_time` e `wal_bytes`, e `pg_stat_user_tables` das partições de `deliveries` e `attempts` (`n_tup_ins`, `n_tup_upd`, `n_tup_hot_upd`, `n_dead_tup`, `autovacuum_count`). As instruções do `Record` dão o custo da escrita em lote da Attempt `sending` antes do envio.
+- **Postgres**: as 15 instruções de maior `total_exec_time` do `pg_stat_statements`, com `calls`, `mean_exec_time` e `wal_bytes`, e `pg_stat_user_tables` das partições de `deliveries` e `attempts` com alguma escrita (`n_tup_ins`, `n_tup_upd`, `n_tup_hot_upd`, `n_dead_tup`, `autovacuum_count`). As instruções do `Record` dão o custo da escrita em lote da Attempt `sending` antes do envio.
 
 ### Resultados
 
