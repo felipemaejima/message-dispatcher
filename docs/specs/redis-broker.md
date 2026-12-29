@@ -109,7 +109,7 @@ A assinatura não muda, e o handler é o mesmo do RabbitMQ.
 ### Leitura
 
 - **Uma goroutine por stream**, as duas em paralelo, como os dois canais do RabbitMQ em [`flows`](flows.md#port-consumer).
-- Cada uma roda em laço `XREADGROUP GROUP dispatcher <consumer> COUNT <livres> BLOCK 5000 CLAIM <claimMinIdle> STREAMS <stream> >`, em que `<livres>` é o que falta para o **`prefetch`** de 100 handlers em andamento naquele stream. O `prefetch` é a mesma constante do RabbitMQ, calibrada no S1. Sem vaga, a goroutine espera um handler terminar antes de ler.
+- Cada uma roda em laço `XREADGROUP GROUP dispatcher <consumer> COUNT <livres> BLOCK 5000 CLAIM <claimMinIdle> STREAMS <stream> >`, em que `<livres>` é o que falta para o **`prefetch`** de 400 handlers em andamento naquele stream. O `prefetch` é a mesma constante do RabbitMQ, calibrada no S1. Sem vaga, a goroutine espera um handler terminar antes de ler.
 - O `CLAIM` é do [reclaim](#reclaim-e-poison), ticket 3. Até lá, a leitura é sem ele.
 - Cada entrada vira um handler numa goroutine, com o `body` da entrada.
 - **Nome do consumer**: o `os.Hostname()`, que no Compose é o id do container. Ele é estável num restart e muda quando o container é recriado. O reclaim não depende dele.

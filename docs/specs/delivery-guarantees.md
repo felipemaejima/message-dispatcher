@@ -72,7 +72,7 @@ Fatos confirmados na [doc das quorum queues](https://www.rabbitmq.com/docs/4.3/q
 
 Isso responde a pergunta que [Garantias de entrega](https://github.com/felipemaejima/message-dispatcher/issues/13#issuecomment-8108066529) deixou para a spec: o `nack` sob `all` recebe o `min_delay`, não atraso zero. E tem consequências que a resolução não citava, todas aceitas aqui:
 - **todo `nack` espera pelo menos 2 min**: o adiamento por rate limit, a pausa por pane de Postgres, a sobra do SIGTERM e a Publication que volta porque o publish na `.dead` falhou;
-- **um deploy atrasa em pelo menos 2 min** as Publications que cada `work` tinha em mãos (até o prefetch de 100 por réplica), além dos segundos de API fora já aceitos no [Deploy](https://github.com/felipemaejima/message-dispatcher/issues/18#issuecomment-8123900185);
+- **um deploy atrasa em pelo menos 2 min** as Publications que cada `work` tinha em mãos (até o prefetch de 400 por réplica), além dos segundos de API fora já aceitos no [Deploy](https://github.com/felipemaejima/message-dispatcher/issues/18#issuecomment-8123900185);
 - **um adiamento depois de `reject` espera mais que o mínimo**: `min_delay × delivery-count`.
 
 A alternativa, `x-delayed-retry-type: failed`, devolveria o `nack` na hora e faria o adiamento por rate limit girar em laço quente enquanto a sobrecarga durasse.
@@ -150,7 +150,7 @@ O adiamento não pode gastar Attempt, e `direct-message` grava a Attempt `sendin
 ### Semáforo por Channel
 
 - Um semáforo por (`project`, `name`) do Channel, **por réplica**, para que N Publications simultâneas não abram N conexões no mesmo Channel. A goroutine do Channel o toma antes de cada `Send` e o solta logo depois. A espera nele não conta para o teto de 5 s do bucket.
-- O tamanho é uma constante, **100** para começar, igual ao prefetch (`// ponytail:` no código, com esse teto). O gate do benchmark (fake a 100 ms, 1.000 Deliveries/s, 1 Channel) precisa de umas 100 chamadas simultâneas no mesmo Channel, e um valor menor o derrubaria. O valor vencedor sai da calibração de `benchmark` (S1 e S5).
+- O tamanho é uma constante, **400**, igual ao prefetch calibrado ([registro](../benchmarks/2026-12-29-s1-prefetch.md)) até a [calibração do semáforo](benchmark.md#calibração-do-prefetch-e-do-semáforo) (`// ponytail:` no código, com esse teto). O gate do benchmark (fake a 100 ms, 1.000 Deliveries/s, 1 Channel) precisa de umas 100 chamadas simultâneas no mesmo Channel, e um valor menor o derrubaria. O valor vencedor sai da calibração de `benchmark` (S1 e S5).
 - Vive na entrada do cache de Channels, ao lado do limiter, e some com ela na varredura.
 - Num tamanho igual ao prefetch, ele não trava nada, porque cada Publication tem uma goroutine por Channel que chama o `Send` em sequência. Ele passa a valer quando a calibração o puser abaixo do prefetch.
 
