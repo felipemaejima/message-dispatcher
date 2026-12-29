@@ -1,6 +1,7 @@
 package http
 
 import (
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -90,6 +91,14 @@ func newDelivery(d domain.Delivery) delivery {
 	return out
 }
 
+func newDeliveries(rows []domain.Delivery) []delivery {
+	items := make([]delivery, len(rows))
+	for i, d := range rows {
+		items[i] = newDelivery(d)
+	}
+	return items
+}
+
 // listPublicationDeliveries is GET /v1/publications/{id}/deliveries: the page of
 // the Publication's Deliveries, by id.
 func listPublicationDeliveries(history ports.HistoryReader) gin.HandlerFunc {
@@ -108,11 +117,7 @@ func listPublicationDeliveries(history ports.HistoryReader) gin.HandlerFunc {
 		if err != nil {
 			return err
 		}
-		items := make([]delivery, len(rows))
-		for i, d := range rows {
-			items[i] = newDelivery(d)
-		}
-		p, err := newPage(c, items, limit, func(d delivery) any { return d.ID })
+		p, err := newPage(c, newDeliveries(rows), limit, func(d delivery) any { return d.ID })
 		if err != nil {
 			return err
 		}
@@ -125,15 +130,15 @@ func listPublicationDeliveries(history ports.HistoryReader) gin.HandlerFunc {
 // its Attempts, [] when it has none.
 func getDelivery(history ports.HistoryReader) gin.HandlerFunc {
 	type attempt struct {
-		Number            int       `json:"number"`
-		StartedAt         time.Time `json:"started_at"`
-		DurationMS        *int64    `json:"duration_ms"`
+		Number            int                  `json:"number"`
+		StartedAt         time.Time            `json:"started_at"`
+		DurationMS        *int64               `json:"duration_ms"`
 		Result            domain.AttemptResult `json:"result"`
-		Provider          string    `json:"provider"`
-		ProviderMessageID *string   `json:"provider_message_id"`
-		HTTPStatus        *int      `json:"http_status"`
-		ProviderCode      *string   `json:"provider_code"`
-		Error             *string   `json:"error"`
+		Provider          string               `json:"provider"`
+		ProviderMessageID *string              `json:"provider_message_id"`
+		HTTPStatus        *int                 `json:"http_status"`
+		ProviderCode      *string              `json:"provider_code"`
+		Error             *string              `json:"error"`
 	}
 	return handle(func(c *gin.Context) error {
 		id, at, err := lookup(c)
@@ -170,15 +175,10 @@ func getDelivery(history ports.HistoryReader) gin.HandlerFunc {
 func listDeliveries(history ports.HistoryReader) gin.HandlerFunc {
 	return handle(func(c *gin.Context) error {
 		k, _ := principal(c)
-		f := ports.DeliveryFilter{Project: k.Project, To: time.Now()}
+		f := ports.DeliveryFilter{Project: k.Project}
 		var err error
-		if f.From, err = time.Parse(time.RFC3339, c.Query("from")); err != nil {
-			return newProblem(http.StatusBadRequest, slugValidation, "from is required, in RFC 3339")
-		}
-		if s := c.Query("to"); s != "" {
-			if f.To, err = time.Parse(time.RFC3339, s); err != nil {
-				return newProblem(http.StatusBadRequest, slugValidation, "to must be RFC 3339")
-			}
+		if f.From, f.To, err = period(c); err != nil {
+			return err
 		}
 		f.Status, f.Reason = domain.DeliveryStatus(c.Query("status")), domain.DeliveryReason(c.Query("reason"))
 		f.Channel, f.Recipient = c.Query("channel"), c.Query("recipient")
@@ -202,11 +202,37 @@ func listDeliveries(history ports.HistoryReader) gin.HandlerFunc {
 		if err != nil {
 			return err
 		}
-		items := make([]delivery, len(rows))
-		for i, d := range rows {
-			items[i] = newDelivery(d)
+		p, err := newPage(c, newDeliveries(rows), limit, func(d delivery) any { return ports.DeliveryPosition{OccurredAt: d.OccurredAt, ID: d.ID} })
+		if err != nil {
+			return err
 		}
-		p, err := newPage(c, items, limit, func(d delivery) any { return ports.DeliveryPosition{OccurredAt: d.OccurredAt, ID: d.ID} })
+		c.JSON(http.StatusOK, p)
+		return nil
+	})
+}
+
+// listRejectedPublications is GET /v1/rejected-publications: the page of the
+// Publications the worker refused in the key's Project, newest first.
+func listRejectedPublications(history ports.HistoryReader) gin.HandlerFunc {
+	return handle(func(c *gin.Context) error {
+		k, _ := principal(c)
+		f := ports.RejectedFilter{Project: k.Project}
+		var err error
+		if f.From, f.To, err = period(c); err != nil {
+			return err
+		}
+		f.After = ports.RejectedPosition{ReceivedAt: f.To, ID: math.MaxInt64} // before every row of the interval
+		limit, err := readPage(c, &f.After)
+		if err != nil {
+			return err
+		}
+		rows, err := history.RejectedPublications(c.Request.Context(), f, limit+1)
+		if err != nil {
+			return err
+		}
+		p, err := newPage(c, rows, limit, func(r domain.RejectedPublication) any {
+			return ports.RejectedPosition{ReceivedAt: r.ReceivedAt, ID: r.ID}
+		})
 		if err != nil {
 			return err
 		}

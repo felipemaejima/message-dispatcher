@@ -53,10 +53,7 @@ func (h *History) PublicationDeliveries(ctx context.Context, project string, id 
 }
 
 func (h *History) Delivery(ctx context.Context, project string, id uuid.UUID, occurredAt *time.Time) (domain.Delivery, error) {
-	query, args := `SELECT `+deliveryColumns+` FROM deliveries WHERE id = $1 AND project = $2`, []any{pgUUID(id), project}
-	if occurredAt != nil {
-		query, args = query+` AND occurred_at = $3`, append(args, *occurredAt)
-	}
+	query, args := atOccurredAt(`SELECT `+deliveryColumns+` FROM deliveries WHERE id = $1 AND project = $2`, occurredAt, pgUUID(id), project)
 	rows, err := h.pool.Query(ctx, query, args...)
 	if err != nil {
 		return domain.Delivery{}, err
@@ -88,12 +85,19 @@ func (h *History) Delivery(ctx context.Context, project string, id uuid.UUID, oc
 	return d, err
 }
 
+// atOccurredAt is the query of a read by id, whose two args are $1 and $2,
+// with occurred_at = $3 when the caller gives it.
+func atOccurredAt(query string, occurredAt *time.Time, args ...any) (string, []any) {
+	if occurredAt == nil {
+		return query, args
+	}
+	return query + ` AND occurred_at = $3`, append(args, *occurredAt)
+}
+
 // publication is the only stored Publication id of project at occurredAt.
 func (h *History) publication(ctx context.Context, project string, id uuid.UUID, occurredAt *time.Time) (domain.PublicationRecord, error) {
-	query, args := `SELECT occurred_at, type, recipient_count, received_at FROM publications WHERE project = $1 AND id = $2`, []any{project, pgUUID(id)}
-	if occurredAt != nil {
-		query, args = query+` AND occurred_at = $3`, append(args, *occurredAt)
-	}
+	query, args := atOccurredAt(`SELECT occurred_at, type, recipient_count, received_at FROM publications WHERE project = $1 AND id = $2`,
+		occurredAt, project, pgUUID(id))
 	rows, err := h.pool.Query(ctx, query, args...)
 	if err != nil {
 		return domain.PublicationRecord{}, err

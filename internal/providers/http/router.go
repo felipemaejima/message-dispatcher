@@ -187,16 +187,11 @@ func createProject(projects *application.Projects) gin.HandlerFunc {
 func listAuditLog(audit ports.AuditLog) gin.HandlerFunc {
 	return handle(func(c *gin.Context) error {
 		k, _ := principal(c)
-		f := ports.AuditFilter{Project: k.Project, To: time.Now(), ResourceType: c.Query("resource_type"),
+		f := ports.AuditFilter{Project: k.Project, ResourceType: c.Query("resource_type"),
 			ResourceID: c.Query("resource_id"), ActorID: c.Query("actor_id")}
 		var err error
-		if f.From, err = time.Parse(time.RFC3339, c.Query("from")); err != nil {
-			return newProblem(http.StatusBadRequest, slugValidation, "from is required, in RFC 3339")
-		}
-		if s := c.Query("to"); s != "" {
-			if f.To, err = time.Parse(time.RFC3339, s); err != nil {
-				return newProblem(http.StatusBadRequest, slugValidation, "to must be RFC 3339")
-			}
+		if f.From, f.To, err = period(c); err != nil {
+			return err
 		}
 		f.After = ports.AuditPosition{OccurredAt: f.To, ID: math.MaxInt64} // before every row of the interval
 		limit, err := readPage(c, &f.After)
@@ -208,41 +203,6 @@ func listAuditLog(audit ports.AuditLog) gin.HandlerFunc {
 			return err
 		}
 		p, err := newPage(c, rows, limit, func(i domain.AuditItem) any { return ports.AuditPosition{OccurredAt: i.OccurredAt, ID: i.ID} })
-		if err != nil {
-			return err
-		}
-		c.JSON(http.StatusOK, p)
-		return nil
-	})
-}
-
-// listRejectedPublications is GET /v1/rejected-publications: the page of the
-// Publications the worker refused in the key's Project, newest first.
-func listRejectedPublications(history ports.HistoryReader) gin.HandlerFunc {
-	return handle(func(c *gin.Context) error {
-		k, _ := principal(c)
-		f := ports.RejectedFilter{Project: k.Project, To: time.Now()}
-		var err error
-		if f.From, err = time.Parse(time.RFC3339, c.Query("from")); err != nil {
-			return newProblem(http.StatusBadRequest, slugValidation, "from is required, in RFC 3339")
-		}
-		if s := c.Query("to"); s != "" {
-			if f.To, err = time.Parse(time.RFC3339, s); err != nil {
-				return newProblem(http.StatusBadRequest, slugValidation, "to must be RFC 3339")
-			}
-		}
-		f.After = ports.RejectedPosition{ReceivedAt: f.To, ID: math.MaxInt64} // before every row of the interval
-		limit, err := readPage(c, &f.After)
-		if err != nil {
-			return err
-		}
-		rows, err := history.RejectedPublications(c.Request.Context(), f, limit+1)
-		if err != nil {
-			return err
-		}
-		p, err := newPage(c, rows, limit, func(r domain.RejectedPublication) any {
-			return ports.RejectedPosition{ReceivedAt: r.ReceivedAt, ID: r.ID}
-		})
 		if err != nil {
 			return err
 		}
