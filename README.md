@@ -447,7 +447,7 @@ Antes da dead-letter, o worker grava a recusa em `rejected_publications` se o `p
 corpo existe, para quem publicou ver por quê: o `id` (se veio), o `reason` e, em `invalid`, os
 erros `{field, rule}`, nunca o corpo. `malformed`, `too_large` e `unknown_project` não gravam
 nada. Uma reentrega da mesma mensagem pode gravar uma segunda linha, e uma falha do Postgres
-ao gravar devolve a mensagem à fila. A listagem, com uma Project key `publish`, `manage` ou
+ao gravar devolve a mensagem à fila e pausa o worker (ver abaixo). A listagem, com uma Project key `publish`, `manage` ou
 `admin`, sempre no Project da chave:
 
 ```bash
@@ -485,8 +485,11 @@ conta no máximo 7, e o resto vem de quedas do worker com a mensagem em mãos, o
 poison que derruba o worker repetidamente.
 
 Um campo de uma linha (`subject`) chega ao Provider sem CR nem LF. Uma falha do Postgres
-devolve a mensagem à fila (log `error`), e, como toda mensagem devolvida, ela espera pelo
-menos 2 min antes de voltar. O histórico guarda desfechos,
+**pausa o worker**: a mensagem volta à fila sem gastar Attempt, o `work` para de consumir,
+deixa os handlers em andamento terminarem como no SIGTERM e loga `error` (`consumer paused`)
+uma vez. Ele sonda o Postgres a cada 5 s e, quando responde, loga `info` (`consumer resumed`)
+e volta a consumir sozinho. Um SIGTERM durante a pausa sai na hora. O que voltou à fila na pane,
+como toda mensagem devolvida, espera pelo menos 2 min. O histórico guarda desfechos,
 nunca conteúdo: `publications`, `deliveries` (com o Address usado no envio), `attempts` (com o
 status HTTP, o código e a mensagem do Provider, até 1 KiB) e `rejected_publications`, cada
 uma particionada por dia UTC.
@@ -552,8 +555,8 @@ não há busca pelo valor do Address. Sem `from`, com `from`/`to` fora do RFC 33
 No SIGTERM, ou se a conexão com o broker cair, o `work` para de consumir e não começa
 chamada nova ao Provider; as em andamento terminam (até os 15 s do Resend) e a segunda
 transação grava o que houve. A Publication com tudo final leva `ack`, e o resto volta à fila,
-espera pelo menos 2 min e é reenviado na reentrega, gastando uma Attempt. Num deploy, o que
-cada `work` tinha em mãos atrasa assim pelo menos 2 min. Com o broker perdido, o `work` sai com 1
+espera pelo menos 2 min e é reenviado na reentrega, gastando uma Attempt. Num deploy ou numa
+pane de Postgres, o que cada `work` tinha em mãos atrasa assim pelo menos 2 min. Com o broker perdido, o `work` sai com 1
 num log `error`, e o Compose o sobe de novo. Nem o Address, nem o `external_id`, nem o
 conteúdo, nem o erro do Provider entram em log.
 

@@ -112,10 +112,10 @@ A tabela de [Classificação do `Send`](direct-message.md#classificação-do-sen
 ## Pausa por pane de Postgres
 
 Qualquer falha de Postgres no handler (o `Deliveries`, o `Record`, o `Reject`, a checagem do Project ou o miss do cache de Channels) devolve `retry(postgres)`, que substitui o `requeue` imediato de `direct-message`:
-1. O adapter devolve a mensagem por `nack` e cancela o consumo (`basic.cancel`). Como o `nack` não conta, a pane não gasta Attempt nem `delivery-limit`.
+1. O adapter devolve a mensagem por `nack` e cancela o consumo (`basic.cancel`). Como o `nack` não conta, a pane não gasta Attempt nem `delivery-limit`. O que o broker já tinha entregue antes do cancel-ok e nenhum handler pegou também volta por `nack`: fechar o channel devolveria com incremento do `delivery-count` (conferido na 4.3). O SIGTERM faz o mesmo.
 2. Os handlers em andamento terminam. Os que ainda chamam o Provider seguem como no SIGTERM, e a segunda transação deles também falha e devolve `retry(postgres)`.
-3. Quando o último desfecho é aplicado, `Consume` retorna `ports.ErrConsumerPaused`, um erro sentinela ao lado do port.
-4. O `work` loga `error` uma vez, sonda o Postgres com `pool.Ping` a cada **5 s** e, quando ele responde, loga `info` e chama `Consume` de novo.
+3. Quando o último desfecho é aplicado, `Consume` retorna `ports.ErrConsumerPaused`, um erro sentinela ao lado do port. Se o `ctx` também acabou (SIGTERM), ele retorna nil; se a conexão também caiu, o erro da conexão, e o `work` sai com 1 como em `direct-message`. Um `retry(postgres)` que chega depois de o consumo parar por outro motivo também conta, porque o adapter decide depois de esperar os handlers.
+4. O `work` loga `error` uma vez, sonda o Postgres com `pool.Ping` a cada **5 s**, cada sonda com prazo de 5 s, e, quando ele responde, loga `info` e chama `Consume` de novo.
 
 - Enquanto pausado, o `/health` de `telemetry` responde 503, porque o consumer não está ativo. Um SIGTERM durante a pausa sai na hora, sem nada em mãos.
 - A pausa vive no `work`, em `cmd/`, onde o pool já existe. O core não ganha interface.
