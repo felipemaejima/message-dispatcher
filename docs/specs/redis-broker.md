@@ -49,7 +49,7 @@ Entre o 2 e o 3, uma réplica que cai deixa as mensagens que tinha em mãos pres
 | `compose.yml` | `postgres`, `migrate`, `api` e `worker`, sem serviço nem senha de broker (só as variáveis vazias do broker gerenciado) |
 | `compose.rabbitmq.yml` | o serviço `rabbitmq`, que sai do `compose.yml`, e em `api`/`worker` `BROKER: rabbitmq` e `RABBITMQ_BROKER_URL: ${RABBITMQ_BROKER_URL:-amqp://app:${RABBITMQ_PASSWORD:?}@rabbitmq:5672/}` |
 | `compose.redis.yml` | o serviço `redis`, e em `api`/`worker` `BROKER: redis` e `REDIS_URL: ${REDIS_URL:-redis://:${REDIS_PASSWORD:?}@redis:6379/0}` |
-| `compose.rabbitmq.dev.yml` | o management (15672) no localhost, que sai do `compose.dev.yml` |
+| `compose.rabbitmq.dev.yml` | o management (`${RABBITMQ_MANAGEMENT_PORT:-15672}`) no localhost, que sai do `compose.dev.yml` |
 
 - **A escolha**: o `.env` traz `BROKER` e a linha `COMPOSE_FILE=compose.yml:compose.${BROKER}.yml`, que o `.env.example` já traz pronta. O Compose lê o `COMPOSE_FILE` do `.env` e resolve o `${BROKER}` dentro dele. Então, em prod, `docker compose up -d` carrega só o arquivo do broker escolhido, e quem opera só mexe no `BROKER`.
 - **Só a senha do broker escolhido é cobrada**: o `${RABBITMQ_PASSWORD:?}` e o `${REDIS_PASSWORD:?}` moram cada um no arquivo do seu broker, e o arquivo do outro nem é lido. Quem usa Redis não preenche nada de RabbitMQ, e vice-versa. O "sem senha padrão" do [Deploy](https://github.com/felipemaejima/message-dispatcher/issues/18#issuecomment-8123900185) continua valendo para o broker que sobe.

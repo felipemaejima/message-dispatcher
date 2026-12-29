@@ -13,10 +13,11 @@ export CREDENTIALS_KEY    := $(call env,CREDENTIALS_KEY,mKKgJBdWQEVTgaxax8L3dbVy
 # Toolchain Go roda em container: nao precisa de Go instalado na maquina.
 # -u: arquivos gerados saem com o seu usuario, nao root
 # GOPATH/GOCACHE em .cache/: cache persiste entre runs, sem volume nomeado
+# -modcacherw: o cache de modulos sai gravavel, e o rm -rf do clean e do git worktree remove funciona
 DOCKER_GO := docker run --rm -t \
 		-v "$(PWD)":/app -w /app \
 		-u $(shell id -u):$(shell id -g) \
-		-e GOPATH=/app/.cache/gopath -e GOCACHE=/app/.cache/gobuild
+		-e GOPATH=/app/.cache/gopath -e GOCACHE=/app/.cache/gobuild -e GOFLAGS=-modcacherw
 GO        := $(DOCKER_GO) golang:1.27 go
 SQLC      := docker run --rm -v "$(PWD)":/src -w /src -u $(shell id -u):$(shell id -g) sqlc/sqlc:1.32.0
 
