@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"maps"
@@ -225,6 +226,42 @@ func TestOperatorRotatingCredentialsSeesEachUnreadableChannelAndTheCountsAndExit
 		for _, want := range tc.wants {
 			if !strings.Contains(stdout.String(), want) {
 				t.Errorf("%v %v: log %s lacks %s", tc.unreadable, tc.err, stdout.String(), want)
+			}
+		}
+	}
+}
+
+func TestOperatorSeesOneLinePerPartitionJobThatChangedSomethingAndAGiveUpDoesNotStopTheWorker(t *testing.T) {
+	gaveUp := fmt.Errorf("%w: deliveries_p20261201", postgres.ErrDropGaveUp)
+	for _, tc := range []struct {
+		created, dropped int
+		err              error
+		fails            bool
+		wants            []string
+	}{
+		{0, 0, nil, false, nil},
+		{4, 4, nil, false, []string{`"level":"INFO","msg":"partitions maintained","created":4,"dropped":4`}},
+		{0, 1, gaveUp, false, []string{`"level":"INFO","msg":"partitions maintained","created":0,"dropped":1`,
+			`"level":"WARN","msg":"partition drop gave up","error":"partition drop gave up waiting for a lock: deliveries_p20261201"`}},
+		{0, 0, errors.New("conn reset"), true, nil},
+	} {
+		var stdout bytes.Buffer
+
+		err := reportPartitions(newLogger(&stdout, slog.LevelInfo), tc.created, tc.dropped, tc.err)
+
+		if (err != nil) != tc.fails {
+			t.Errorf("%d %d %v: error %v, want failure %v", tc.created, tc.dropped, tc.err, err, tc.fails)
+		}
+		lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
+		if stdout.Len() == 0 {
+			lines = nil
+		}
+		if len(lines) != len(tc.wants) {
+			t.Fatalf("%d %d %v: log %q, want %q", tc.created, tc.dropped, tc.err, lines, tc.wants)
+		}
+		for i, want := range tc.wants {
+			if !strings.Contains(lines[i], want) {
+				t.Errorf("%d %d %v: line %q lacks %s", tc.created, tc.dropped, tc.err, lines[i], want)
 			}
 		}
 	}
