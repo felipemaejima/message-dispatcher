@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"strings"
 	"time"
+	"uuid"
 
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
 )
@@ -56,9 +57,10 @@ func (n *Notifier) ValidateChannel(settings, _ map[string]any) error {
 }
 
 // Send waits latency_ms ± a uniform jitter_ms, never below 0, unless ctx ends
-// first; then it fails with probability error_rate: rand.Float64 is in [0, 1),
-// so 1 always fails and 0 never.
-func (n *Notifier) Send(ctx context.Context, channel domain.ChannelConfig, _ domain.Message) error {
+// first; then it fails, transient, with probability error_rate: rand.Float64 is
+// in [0, 1), so 1 always fails and 0 never. A send returns a fresh UUID as the
+// Provider's message id.
+func (n *Notifier) Send(ctx context.Context, channel domain.ChannelConfig, _ domain.OutboundDelivery) (string, error) {
 	latency, _ := channel.Settings["latency_ms"].(float64)
 	jitter, _ := channel.Settings["jitter_ms"].(float64)
 	errorRate, _ := channel.Settings["error_rate"].(float64)
@@ -66,11 +68,11 @@ func (n *Notifier) Send(ctx context.Context, channel domain.ChannelConfig, _ dom
 	defer wait.Stop()
 	select {
 	case <-ctx.Done():
-		return ctx.Err()
+		return "", ctx.Err()
 	case <-wait.C:
 	}
 	if rand.Float64() < errorRate {
-		return errors.New("fake provider: simulated failure")
+		return "", &domain.ProviderError{Class: domain.ClassTransient, Message: "fake provider: simulated failure"}
 	}
-	return nil
+	return uuid.New().String(), nil
 }

@@ -1,0 +1,446 @@
+package application
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"maps"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+	"uuid"
+
+	"github.com/felipemaejima/message-dispatcher/internal/domain"
+	"github.com/felipemaejima/message-dispatcher/internal/ports"
+	"github.com/felipemaejima/message-dispatcher/internal/ports/portstest"
+)
+
+// mailFields is what the test's mail Provider declares as content.
+var mailFields = domain.ProviderFields{Content: []domain.Field{
+	{Name: "subject", Kind: domain.KindLine, Required: true},
+	{Name: "html", Kind: domain.KindHTML, Required: true},
+	{Name: "text", Kind: domain.KindText},
+}}
+
+// recordingNotifier is a Provider that records what it sends; fail, when set,
+// decides each Send's error.
+type recordingNotifier struct {
+	mu     sync.Mutex
+	sent   []domain.OutboundDelivery
+	fail   func(domain.OutboundDelivery) error
+	onSend func(ctx context.Context) // runs inside Send, before it returns
+}
+
+func (n *recordingNotifier) Fields() domain.ProviderFields             { return mailFields }
+func (n *recordingNotifier) ValidateChannel(_, _ map[string]any) error { return nil }
+func (n *recordingNotifier) Send(ctx context.Context, _ domain.ChannelConfig, d domain.OutboundDelivery) (string, error) {
+	if n.onSend != nil {
+		n.onSend(ctx)
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.sent = append(n.sent, d)
+	if n.fail != nil {
+		if err := n.fail(d); err != nil {
+			return "", err
+		}
+	}
+	return "msg-" + d.Address, nil
+}
+
+func (n *recordingNotifier) addresses() []string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	var out []string
+	for _, d := range n.sent {
+		out = append(out, d.Address)
+	}
+	return slices.Sorted(slices.Values(out))
+}
+
+// worker is a Direct message handler over in-memory fakes: Project acme, its
+// Channels email (mail) and orphan (a Provider out of the registry), and
+// HISTORY_RETENTION_DAYS 30. Its JSON log goes to logs.
+type worker struct {
+	*DirectMessages
+	history  *portstest.History
+	notifier *recordingNotifier
+	logs     *bytes.Buffer
+}
+
+func newWorker() *worker {
+	w := &worker{history: &portstest.History{}, notifier: &recordingNotifier{}, logs: &bytes.Buffer{}}
+	logger := slog.New(slog.NewJSONHandler(w.logs, nil))
+	channels := &portstest.Channels{Stored: []domain.Channel{
+		{Project: "acme", Name: "email", Provider: "mail", AddressLabel: "email", Settings: map[string]any{}, Credentials: map[string]any{}},
+		{Project: "acme", Name: "orphan", Provider: "gone", AddressLabel: "email", Settings: map[string]any{}, Credentials: map[string]any{}},
+	}}
+	projects := &portstest.Projects{Stored: []domain.Project{{Slug: "acme"}}}
+	w.DirectMessages = NewDirectMessages(w.history, projects, NewChannelCache(channels, logger),
+		map[string]ports.Notifier{"mail": w.notifier}, 30, logger)
+	return w
+}
+
+const publicationUUID = "0f8e2a4c-1b3d-4e5f-8a9b-0c1d2e3f4a5b"
+
+// publish is a Direct message of acme that occurred now, with change applied.
+func publish(t *testing.T, change func(m map[string]any)) []byte {
+	t.Helper()
+	m := map[string]any{
+		"version": 2, "type": "direct_message", "project": "acme", "id": publicationUUID,
+		"occurred_at": time.Now().UTC().Format(time.RFC3339Nano),
+		"content":     map[string]any{"email": map[string]any{"subject": "Oi", "html": "<p>Secret body</p>"}},
+		"to": []any{
+			map[string]any{"external_id": "u-alice", "addresses": map[string]any{"email": "alice@example.com"}},
+			map[string]any{"addresses": map[string]any{"sms": "+5511999999999"}},
+			map[string]any{"external_id": "u-bob"},
+		},
+	}
+	if change != nil {
+		change(m)
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// statuses is each stored Delivery's channel, Recipient identity, status and reason, sorted.
+func (w *worker) statuses() []string {
+	var out []string
+	for _, d := range w.history.Stored {
+		who := d.RecipientExternalID
+		if who == "" {
+			who = d.Address
+		}
+		out = append(out, strings.Join([]string{d.Channel, who, string(d.Status), string(d.Reason)}, " "))
+	}
+	return slices.Sorted(slices.Values(out))
+}
+
+func (w *worker) handle(t *testing.T, body []byte) domain.Outcome {
+	t.Helper()
+	out := w.Handle(context.Background(), body)
+	for _, secret := range []string{"alice@example.com", "+5511999999999", "u-alice", "u-bob", "Secret body"} {
+		if strings.Contains(w.logs.String(), secret) {
+			t.Errorf("log leaks %q: %s", secret, w.logs.String())
+		}
+	}
+	return out
+}
+
+func TestSystemPublishingADirectMessageHasItSentAndTheOutcomesRecorded(t *testing.T) {
+	w := newWorker()
+
+	out := w.handle(t, publish(t, nil))
+
+	if out != domain.Ack {
+		t.Errorf("outcome %+v, want ack", out)
+	}
+	want := []string{"email  skipped missing_address", "email u-alice sent ", "email u-bob skipped recipient_not_found"}
+	if got := w.statuses(); !slices.Equal(got, want) {
+		t.Errorf("deliveries %q, want %q", got, want)
+	}
+	if got := w.notifier.addresses(); !slices.Equal(got, []string{"alice@example.com"}) {
+		t.Errorf("sent to %v, want alice only", got)
+	}
+	sent := w.notifier.sent[0]
+	pub := uuid.MustParse(publicationUUID)
+	if sent.ID != domain.DeliveryID("acme", pub, "", "e:u-alice", "email") || !maps.Equal(sent.Content, map[string]string{"subject": "Oi", "html": "<p>Secret body</p>"}) {
+		t.Errorf("sent %+v, want alice's Delivery id and the email content", sent)
+	}
+	attempt := w.history.Attempts[portstest.AttemptKey{Delivery: sent.ID, Number: 1}]
+	if attempt.Result != domain.ResultSucceeded || attempt.ProviderMessageID != "msg-alice@example.com" || attempt.Provider != "mail" || len(w.history.Attempts) != 1 {
+		t.Errorf("attempts %+v, want one succeeded with the Provider's id", w.history.Attempts)
+	}
+	if p := w.history.Publications; len(p) != 1 || p[0].RecipientCount != 3 || p[0].Type != "direct_message" || p[0].ID != pub {
+		t.Errorf("publications %+v, want one with 3 Recipients", p)
+	}
+	if d := w.history.Stored[sent.ID]; d.Address != "alice@example.com" || d.AttemptCount != 1 {
+		t.Errorf("alice's Delivery %+v, want the Address sent to and 1 Attempt", d)
+	}
+}
+
+func TestSystemPublishingWhatTheWorkerRefusesHasItDeadLetteredWithItsReason(t *testing.T) {
+	for _, tc := range []struct {
+		body []byte
+		want domain.Reason
+	}{
+		{[]byte("not json"), domain.ReasonMalformed},
+		{publish(t, func(m map[string]any) { m["pad"] = strings.Repeat("x", domain.MaxPublicationSize) }), domain.ReasonTooLarge},
+		{[]byte(`{"channel":"resend","message":{"to":["alice@example.com"]}}`), domain.ReasonUnsupportedVersion},
+		{publish(t, func(m map[string]any) { m["type"] = "event" }), domain.ReasonUnknownType},
+		{publish(t, func(m map[string]any) { m["to"] = []any{} }), domain.ReasonInvalid},
+		{publish(t, func(m map[string]any) { m["project"] = "globex" }), domain.ReasonUnknownProject},
+		{publish(t, func(m map[string]any) { m["occurred_at"] = "2020-01-01T00:00:00Z" }), domain.ReasonOutOfWindow},
+	} {
+		w := newWorker()
+
+		out := w.handle(t, tc.body)
+
+		if out != domain.DeadLetter(tc.want) || w.history.Writes != 0 || len(w.notifier.sent) != 0 {
+			t.Errorf("%s: outcome %+v, %d writes, %d sends, want dead_letter(%s) with nothing written nor sent", tc.want, out, w.history.Writes, len(w.notifier.sent), tc.want)
+		}
+		if !strings.Contains(w.logs.String(), `"level":"WARN","msg":"publication dead-lettered","reason":"`+string(tc.want)+`"`) {
+			t.Errorf("%s: log %s, want a warn with the reason", tc.want, w.logs.String())
+		}
+	}
+}
+
+func TestOperatorSeesTheProjectAndIDOfADeadLetterWhenTheyCame(t *testing.T) {
+	w := newWorker()
+
+	w.handle(t, publish(t, func(m map[string]any) { m["project"] = "globex" }))
+
+	if !strings.Contains(w.logs.String(), `"reason":"unknown_project","project":"globex","id":"`+publicationUUID+`"`) {
+		t.Errorf("log %s, want the reason with project and id", w.logs.String())
+	}
+}
+
+func TestSystemRepublishingADeliveredDirectMessageHasNothingSentNorWrittenAgain(t *testing.T) {
+	w := newWorker()
+	body := publish(t, nil)
+	w.handle(t, body)
+	writes := w.history.Writes
+
+	out := w.handle(t, body)
+
+	if out != domain.Ack || w.history.Writes != writes || len(w.notifier.sent) != 1 {
+		t.Errorf("outcome %+v, %d writes after %d, %d sends, want ack without writing nor sending again", out, w.history.Writes, writes, len(w.notifier.sent))
+	}
+}
+
+// failingRecord is the in-memory history whose Record number fail (1-based) fails.
+type failingRecord struct {
+	*portstest.History
+	calls, fail int
+}
+
+func (f *failingRecord) Record(ctx context.Context, batch domain.HistoryBatch) error {
+	if f.calls++; f.calls == f.fail {
+		return errors.New("connection reset")
+	}
+	return f.History.Record(ctx, batch)
+}
+
+func TestSystemPublishingWhilePostgresFailsHasThePublicationRequeued(t *testing.T) {
+	for _, step := range []string{"project", "deliveries", "first record", "second record"} {
+		w := newWorker()
+		switch step {
+		case "project":
+			w.projects = failingProjects{}
+		case "deliveries":
+			w.history.Err = errors.New("connection reset")
+		case "first record":
+			w.DirectMessages.history = &failingRecord{History: w.history, fail: 1}
+		case "second record":
+			w.DirectMessages.history = &failingRecord{History: w.history, fail: 2}
+		}
+
+		out := w.handle(t, publish(t, nil))
+
+		if out != domain.Requeue {
+			t.Errorf("%s: outcome %+v, want requeue", step, out)
+		}
+		if step == "first record" && len(w.notifier.sent) != 0 {
+			t.Errorf("%s: sent %d, want nothing sent before the first transaction", step, len(w.notifier.sent))
+		}
+		if !strings.Contains(w.logs.String(), `"level":"ERROR"`) {
+			t.Errorf("%s: log %s, want an error", step, w.logs.String())
+		}
+	}
+}
+
+type failingProjects struct{ *portstest.Projects }
+
+func (failingProjects) Project(context.Context, string) (domain.Project, error) {
+	return domain.Project{}, errors.New("connection reset")
+}
+
+func TestSystemPublishingToChannelsTheProjectCannotUseHasThoseDeliveriesFailedAndTheOthersSent(t *testing.T) {
+	w := newWorker()
+
+	out := w.handle(t, publish(t, func(m map[string]any) {
+		m["content"] = map[string]any{"email": map[string]any{"subject": "Oi", "html": "x"}, "nao-existe": map[string]any{}, "orphan": map[string]any{"subject": "Oi", "html": "x"}}
+		m["to"] = []any{map[string]any{"external_id": "u-alice", "addresses": map[string]any{"email": "alice@example.com"}}}
+	}))
+
+	want := []string{"email u-alice sent ", "nao-existe u-alice failed channel_not_configured", "orphan u-alice failed channel_not_configured"}
+	if got := w.statuses(); out != domain.Ack || !slices.Equal(got, want) {
+		t.Errorf("outcome %+v, deliveries %q, want ack and %q", out, got, want)
+	}
+}
+
+func TestSystemPublishingContentTheProviderRefusesHasThatChannelsDeliveriesFailed(t *testing.T) {
+	for name, content := range map[string]map[string]any{
+		"unknown field":    {"subject": "Oi", "html": "x", "body": "x"},
+		"required absent":  {"subject": "Oi"},
+		"required empty":   {"subject": "", "html": "x"},
+		"value not string": {"subject": "Oi", "html": 42},
+	} {
+		w := newWorker()
+
+		w.handle(t, publish(t, func(m map[string]any) { m["content"] = map[string]any{"email": content} }))
+
+		want := []string{"email  failed invalid_content", "email u-alice failed invalid_content", "email u-bob failed invalid_content"}
+		if got := w.statuses(); !slices.Equal(got, want) || len(w.notifier.sent) != 0 {
+			t.Errorf("%s: deliveries %q, %d sends, want %q and nothing sent", name, got, len(w.notifier.sent), want)
+		}
+	}
+}
+
+func TestRecipientNeverGetsALineBreakInAOneLineField(t *testing.T) {
+	w := newWorker()
+
+	w.handle(t, publish(t, func(m map[string]any) {
+		m["content"] = map[string]any{"email": map[string]any{"subject": "Oi\r\nBcc: x", "html": "<p>\r\n</p>", "text": "a\nb"}}
+	}))
+
+	if got := w.notifier.sent[0].Content; got["subject"] != "OiBcc: x" || got["html"] != "<p>\r\n</p>" || got["text"] != "a\nb" {
+		t.Errorf("sent %q, want CR and LF removed from subject only", got)
+	}
+}
+
+func TestSystemSendingThroughAProviderThatRefusesGetsTheDeliveryFailedByTheErrorClass(t *testing.T) {
+	for _, tc := range []struct {
+		err    error
+		result string
+		reason domain.DeliveryReason
+	}{
+		{&domain.ProviderError{Class: domain.ClassPermanent, HTTPStatus: 422, Code: "validation_error", Message: "bad to"}, "permanent", domain.ProviderRejected},
+		{&domain.ProviderError{Class: domain.ClassTransient, HTTPStatus: 503, Message: "down"}, "transient", domain.AttemptsExhausted},
+		{&domain.ProviderError{Class: domain.ClassRateLimited, HTTPStatus: 429, Message: "slow down"}, "rate_limited", domain.AttemptsExhausted},
+		{errors.New("dial tcp: i/o timeout"), "transient", domain.AttemptsExhausted},
+	} {
+		w := newWorker()
+		w.notifier.fail = func(domain.OutboundDelivery) error { return tc.err }
+
+		out := w.handle(t, publish(t, nil))
+
+		id := domain.DeliveryID("acme", uuid.MustParse(publicationUUID), "", "e:u-alice", "email")
+		d, a := w.history.Stored[id], w.history.Attempts[portstest.AttemptKey{Delivery: id, Number: 1}]
+		if out != domain.Ack || d.Status != domain.StatusFailed || d.Reason != tc.reason || a.Result != tc.result {
+			t.Errorf("%v: outcome %+v, delivery %s %s, attempt %s, want ack, failed %s and attempt %s", tc.err, out, d.Status, d.Reason, a.Result, tc.reason, tc.result)
+		}
+		var perr *domain.ProviderError
+		if errors.As(tc.err, &perr) && (a.HTTPStatus != perr.HTTPStatus || a.ProviderCode != perr.Code || a.Error != perr.Message) {
+			t.Errorf("%v: attempt %+v, want the status, code and message", tc.err, a)
+		}
+		if strings.Contains(w.logs.String(), "bad to") || strings.Contains(w.logs.String(), "slow down") {
+			t.Errorf("log leaks the Provider's error: %s", w.logs.String())
+		}
+	}
+}
+
+func TestWorkerRedeliveringAPublicationResendsWhatWasLeftSendingUpTo8Attempts(t *testing.T) {
+	w := newWorker()
+	body := publish(t, func(m map[string]any) {
+		m["to"] = []any{
+			map[string]any{"external_id": "u-alice", "addresses": map[string]any{"email": "alice@example.com"}},
+			map[string]any{"external_id": "u-carol", "addresses": map[string]any{"email": "carol@example.com"}},
+			map[string]any{"external_id": "u-dave", "addresses": map[string]any{"email": "dave@example.com"}},
+		}
+	})
+	pub, _ := domain.ParseDirectMessage(body)
+	stored := func(who string, status domain.DeliveryStatus, attempts int) {
+		id := domain.DeliveryID("acme", pub.ID, "", "e:"+who, "email")
+		w.history.Record(context.Background(), domain.HistoryBatch{Deliveries: []domain.DeliveryRecord{{ID: id, OccurredAt: pub.OccurredAt,
+			Project: "acme", PublicationID: pub.ID, Channel: "email", RecipientExternalID: who, Address: who + "@example.com", Status: status, AttemptCount: attempts}}})
+	}
+	stored("u-alice", domain.StatusSending, 3)
+	stored("u-carol", domain.StatusSending, 8)
+	stored("u-dave", domain.StatusSkipped, 0)
+
+	out := w.handle(t, body)
+
+	want := []string{"email u-alice sent ", "email u-carol failed attempts_exhausted", "email u-dave skipped "}
+	if got := w.statuses(); out != domain.Ack || !slices.Equal(got, want) {
+		t.Errorf("outcome %+v, deliveries %q, want ack and %q", out, got, want)
+	}
+	if got := w.notifier.addresses(); !slices.Equal(got, []string{"alice@example.com"}) {
+		t.Errorf("sent to %v, want alice only", got)
+	}
+	alice := domain.DeliveryID("acme", pub.ID, "", "e:u-alice", "email")
+	if a, ok := w.history.Attempts[portstest.AttemptKey{Delivery: alice, Number: 4}]; !ok || a.Result != domain.ResultSucceeded || w.history.Stored[alice].AttemptCount != 4 {
+		t.Errorf("attempts %+v, want alice's 4th succeeded", w.history.Attempts)
+	}
+	if carol := w.history.Stored[domain.DeliveryID("acme", pub.ID, "", "e:u-carol", "email")]; carol.Address != "u-carol@example.com" {
+		t.Errorf("carol %+v, want the Address she was sent to kept", carol)
+	}
+}
+
+func TestSystemPublishingAtTheEdgesOfTheWindowHasItAcceptedJustInside(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Now().UTC()
+		for _, tc := range []struct {
+			at   time.Time
+			want domain.Outcome
+		}{
+			{now.Add(-30 * 24 * time.Hour), domain.Ack},
+			{now.Add(-30*24*time.Hour - time.Microsecond), domain.DeadLetter(domain.ReasonOutOfWindow)},
+			{now.Add(7 * 24 * time.Hour), domain.Ack},
+			{now.Add(7*24*time.Hour + time.Microsecond), domain.DeadLetter(domain.ReasonOutOfWindow)},
+		} {
+			w := newWorker()
+			out := w.handle(t, publish(t, func(m map[string]any) { m["occurred_at"] = tc.at.Format(time.RFC3339Nano) }))
+			if out != tc.want {
+				t.Errorf("occurred_at %v (now %v): outcome %+v, want %+v", tc.at, now, out, tc.want)
+			}
+		}
+	})
+}
+
+func TestWorkerStoppingMidPublicationFinishesTheSendInFlightRecordsItAndRequeuesTheRest(t *testing.T) {
+	w := newWorker()
+	ctx, stop := context.WithCancel(context.Background())
+	var sendCtxErr error
+	w.notifier.onSend = func(sendCtx context.Context) {
+		stop() // SIGTERM arrives while the first send is in flight
+		sendCtxErr = sendCtx.Err()
+	}
+	body := publish(t, func(m map[string]any) {
+		m["to"] = []any{
+			map[string]any{"external_id": "u-alice", "addresses": map[string]any{"email": "alice@example.com"}},
+			map[string]any{"external_id": "u-carol", "addresses": map[string]any{"email": "carol@example.com"}},
+		}
+	})
+
+	out := w.Handle(ctx, body)
+
+	want := []string{"email u-alice sent ", "email u-carol sending "}
+	if got := w.statuses(); out != domain.Requeue || !slices.Equal(got, want) || len(w.notifier.sent) != 1 {
+		t.Errorf("outcome %+v, deliveries %q, %d sends, want requeue, %q and one send", out, got, len(w.notifier.sent), want)
+	}
+	if sendCtxErr != nil {
+		t.Errorf("the send in flight saw %v, want it left to finish", sendCtxErr)
+	}
+}
+
+func TestWorkerKeepsAProjectItFoundWithoutAskingAgain(t *testing.T) {
+	w := newWorker()
+	counted := &countedProjects{Projects: w.projects}
+	w.projects = counted
+
+	w.handle(t, publish(t, nil))
+	w.handle(t, publish(t, func(m map[string]any) { m["id"] = uuid.New().String() }))
+
+	if counted.calls != 1 {
+		t.Errorf("asked %d times, want once", counted.calls)
+	}
+}
+
+type countedProjects struct {
+	ports.Projects
+	calls int
+}
+
+func (c *countedProjects) Project(ctx context.Context, slug string) (domain.Project, error) {
+	c.calls++
+	return c.Projects.Project(ctx, slug)
+}

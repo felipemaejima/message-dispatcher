@@ -47,7 +47,7 @@ Um `Notifier` por Provider e por processo, montado em `cmd/main.go`. O port ganh
 type Notifier interface {
 	Fields() domain.ProviderFields
 	ValidateChannel(settings, credentials map[string]any) error
-	Send(ctx context.Context, channel domain.ChannelConfig, message domain.Message) error
+	Send(ctx context.Context, channel domain.ChannelConfig, delivery domain.OutboundDelivery) (providerMessageID string, err error) // desde direct-message
 }
 ```
 
@@ -81,7 +81,7 @@ Omitir `settings` ou `credentials` equivale a `{}`, o que basta para um Provider
 ### `Send`
 
 - `domain.ChannelConfig` leva `settings` e `credentials` já decifradas.
-- Nesta spec, o segundo parâmetro continua sendo a `domain.Message` do v1. `direct-message` o troca pela Delivery (Address, conteúdo) e define o retorno (id da mensagem no Provider e a classificação `permanent`/`transient`/`rate_limited`). A referência opaca dos Delivery reports entra em `delivery-reports`.
+- A assinatura é a de [`direct-message`](direct-message.md#classificação-do-send): `Send(ctx, domain.ChannelConfig, domain.OutboundDelivery) (providerMessageID string, err error)`, com a Delivery (id, Address, conteúdo) e o erro classificado em `*domain.ProviderError` (`permanent`/`transient`/`rate_limited`). A referência opaca dos Delivery reports entra em `delivery-reports`.
 - O adapter pode guardar clientes por credencial internamente. A factory por Channel foi rejeitada, porque seria uma interface sem segunda implementação.
 
 ### Registro de Providers
@@ -219,11 +219,7 @@ Cada escrita de Channel grava a sua linha no `audit_log`, pelo mecanismo de `ten
 
 ## Fluxo v1 até `direct-message`
 
-A `main` continua entregando o payload v1, como em [`foundation`](foundation.md#fluxo-v1-até-direct-message):
-- o adapter do Resend deixa de ler `RESEND_API_KEY` e `EMAIL_FROM`. O `work` as lê em `cmd/main.go` e monta a `domain.ChannelConfig` que o dispatcher do v1 passa ao `Send`;
-- o dispatcher do v1 continua conhecendo só `{"channel":"resend"}`. O `fake` não é roteável pelo v1;
-- o handler do v1 passa ao `Send` um `ctx` sem o cancelamento do sinal (`context.WithoutCancel`): um SIGTERM não aborta o envio em voo, que termina (ou estoura os 15 s do adapter) antes do ack ou nack, como o port `Consumer` promete;
-- `direct-message` remove esse caminho e as duas variáveis, como já previsto.
+O v1 saiu em [`direct-message`](direct-message.md#remoção-do-v1), com `RESEND_API_KEY` e `EMAIL_FROM`.
 
 ## Compose, `Makefile` e CI
 
@@ -249,8 +245,6 @@ A `main` continua entregando o payload v1, como em [`foundation`](foundation.md#
 | `CREDENTIALS_KEY` | chave de cifragem das credenciais de Channel, 32 bytes em base64. Vazia no exemplo: o prod recusa subir sem ela, e o `make up` usa a de dev. O comentário mostra `openssl rand -base64 32` |
 | `CREDENTIALS_KEY_PREVIOUS` | opcional, só durante a rotação |
 | `FAKE_PROVIDER_ENABLED` | `true` liga o Provider `fake`. Desligado no prod, ligado no `compose.dev.yml` |
-
-`RESEND_API_KEY` e `EMAIL_FROM` continuam até `direct-message`.
 
 ## Docs que mudam junto
 

@@ -65,7 +65,7 @@ func testServices() Services {
 	for i := 119; i >= 0; i-- {
 		projects.Stored = append(projects.Stored, domain.Project{Slug: fmt.Sprintf("p%03d", i), CreatedAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)})
 	}
-	return Services{Keys: keys, Projects: application.NewProjects(projects), AuditLog: &portstest.AuditLog{}}
+	return Services{Keys: keys, Projects: application.NewProjects(projects), AuditLog: &portstest.AuditLog{}, Publisher: &portstest.Publisher{}}
 }
 
 // withPublishRoute adds, only in the test, a publish route: the real ones arrive

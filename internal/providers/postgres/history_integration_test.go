@@ -1,0 +1,204 @@
+package postgres
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+	"uuid"
+
+	"github.com/felipemaejima/message-dispatcher/internal/domain"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// historyOn returns the History adapter on a fresh database with the
+// partitions of a 30-day retention around now.
+func historyOn(t *testing.T) (*History, *pgxpool.Pool) {
+	t.Helper()
+	pool := migratedPool(t)
+	if _, err := CreatePartitions(context.Background(), pool, 30, time.Now()); err != nil {
+		t.Fatalf("erro criando as partições: %v", err)
+	}
+	return NewHistory(pool), pool
+}
+
+// firstTouch is the first transaction of a Publication with one Delivery sending
+// and its Attempt, occurred at occurredAt.
+func firstTouch(occurredAt time.Time) domain.HistoryBatch {
+	pub := uuid.New()
+	id := domain.DeliveryID("acme", pub, "", "e:u1", "email")
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	return domain.HistoryBatch{
+		Publication: &domain.PublicationRecord{Project: "acme", ID: pub, OccurredAt: occurredAt, Type: "direct_message", RecipientCount: 1, ReceivedAt: at},
+		Deliveries: []domain.DeliveryRecord{{ID: id, OccurredAt: occurredAt, Project: "acme", PublicationID: pub, Channel: "email",
+			RecipientExternalID: "u1", Address: "a@b.com", Status: domain.StatusSending, AttemptCount: 1, At: at}},
+		Attempts: []domain.AttemptRecord{{DeliveryID: id, OccurredAt: occurredAt, Number: 1, StartedAt: at, Result: domain.ResultSending, Provider: "fake"}},
+	}
+}
+
+// outcome is the second transaction of first, with the Delivery status and the Attempt result.
+func outcome(first domain.HistoryBatch, status domain.DeliveryStatus, reason domain.DeliveryReason, result, message string) domain.HistoryBatch {
+	d, a := first.Deliveries[0], first.Attempts[0]
+	d.Status, d.Reason, a.Result, a.Error, a.Duration = status, reason, result, message, 120*time.Millisecond
+	return domain.HistoryBatch{Deliveries: []domain.DeliveryRecord{d}, Attempts: []domain.AttemptRecord{a}}
+}
+
+func count(t *testing.T, pool *pgxpool.Pool, table string) int {
+	t.Helper()
+	var n int
+	if err := pool.QueryRow(context.Background(), "SELECT count(*) FROM "+table).Scan(&n); err != nil {
+		t.Fatalf("contando %s: %v", table, err)
+	}
+	return n
+}
+
+func TestWorkerRedeliveringAPublicationWritesNoRowTwice(t *testing.T) {
+	history, pool := historyOn(t)
+	ctx := context.Background()
+	first := firstTouch(time.Now().UTC().Truncate(time.Microsecond))
+
+	for range 2 {
+		if err := history.Record(ctx, first); err != nil {
+			t.Fatalf("erro gravando: %v", err)
+		}
+	}
+
+	for _, table := range []string{"publications", "deliveries", "attempts"} {
+		if n := count(t, pool, table); n != 1 {
+			t.Errorf("%s com %d linhas, quer 1", table, n)
+		}
+	}
+	got, err := history.Deliveries(ctx, "acme", first.Publication.OccurredAt, []uuid.UUID{first.Deliveries[0].ID, uuid.New()})
+	if want := (domain.DeliveryState{Status: domain.StatusSending, AttemptCount: 1}); err != nil || len(got) != 1 || got[first.Deliveries[0].ID] != want {
+		t.Errorf("leu %v (%v), quer só a Delivery gravada, %v", got, err, want)
+	}
+	if got, _ := history.Deliveries(ctx, "acme", first.Publication.OccurredAt.Add(time.Microsecond), []uuid.UUID{first.Deliveries[0].ID}); len(got) != 0 {
+		t.Errorf("leu %v com outro occurred_at, quer nada", got)
+	}
+}
+
+func TestTwoReplicasWithTheSamePublicationNeverTurnASentDeliveryIntoFailed(t *testing.T) {
+	history, pool := historyOn(t)
+	ctx := context.Background()
+	first := firstTouch(time.Now().UTC().Truncate(time.Microsecond))
+	history.Record(ctx, first)
+	if err := history.Record(ctx, outcome(first, domain.StatusSent, "", domain.ResultSucceeded, "")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := history.Record(ctx, outcome(first, domain.StatusFailed, domain.AttemptsExhausted, "transient", "down")); err != nil {
+		t.Fatal(err)
+	}
+
+	var status, result string
+	var duration int64
+	pool.QueryRow(ctx, `SELECT d.status, a.result, a.duration_ms FROM deliveries d JOIN attempts a ON a.delivery_id = d.id`).Scan(&status, &result, &duration)
+	if status != "sent" || result != "succeeded" || duration != 120 {
+		t.Errorf("delivery %s, attempt %s em %d ms, quer sent e succeeded em 120 ms", status, result, duration)
+	}
+}
+
+func TestWorkerRecordingAPublicationWritesTheWholeTreeOrNothing(t *testing.T) {
+	history, pool := historyOn(t)
+	ctx := context.Background()
+	first := firstTouch(time.Now().UTC().Truncate(time.Microsecond))
+	first.Attempts[0].OccurredAt = time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC) // no partition for it
+
+	if err := history.Record(ctx, first); err == nil {
+		t.Fatal("gravou sem partição para a Attempt, quer erro")
+	}
+
+	for _, table := range []string{"publications", "deliveries", "attempts"} {
+		if n := count(t, pool, table); n != 0 {
+			t.Errorf("%s com %d linhas, quer 0", table, n)
+		}
+	}
+}
+
+func TestWorkerRecordingAnOccurredAtWithoutPartitionFailsWithoutWriting(t *testing.T) {
+	history, pool := historyOn(t)
+
+	if err := history.Record(context.Background(), firstTouch(time.Now().AddDate(0, 0, 9))); err == nil {
+		t.Fatal("gravou 9 dias à frente, quer erro")
+	}
+
+	if n := count(t, pool, "publications") + count(t, pool, "deliveries"); n != 0 {
+		t.Errorf("%d linhas gravadas, quer 0", n)
+	}
+}
+
+func TestProviderErrorIsKeptUpTo1KiB(t *testing.T) {
+	history, pool := historyOn(t)
+	ctx := context.Background()
+	first := firstTouch(time.Now().UTC().Truncate(time.Microsecond))
+	history.Record(ctx, first)
+
+	history.Record(ctx, outcome(first, domain.StatusFailed, domain.ProviderRejected, "permanent", strings.Repeat("é", 1000)))
+
+	var message string
+	pool.QueryRow(ctx, `SELECT error FROM attempts`).Scan(&message)
+	if len(message) != 1024 || message != strings.Repeat("é", 512) {
+		t.Errorf("error com %d bytes, quer 1024", len(message))
+	}
+}
+
+func TestProviderAnsweringWithANULStillGetsTheOutcomeRecorded(t *testing.T) {
+	history, pool := historyOn(t)
+	ctx := context.Background()
+	first := firstTouch(time.Now().UTC().Truncate(time.Microsecond))
+	history.Record(ctx, first)
+	second := outcome(first, domain.StatusFailed, domain.ProviderRejected, "permanent", "bad\x00to")
+	second.Attempts[0].ProviderCode = "x\x00y"
+
+	if err := history.Record(ctx, second); err != nil {
+		t.Fatalf("erro gravando: %v", err)
+	}
+
+	var message, code string
+	pool.QueryRow(ctx, `SELECT error, provider_code FROM attempts`).Scan(&message, &code)
+	if message != "badto" || code != "xy" {
+		t.Errorf("gravou %q %q, quer sem o NUL", message, code)
+	}
+}
+
+func TestWorkerRejectingAPublicationStoresTheReasonAndErrorsWithoutTheBody(t *testing.T) {
+	history, pool := historyOn(t)
+	ctx := context.Background()
+	id := uuid.New()
+
+	err := history.Reject(ctx, domain.RejectedPublication{Project: "acme", ReceivedAt: time.Now(), PublicationID: &id,
+		Reason: domain.ReasonInvalid, Errors: domain.FieldErrors{{Field: "to", Rule: "min"}}})
+
+	var reason, detail, stored string
+	pool.QueryRow(ctx, `SELECT reason, detail::text, publication_id::text FROM rejected_publications`).Scan(&reason, &detail, &stored)
+	if err != nil || reason != "invalid" || detail != `[{"rule": "min", "field": "to"}]` || stored != id.String() {
+		t.Errorf("gravou %s %s %v (%v), quer invalid com os erros e o id", reason, detail, stored, err)
+	}
+	if err := history.Reject(ctx, domain.RejectedPublication{Project: "acme", ReceivedAt: time.Now(), Reason: domain.ReasonOutOfWindow}); err != nil {
+		t.Errorf("rejeição sem id nem erros: %v", err)
+	}
+}
+
+func TestReplicasBootingCreateEachPartitionOfTheWindowOnce(t *testing.T) {
+	pool := migratedPool(t)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 27, 23, 59, 0, 0, time.FixedZone("BRT", -3*3600)) // already the 28th in UTC
+
+	created, err := CreatePartitions(ctx, pool, 2, now)
+	again, errAgain := CreatePartitions(ctx, pool, 2, now)
+
+	if err != nil || errAgain != nil || created != 4*(2+1+7) || again != 0 {
+		t.Errorf("criou %d e depois %d (%v, %v), quer 40 e 0", created, again, err, errAgain)
+	}
+	var names []string
+	rows, _ := pool.Query(ctx, `SELECT c.relname FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
+		JOIN pg_class p ON p.oid = i.inhparent WHERE p.relname = 'deliveries' ORDER BY 1`)
+	for rows.Next() {
+		var n string
+		rows.Scan(&n)
+		names = append(names, n)
+	}
+	if len(names) != 10 || names[0] != "deliveries_p20261226" || names[9] != "deliveries_p20270104" {
+		t.Errorf("partições %v, quer de deliveries_p20261226 a deliveries_p20270104", names)
+	}
+}
