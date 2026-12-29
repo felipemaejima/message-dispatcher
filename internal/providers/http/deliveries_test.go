@@ -104,8 +104,9 @@ func TestWhoManagesTheProjectNarrowsTheDeliveriesByStatusReasonChannelRecipientO
 	}
 }
 
-func TestWhoManagesTheProjectFilteringByAPublicationThatIsNoUUIDOrByANULGets400(t *testing.T) {
-	for _, filter := range []string{"publication=not-a-uuid", "recipient=%00", "channel=a%00b", "status=%00", "reason=%00"} {
+func TestWhoManagesTheProjectFilteringByAPublicationThatIsNoUUIDOrByANULOrInvalidUTF8Gets400(t *testing.T) {
+	for _, filter := range []string{"publication=not-a-uuid", "recipient=%00", "channel=a%00b", "status=%00", "reason=%00",
+		"recipient=%ff", "channel=%c3%28", "status=%ff"} {
 		w := readHistory(storedHistory(), manageKey, "/v1/deliveries?from=2026-12-27T00:00:00Z&"+filter)
 
 		if w.Code != http.StatusBadRequest || problemBody(t, w)["type"] != problemsURL+"validation" {

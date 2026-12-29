@@ -694,7 +694,7 @@ paths:
         combinados, dentro de (Project, periodo); um valor que nada guarda da pagina vazia. Nao
         ha busca pelo valor do Address. Item sem as Attempts: leia GET /deliveries/{id}. from
         ausente, from/to fora do RFC 3339, publication que nao e UUID ou filtro com o caractere
-        NUL: 400 validation. O historico e eventual: a Delivery aparece depois que o worker
+        NUL ou UTF-8 invalido: 400 validation. O historico e eventual: a Delivery aparece depois que o worker
         consome a Publication.
       security:
         - bearer: []

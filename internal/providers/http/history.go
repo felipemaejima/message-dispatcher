@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 	"uuid"
 
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
@@ -181,8 +182,9 @@ func listDeliveries(history ports.HistoryReader) gin.HandlerFunc {
 		}
 		f.Status, f.Reason = domain.DeliveryStatus(c.Query("status")), domain.DeliveryReason(c.Query("reason"))
 		f.Channel, f.Recipient = c.Query("channel"), c.Query("recipient")
-		if strings.ContainsRune(string(f.Status)+string(f.Reason)+f.Channel+f.Recipient, 0) { // text refuses a NUL: nothing holds one
-			return newProblem(http.StatusBadRequest, slugValidation, "a filter must not contain NUL")
+		// text refuses a NUL and invalid UTF-8: nothing holds them, and Postgres would answer an error.
+		if filters := string(f.Status) + string(f.Reason) + f.Channel + f.Recipient; strings.ContainsRune(filters, 0) || !utf8.ValidString(filters) {
+			return newProblem(http.StatusBadRequest, slugValidation, "a filter must be UTF-8 without NUL")
 		}
 		if s := c.Query("publication"); s != "" {
 			id, err := uuid.Parse(s)

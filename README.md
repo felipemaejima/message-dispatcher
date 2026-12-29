@@ -530,7 +530,7 @@ item de `GET /v1/publications/{id}/deliveries`. `from` é obrigatório e `to` va
 padrão (`from` ≤ `occurred_at` < `to`, em RFC 3339). Os filtros `status`, `reason`,
 `channel`, `recipient` (o `external_id`) e `publication` (o id) se combinam por igualdade;
 não há busca pelo valor do Address. Sem `from`, com `from`/`to` fora do RFC 3339, um
-`publication` que não é UUID ou um filtro com NUL: 400 `validation`.
+`publication` que não é UUID ou um filtro com NUL ou UTF-8 inválido: 400 `validation`.
 
 No SIGTERM, ou se a conexão com o broker cair, o `work` para de consumir e não começa
 chamada nova ao Provider; as em andamento terminam (até os 15 s do Resend) e a segunda
