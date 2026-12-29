@@ -11,10 +11,9 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-// History also reads the history for the API, in pgx by hand: the occurred_at
-// predicate goes in only when the caller gives it, so Postgres prunes the
-// partitions at plan time instead of meeting an "IS NULL OR".
-var _ ports.HistoryReader = (*History)(nil)
+// The reads by id are pgx by hand too: the occurred_at predicate goes in only
+// when the caller gives it, so Postgres prunes the partitions at plan time
+// instead of meeting an "IS NULL OR".
 
 func (h *History) Publication(ctx context.Context, project string, id uuid.UUID, occurredAt *time.Time) (domain.PublicationSummary, error) {
 	var s domain.PublicationSummary

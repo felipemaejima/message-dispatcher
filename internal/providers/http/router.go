@@ -22,14 +22,14 @@ func init() { gin.SetMode(gin.ReleaseMode) } // no debug lines in the JSON log
 
 // Services is what the API calls.
 type Services struct {
-	Keys        ports.Keys // authenticates every request outside the open routes
-	Projects    *application.Projects
-	ProjectKeys *application.ProjectKeys
-	AuditLog    ports.AuditLog
-	Channels    *application.Channels
-	Notifiers   map[string]ports.Notifier // the Provider registry, keyed by Provider name
-	Publisher   ports.Publisher           // the broker POST /v1/direct-messages publishes to
-	History     ports.HistoryReader
+	Keys          ports.Keys // authenticates every request outside the open routes
+	Projects      *application.Projects
+	ProjectKeys   *application.ProjectKeys
+	AuditLog      ports.AuditLog
+	Channels      *application.Channels
+	Notifiers     map[string]ports.Notifier // the Provider registry, keyed by Provider name
+	Publisher     ports.Publisher           // the broker POST /v1/direct-messages publishes to
+	HistoryReader ports.HistoryReader
 }
 
 // New returns the API handler.
@@ -58,9 +58,11 @@ func router(logger *slog.Logger, s Services) *gin.Engine {
 	channels.DELETE("/:name", deleteChannel(s.Channels))
 	v1.GET("/providers", authenticate(s.Keys), projectKeyCovering(domain.ScopeManage), listProviders(s.Notifiers))
 	v1.POST("/direct-messages", authenticate(s.Keys), projectKeyCovering(domain.ScopePublish), createDirectMessage(s.Publisher))
-	v1.GET("/publications/:id", authenticate(s.Keys), projectKeyCovering(domain.ScopePublish, domain.ScopeManage), getPublication(s.History))
-	v1.GET("/publications/:id/deliveries", authenticate(s.Keys), projectKeyCovering(domain.ScopePublish, domain.ScopeManage), listPublicationDeliveries(s.History))
-	v1.GET("/deliveries/:id", authenticate(s.Keys), projectKeyCovering(domain.ScopePublish, domain.ScopeManage), getDelivery(s.History))
+	v1.GET("/publications/:id", authenticate(s.Keys), projectKeyCovering(domain.ScopePublish, domain.ScopeManage), getPublication(s.HistoryReader))
+	v1.GET("/publications/:id/deliveries", authenticate(s.Keys), projectKeyCovering(domain.ScopePublish, domain.ScopeManage), listPublicationDeliveries(s.HistoryReader))
+	v1.GET("/deliveries/:id", authenticate(s.Keys), projectKeyCovering(domain.ScopePublish, domain.ScopeManage), getDelivery(s.HistoryReader))
+	v1.GET("/rejected-publications", authenticate(s.Keys), projectKeyCovering(domain.ScopePublish, domain.ScopeManage),
+		listRejectedPublications(s.HistoryReader))
 	r.NoRoute(handle(func(*gin.Context) error { return newProblem(http.StatusNotFound, slugNotFound, "") }))
 	return r
 }
@@ -205,6 +207,41 @@ func listAuditLog(audit ports.AuditLog) gin.HandlerFunc {
 			return err
 		}
 		p, err := newPage(c, rows, limit, func(i domain.AuditItem) any { return ports.AuditPosition{OccurredAt: i.OccurredAt, ID: i.ID} })
+		if err != nil {
+			return err
+		}
+		c.JSON(http.StatusOK, p)
+		return nil
+	})
+}
+
+// listRejectedPublications is GET /v1/rejected-publications: the page of the
+// Publications the worker refused in the key's Project, newest first.
+func listRejectedPublications(history ports.HistoryReader) gin.HandlerFunc {
+	return handle(func(c *gin.Context) error {
+		k, _ := principal(c)
+		f := ports.RejectedFilter{Project: k.Project, To: time.Now()}
+		var err error
+		if f.From, err = time.Parse(time.RFC3339, c.Query("from")); err != nil {
+			return newProblem(http.StatusBadRequest, slugValidation, "from is required, in RFC 3339")
+		}
+		if s := c.Query("to"); s != "" {
+			if f.To, err = time.Parse(time.RFC3339, s); err != nil {
+				return newProblem(http.StatusBadRequest, slugValidation, "to must be RFC 3339")
+			}
+		}
+		f.After = ports.RejectedPosition{ReceivedAt: f.To, ID: math.MaxInt64} // before every row of the interval
+		limit, err := readPage(c, &f.After)
+		if err != nil {
+			return err
+		}
+		rows, err := history.RejectedPublications(c.Request.Context(), f, limit+1)
+		if err != nil {
+			return err
+		}
+		p, err := newPage(c, rows, limit, func(r domain.RejectedPublication) any {
+			return ports.RejectedPosition{ReceivedAt: r.ReceivedAt, ID: r.ID}
+		})
 		if err != nil {
 			return err
 		}

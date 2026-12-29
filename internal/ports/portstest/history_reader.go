@@ -12,27 +12,21 @@ import (
 	"github.com/felipemaejima/message-dispatcher/internal/ports"
 )
 
-// StoredDelivery is a stored Delivery: what is read plus its Project.
+// StoredDelivery is a stored Delivery as the API reads it, plus its Project.
 type StoredDelivery struct {
 	Project string
 	domain.Delivery
 }
 
-// HistoryReader is an in-memory ports.HistoryReader; not safe for concurrent use.
-type HistoryReader struct {
-	Publications []domain.PublicationRecord
-	Deliveries   []StoredDelivery
-}
-
-var _ ports.HistoryReader = (*HistoryReader)(nil)
-
-func (h *HistoryReader) Publication(_ context.Context, project string, id uuid.UUID, occurredAt *time.Time) (domain.PublicationSummary, error) {
+func (h *History) Publication(_ context.Context, project string, id uuid.UUID, occurredAt *time.Time) (domain.PublicationSummary, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	p, err := h.publication(project, id, occurredAt)
 	if err != nil {
 		return domain.PublicationSummary{}, err
 	}
 	s := domain.PublicationSummary{PublicationRecord: p, DeliveryCounts: []domain.DeliveryCount{}}
-	for _, d := range h.Deliveries {
+	for _, d := range h.ReadDeliveries {
 		if d.Project != project || d.PublicationID != id || !d.OccurredAt.Equal(p.OccurredAt) {
 			continue
 		}
@@ -49,13 +43,15 @@ func (h *HistoryReader) Publication(_ context.Context, project string, id uuid.U
 	return s, nil
 }
 
-func (h *HistoryReader) PublicationDeliveries(_ context.Context, project string, id uuid.UUID, occurredAt *time.Time, after uuid.UUID, limit int) ([]domain.Delivery, error) {
+func (h *History) PublicationDeliveries(_ context.Context, project string, id uuid.UUID, occurredAt *time.Time, after uuid.UUID, limit int) ([]domain.Delivery, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	p, err := h.publication(project, id, occurredAt)
 	if err != nil {
 		return nil, err
 	}
 	var out []domain.Delivery
-	for _, d := range h.Deliveries {
+	for _, d := range h.ReadDeliveries {
 		if d.Project == project && d.PublicationID == id && d.OccurredAt.Equal(p.OccurredAt) && bytes.Compare(d.ID[:], after[:]) > 0 {
 			out = append(out, d.Delivery)
 		}
@@ -64,9 +60,14 @@ func (h *HistoryReader) PublicationDeliveries(_ context.Context, project string,
 	return out[:min(limit, len(out))], nil
 }
 
-func (h *HistoryReader) Delivery(_ context.Context, project string, id uuid.UUID, occurredAt *time.Time) (domain.Delivery, error) {
+func (h *History) Delivery(_ context.Context, project string, id uuid.UUID, occurredAt *time.Time) (domain.Delivery, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.Err != nil {
+		return domain.Delivery{}, h.Err
+	}
 	var found []domain.Delivery
-	for _, d := range h.Deliveries {
+	for _, d := range h.ReadDeliveries {
 		if d.Project == project && d.ID == id && at(occurredAt, d.OccurredAt) {
 			found = append(found, d.Delivery)
 		}
@@ -74,8 +75,11 @@ func (h *HistoryReader) Delivery(_ context.Context, project string, id uuid.UUID
 	return ports.OnlyOne(found, func(d domain.Delivery) time.Time { return d.OccurredAt })
 }
 
-// publication is the only stored Publication id of project at occurredAt.
-func (h *HistoryReader) publication(project string, id uuid.UUID, occurredAt *time.Time) (domain.PublicationRecord, error) {
+// publication is the only stored Publication id of project at occurredAt; the caller holds mu.
+func (h *History) publication(project string, id uuid.UUID, occurredAt *time.Time) (domain.PublicationRecord, error) {
+	if h.Err != nil {
+		return domain.PublicationRecord{}, h.Err
+	}
 	var found []domain.PublicationRecord
 	for _, p := range h.Publications {
 		if p.Project == project && p.ID == id && at(occurredAt, p.OccurredAt) {

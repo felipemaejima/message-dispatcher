@@ -67,8 +67,7 @@ func projectKeyCovering(scopes ...domain.Scope) gin.HandlerFunc {
 	}
 	detail := "this route takes a Project key with scope " + strings.Join(names, " or ")
 	return func(c *gin.Context) {
-		k, ok := principal(c)
-		if !ok || k.IsInstanceKey() || !slices.ContainsFunc(scopes, k.Scope.Covers) {
+		if k, ok := principal(c); !ok || k.IsInstanceKey() || !slices.ContainsFunc(scopes, k.Scope.Covers) {
 			abort(c, newProblem(http.StatusForbidden, slugForbidden, detail))
 		}
 	}

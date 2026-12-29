@@ -2,12 +2,15 @@ package postgres
 
 import (
 	"context"
+	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 	"uuid"
 
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
+	"github.com/felipemaejima/message-dispatcher/internal/ports"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -200,5 +203,69 @@ func TestReplicasBootingCreateEachPartitionOfTheWindowOnce(t *testing.T) {
 	}
 	if len(names) != 10 || names[0] != "deliveries_p20261226" || names[9] != "deliveries_p20270104" {
 		t.Errorf("partições %v, quer de deliveries_p20261226 a deliveries_p20270104", names)
+	}
+}
+
+func TestIntegratedSystemWalksTheRejectionsOfItsProjectNewestFirst(t *testing.T) {
+	history, _ := historyOn(t)
+	ctx := context.Background()
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	id := uuid.New()
+	for _, r := range []domain.RejectedPublication{ // ids 1..6, in this order
+		{Project: "acme", ReceivedAt: at.Add(-time.Hour), Reason: domain.ReasonOutOfWindow}, // before from
+		{Project: "acme", ReceivedAt: at.Add(-time.Minute), PublicationID: &id, Reason: domain.ReasonInvalid,
+			Errors: domain.FieldErrors{{Field: "to", Rule: "min"}}},
+		{Project: "globex", ReceivedAt: at, Reason: domain.ReasonUnknownType},
+		{Project: "acme", ReceivedAt: at, Reason: domain.ReasonUnknownType},
+		{Project: "acme", ReceivedAt: at, Reason: domain.ReasonUnknownType},
+		{Project: "acme", ReceivedAt: at, Reason: domain.ReasonUnsupportedVersion},
+	} {
+		if err := history.Reject(ctx, r); err != nil {
+			t.Fatalf("erro gravando: %v", err)
+		}
+	}
+
+	f := ports.RejectedFilter{Project: "acme", From: at.Add(-30 * time.Minute), To: at.Add(time.Second)}
+	f.After = ports.RejectedPosition{ReceivedAt: f.To, ID: math.MaxInt64}
+	var walked []domain.RejectedPublication
+	for range 10 {
+		page, err := history.RejectedPublications(ctx, f, 2)
+		if err != nil {
+			t.Fatalf("erro lendo: %v", err)
+		}
+		walked = append(walked, page...)
+		if len(page) < 2 {
+			break
+		}
+		last := page[len(page)-1]
+		f.After = ports.RejectedPosition{ReceivedAt: last.ReceivedAt, ID: last.ID}
+	}
+
+	var ids []int64
+	for _, r := range walked {
+		ids = append(ids, r.ID)
+	}
+	if want := []int64{6, 5, 4, 2}; !slices.Equal(ids, want) {
+		t.Fatalf("percorreu %v, quer %v", ids, want)
+	}
+	want := domain.RejectedPublication{ID: 2, Project: "acme", ReceivedAt: at.Add(-time.Minute), PublicationID: &id,
+		Reason: domain.ReasonInvalid, Errors: domain.FieldErrors{{Field: "to", Rule: "min"}}}
+	if got := walked[3]; !got.ReceivedAt.Equal(want.ReceivedAt) || got.Project != "acme" || *got.PublicationID != id ||
+		got.Reason != want.Reason || !slices.Equal(got.Errors, want.Errors) {
+		t.Errorf("leu %+v, quer %+v", got, want)
+	}
+	if walked[0].PublicationID != nil || walked[0].Errors != nil {
+		t.Errorf("leu %+v, quer sem id nem erros", walked[0])
+	}
+}
+
+func TestSystemPublishingAFieldNameWithANULStillGetsTheRejectionRecorded(t *testing.T) {
+	history, pool := historyOn(t)
+
+	err := history.Reject(context.Background(), domain.RejectedPublication{Project: "acme", ReceivedAt: time.Now(),
+		Reason: domain.ReasonInvalid, Errors: domain.FieldErrors{{Field: "content.a\x00b", Rule: "pattern"}}})
+
+	if err != nil || count(t, pool, "rejected_publications") != 1 {
+		t.Errorf("erro %v, quer a rejeição gravada", err)
 	}
 }

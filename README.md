@@ -441,6 +441,23 @@ O worker trata cada Publication assim:
 | `unknown_project` | o `project` não existe |
 | `out_of_window` | `occurred_at` fora de `agora − HISTORY_RETENTION_DAYS` até `agora + 7 dias` |
 
+Antes da dead-letter, o worker grava a recusa em `rejected_publications` se o `project` do
+corpo existe, para quem publicou ver por quê: o `id` (se veio), o `reason` e, em `invalid`, os
+erros `{field, rule}`, nunca o corpo. `malformed`, `too_large` e `unknown_project` não gravam
+nada. Uma reentrega da mesma mensagem pode gravar uma segunda linha, e uma falha do Postgres
+ao gravar devolve a mensagem à fila. A listagem, com uma Project key `publish`, `manage` ou
+`admin`, sempre no Project da chave:
+
+```bash
+curl -H "Authorization: Bearer $project_key" "localhost:8080/v1/rejected-publications?from=2026-01-01T00:00:00Z"
+```
+
+`from` é obrigatório (sem ele, 400) e `to` vale agora por padrão, os dois sobre `received_at`
+(`from` ≤ `received_at` < `to`, em RFC 3339). A página traz `{id, received_at, publication_id,
+reason, errors}`, da mais nova para a mais antiga; `publication_id` é `null` quando o `id` não
+veio, e `errors` é `null` fora de `invalid`. Como todo o histórico, ela é eventual: a linha
+aparece depois que o worker consome a mensagem.
+
 | Delivery | Quando |
 |---|---|
 | `sent` | o Provider aceitou; a Attempt guarda o id da mensagem nele |
@@ -457,7 +474,7 @@ nunca conteúdo: `publications`, `deliveries` (com o Address usado no envio), `a
 status HTTP, o código e a mensagem do Provider, até 1 KiB) e `rejected_publications`, cada
 uma particionada por dia UTC. O `work` cria, ao subir e antes de consumir, as partições de
 `hoje − HISTORY_RETENTION_DAYS` até `hoje + 7`, sob um advisory lock; se não conseguir, não
-sobe. Até chegar a consulta pela API, o histórico se lê no Postgres.
+sobe. Até chegar a consulta das Publications e Deliveries pela API, elas se leem no Postgres.
 
 No SIGTERM, ou se a conexão com o broker cair, o `work` para de consumir e não começa
 chamada nova ao Provider; as em andamento terminam (até os 15 s do Resend) e a segunda

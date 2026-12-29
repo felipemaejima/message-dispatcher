@@ -271,7 +271,7 @@ Quatro tabelas particionadas por `RANGE` diário, sem partição `DEFAULT` e sem
 - **`publications`**: uma linha por Publication aceita, com `type`, `recipient_count` e `received_at`. Sem `content` nem `to`.
 - **`deliveries`**: a linha nasce no primeiro toque. Não há `pending` gravado.
 - **`attempts`**: o `number` é o `attempt_count` da Delivery depois do incremento. O `started_at` é gravado na primeira transação, e a duração e o desfecho na segunda. Uma Attempt que ficou em `sending` por crash fica assim para sempre.
-- **`rejected_publications`**: só nas rejeições decididas pelo worker e só quando o `project` existe. Leva o `id` se ele veio, o `reason` e, em `invalid`, os erros `{field, rule}` em `detail`, sem o corpo. O poison, decidido pelo broker, fica fora.
+- **`rejected_publications`**: só nas rejeições decididas pelo worker e só quando o `project` existe. Leva o `id` se ele veio, o `reason` e, em `invalid`, os erros `{field, rule}` em `detail`, sem o corpo. O `field` ecoa as chaves do corpo, e o adapter tira dele o NUL, que o `jsonb` recusa: sem isso, o `Reject` falharia e a Publication voltaria à fila para sempre. O poison, decidido pelo broker, fica fora.
 
 ### Port do histórico
 
@@ -327,7 +327,7 @@ Todas sob `/v1`, com o cursor e o formato de página de [`foundation`](foundatio
 - **Publication**: `{id, type, occurred_at, received_at, recipient_count, delivery_counts: [{status, reason, count}]}`. As contagens são calculadas sob demanda. `// ponytail: contagem sob demanda; contadores agregados se o S9 pesar.`
 - **Delivery**: `{id, publication_id, occurred_at, channel, recipient: {external_id}, address, status, reason, created_at, updated_at}`. Em `GET /deliveries/{id}`, mais `attempts: [{number, started_at, duration_ms, result, provider, provider_message_id, http_status, provider_code, error}]`.
 - **`GET /deliveries`**: `from` obrigatório, `to` com padrão "agora", ambos sobre `occurred_at`, e os filtros `status`, `reason`, `channel`, `recipient` (`external_id`) e `publication` (id). Os filtros filtram dentro de (`project`, período). Não há busca pelo valor do Address. O filtro `flow` chega com `flows`.
-- **`GET /rejected-publications`**: `from` obrigatório e `to`, sobre `received_at`, sem outros filtros. Item: `{id, received_at, publication_id, reason, errors}`.
+- **`GET /rejected-publications`**: `from` obrigatório e `to`, sobre `received_at` (`from` ≤ `received_at` < `to`, em RFC 3339, como em `GET /audit-log`), sem outros filtros. Item: `{id, received_at, publication_id, reason, errors}`. `publication_id` é `null` quando o `id` não veio, e `errors` é `null` fora de `invalid`. O port só de leitura é o `ports.HistoryReader`, e "`publish`, `manage`" vale para qualquer Project key (o `admin` cobre os dois).
 - Sem `from` onde ele é obrigatório: 400.
 
 ## Remoção do v1

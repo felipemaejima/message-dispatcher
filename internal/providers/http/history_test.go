@@ -21,14 +21,14 @@ var (
 
 // storedHistory holds a Direct message of acme to two Recipients, one sent and
 // one skipped, the sent one with a failed Attempt and a succeeded one.
-func storedHistory() *portstest.HistoryReader {
+func storedHistory() *portstest.History {
 	sent := domain.DeliveryID("acme", publicationID, "", "e:u1", "email")
 	skipped := domain.DeliveryID("acme", publicationID, "", "p:1", "email")
 	at := occurredAt.Add(time.Second)
-	return &portstest.HistoryReader{
+	return &portstest.History{
 		Publications: []domain.PublicationRecord{{Project: "acme", ID: publicationID, OccurredAt: occurredAt,
 			Type: domain.TypeDirectMessage, RecipientCount: 2, ReceivedAt: at}},
-		Deliveries: []portstest.StoredDelivery{
+		ReadDeliveries: []portstest.StoredDelivery{
 			{Project: "acme", Delivery: domain.Delivery{ID: sent, PublicationID: publicationID, OccurredAt: occurredAt, Channel: "email",
 				RecipientExternalID: "u1", Address: "a@b.com", Status: domain.StatusSent, CreatedAt: at, UpdatedAt: at.Add(time.Second),
 				Attempts: []domain.AttemptRecord{
@@ -42,9 +42,9 @@ func storedHistory() *portstest.HistoryReader {
 }
 
 // readHistory has the holder of key GET path from an API whose history is h.
-func readHistory(h *portstest.HistoryReader, key, path string) *httptest.ResponseRecorder {
+func readHistory(h *portstest.History, key, path string) *httptest.ResponseRecorder {
 	s := testServices()
-	s.History = h
+	s.HistoryReader = h
 	return get(router(newTestLogger(), s), path, "Bearer "+key)
 }
 
@@ -126,7 +126,7 @@ func TestIntegratedSystemWithAMalformedOccurredAtGets400AndWithAnIdThatIsNoUUID4
 func TestIntegratedSystemWalksTheDeliveriesOfItsPublicationByIdPageByPage(t *testing.T) {
 	h := storedHistory()
 	path := "/v1/publications/" + publicationID.String() + "/deliveries"
-	first, second := h.Deliveries[0].Delivery, h.Deliveries[1].Delivery
+	first, second := h.ReadDeliveries[0].Delivery, h.ReadDeliveries[1].Delivery
 	if first.ID.String() > second.ID.String() {
 		first, second = second, first
 	}
@@ -151,11 +151,11 @@ func TestIntegratedSystemWalksTheDeliveriesOfItsPublicationByIdPageByPage(t *tes
 
 func TestIntegratedSystemSeesEachDeliveryOfItsPublicationWithTheRecipientAndOutcome(t *testing.T) {
 	h := storedHistory()
-	h.Deliveries = h.Deliveries[:1]
+	h.ReadDeliveries = h.ReadDeliveries[:1]
 
 	w := readHistory(h, publishKey, "/v1/publications/"+publicationID.String()+"/deliveries")
 
-	want := `{"data": [{"id": "` + h.Deliveries[0].ID.String() + `", "publication_id": "0f8e2a4c-1b3d-4e5f-8a9b-0c1d2e3f4a5b",
+	want := `{"data": [{"id": "` + h.ReadDeliveries[0].ID.String() + `", "publication_id": "0f8e2a4c-1b3d-4e5f-8a9b-0c1d2e3f4a5b",
 		"occurred_at": "2026-12-27T14:03:00.123456Z", "channel": "email", "recipient": {"external_id": "u1"}, "address": "a@b.com",
 		"status": "sent", "reason": null, "created_at": "2026-12-27T14:03:01.123456Z", "updated_at": "2026-12-27T14:03:02.123456Z"}],
 		"next_cursor": null}`
@@ -175,7 +175,7 @@ func TestIntegratedSystemListingTheDeliveriesOfAPublicationOfAnotherProjectGets4
 
 func TestIntegratedSystemSeesADeliveryWithItsAttempts(t *testing.T) {
 	h := storedHistory()
-	id := h.Deliveries[0].ID.String()
+	id := h.ReadDeliveries[0].ID.String()
 
 	w := readHistory(h, publishKey, "/v1/deliveries/"+id+"?occurred_at="+url.QueryEscape(occurredAt.Format(time.RFC3339Nano)))
 
@@ -194,11 +194,11 @@ func TestIntegratedSystemSeesADeliveryWithItsAttempts(t *testing.T) {
 
 func TestIntegratedSystemSeesASkippedDeliveryWithNoAttemptsAndOneStillSendingWithoutDuration(t *testing.T) {
 	h := storedHistory()
-	h.Deliveries[0].Attempts = []domain.AttemptRecord{{Number: 1, StartedAt: occurredAt, Result: domain.ResultSending, Provider: "fake"}}
+	h.ReadDeliveries[0].Attempts = []domain.AttemptRecord{{Number: 1, StartedAt: occurredAt, Result: domain.ResultSending, Provider: "fake"}}
 
 	for i, want := range []string{`[{"number": 1, "started_at": "2026-12-27T14:03:00.123456Z", "duration_ms": null, "result": "sending",
 		"provider": "fake", "provider_message_id": null, "http_status": null, "provider_code": null, "error": null}]`, `[]`} {
-		w := readHistory(h, manageKey, "/v1/deliveries/"+h.Deliveries[i].ID.String())
+		w := readHistory(h, manageKey, "/v1/deliveries/"+h.ReadDeliveries[i].ID.String())
 
 		var body struct{ Attempts json.RawMessage }
 		json.Unmarshal(w.Body.Bytes(), &body)
@@ -210,18 +210,18 @@ func TestIntegratedSystemSeesASkippedDeliveryWithNoAttemptsAndOneStillSendingWit
 
 func TestIntegratedSystemAskingForADeliveryOfAnotherProjectGets404(t *testing.T) {
 	h := storedHistory()
-	h.Deliveries[0].Project = "globex"
+	h.ReadDeliveries[0].Project = "globex"
 
-	if w := readHistory(h, publishKey, "/v1/deliveries/"+h.Deliveries[0].ID.String()); w.Code != http.StatusNotFound {
+	if w := readHistory(h, publishKey, "/v1/deliveries/"+h.ReadDeliveries[0].ID.String()); w.Code != http.StatusNotFound {
 		t.Errorf("status %d, body %s, want 404", w.Code, w.Body.String())
 	}
 }
 
 func TestIntegratedSystemAskingForADeliveryWhosePublicationWasPublishedAtTwoTimesGets409(t *testing.T) {
 	h := storedHistory()
-	again := h.Deliveries[0]
+	again := h.ReadDeliveries[0]
 	again.OccurredAt = occurredAt.Add(time.Hour)
-	h.Deliveries = append(h.Deliveries, again)
+	h.ReadDeliveries = append(h.ReadDeliveries, again)
 
 	w := readHistory(h, publishKey, "/v1/deliveries/"+again.ID.String())
 

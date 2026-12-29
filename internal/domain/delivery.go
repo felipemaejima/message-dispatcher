@@ -172,11 +172,14 @@ type AttemptRecord struct {
 }
 
 // RejectedPublication is a Publication the worker dead-lettered, for its
-// Project to see: the id when it came, and Errors for ReasonInvalid. Never the body.
+// Project to see: the id when it came, and Errors for ReasonInvalid. Never the
+// body. ID is the database's, 0 until stored; GET /v1/rejected-publications
+// shows it as is, without the Project.
 type RejectedPublication struct {
-	Project       string
-	ReceivedAt    time.Time
-	PublicationID *uuid.UUID
-	Reason        Reason
-	Errors        FieldErrors
+	ID            int64       `json:"id"`
+	Project       string      `json:"-"`
+	ReceivedAt    time.Time   `json:"received_at"`
+	PublicationID *uuid.UUID  `json:"publication_id"`
+	Reason        Reason      `json:"reason"`
+	Errors        FieldErrors `json:"errors"`
 }
