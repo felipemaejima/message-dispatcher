@@ -63,6 +63,7 @@ message-dispatcher/
 │   │   ├── channel.go                      # Channel e as regras de name e address_label
 │   │   ├── delivery.go                     # Id da Delivery (UUID v5), status, motivos, Attempt, desfecho e erro do Provider
 │   │   ├── field_errors.go                 # Erros de entrada por campo e a configuração que o Provider recusa
+│   │   ├── history.go                      # Publication com as contagens e Delivery, como a API as lê
 │   │   ├── key.go                          # Formato, hash, prefix e escopo das chaves
 │   │   ├── project.go                      # Project e a regra do slug
 │   │   ├── provider.go                     # Campos que um Provider declara, a checagem declarativa e a do conteúdo
@@ -71,7 +72,7 @@ message-dispatcher/
 │   │   ├── audit_log.go                    # Interface: leitura da auditoria
 │   │   ├── channels.go                     # Interface: persistência dos Channels
 │   │   ├── consumer.go                     # Interface: consumo da fila, com o desfecho por mensagem
-│   │   ├── history.go                      # Interface: gravação do histórico
+│   │   ├── history.go                      # Interfaces: gravação e leitura do histórico, e o id ambíguo
 │   │   ├── keys.go                         # Interface: persistência das chaves
 │   │   ├── notifier.go                     # Interface: Provider de disparo
 │   │   ├── projects.go                     # Interface: persistência dos Projects
@@ -95,6 +96,7 @@ message-dispatcher/
 │           ├── channels.go                 # Implementação do port de Channels e a rotação das credenciais
 │           ├── credentials.go              # Cifragem AES-256-GCM das credenciais de Channel
 │           ├── history.go                  # Implementação do port do histórico e a criação das partições
+│           ├── history_reader.go           # Leituras do histórico por id (Publication, Deliveries, Delivery)
 │           ├── keys.go                     # Pool (pgxpool) e implementação do port de chaves
 │           ├── projects.go                 # Implementação do port de Projects
 │           ├── migrations/                 # Migrations SQL embutidas no binário
@@ -402,8 +404,8 @@ curl -H "Authorization: Bearer $project_key" -d '{
 A API carimba `version`, `type`, o `project` da chave, um `id` (UUID v4) e o `occurred_at`
 (agora, em microssegundos), valida com a mesma função do worker e publica na fila com
 publisher confirms. Responde 202 com `{id, occurred_at}` e
-`Location: /v1/publications/{id}?occurred_at=…`, a rota de consulta, que chega com a
-consulta do histórico (por enquanto, 404). O `project` no body é opcional, e outro que não o
+`Location: /v1/publications/{id}?occurred_at=…`, a rota de consulta (veja
+[Consulta do histórico](#consulta-do-histórico)). O `project` no body é opcional, e outro que não o
 da chave responde 400 (`{"field": "project", "rule": "eq"}`); `id`, `occurred_at`, `version`
 e `type` no body respondem 400, como campo desconhecido. A validação lista todos os erros de
 uma vez, com o caminho JSON (`to[3].external_id`) e a regra (`required`, `type`, `pattern`,
@@ -474,7 +476,35 @@ nunca conteúdo: `publications`, `deliveries` (com o Address usado no envio), `a
 status HTTP, o código e a mensagem do Provider, até 1 KiB) e `rejected_publications`, cada
 uma particionada por dia UTC. O `work` cria, ao subir e antes de consumir, as partições de
 `hoje − HISTORY_RETENTION_DAYS` até `hoje + 7`, sob um advisory lock; se não conseguir, não
-sobe. Até chegar a consulta das Publications e Deliveries pela API, elas se leem no Postgres.
+sobe.
+
+#### Consulta do histórico
+
+Com uma Project key `publish`, `manage` ou `admin`, sempre no Project da chave, quem publicou
+segue o `Location` do 202:
+
+```bash
+curl -H "Authorization: Bearer $project_key" "localhost:8080$location"   # a Publication
+curl -H "Authorization: Bearer $project_key" "localhost:8080/v1/publications/$id/deliveries?occurred_at=$occurred_at"
+curl -H "Authorization: Bearer $project_key" "localhost:8080/v1/deliveries/$delivery_id?occurred_at=$occurred_at"
+```
+
+- `GET /v1/publications/{id}`: `{id, type, occurred_at, received_at, recipient_count,
+  delivery_counts: [{status, reason, count}]}`, com as contagens calculadas a cada chamada;
+- `GET /v1/publications/{id}/deliveries`: a página das Deliveries, por `id`, cada uma `{id,
+  publication_id, occurred_at, channel, recipient: {external_id}, address, status, reason,
+  created_at, updated_at}`;
+- `GET /v1/deliveries/{id}`: a Delivery, com `attempts: [{number, started_at, duration_ms,
+  result, provider, provider_message_id, http_status, provider_code, error}]` por `number`
+  (`[]` numa Delivery pulada). Um campo sem valor vem `null`, e o `duration_ms` de uma
+  Attempt ainda `sending` também.
+
+**O histórico é eventual**: o `GET` responde 404 até o worker consumir a Publication, e
+também para um `id` inexistente, que não é UUID ou de outro Project. O `occurred_at` é
+opcional (o `occurred_at` da Publication, em RFC 3339 e URL-escaped) e leva a busca direto à
+partição do dia. Sem ele, um `id` publicado de novo na fila com outro `occurred_at` responde
+409 `ambiguous-id`, com os `occurred_at` em `candidates`, para repetir com um deles. O id da
+Delivery deriva do `id` da Publication, então vale o mesmo para `GET /v1/deliveries/{id}`.
 
 No SIGTERM, ou se a conexão com o broker cair, o `work` para de consumir e não começa
 chamada nova ao Provider; as em andamento terminam (até os 15 s do Resend) e a segunda
