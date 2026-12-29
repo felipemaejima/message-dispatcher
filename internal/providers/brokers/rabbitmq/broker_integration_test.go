@@ -88,6 +88,27 @@ func TestAPIPublishingGetsTheMessageOnTheQuorumQueueWithItsDeadLetter(t *testing
 	}
 }
 
+func TestAPIHealthPingingADroppedConnectionReopensIt(t *testing.T) {
+	b, ch, queue := brokerOn(t, DeliveryLimit)
+	b.Close() // as if the connection dropped
+
+	if err := b.Ping(context.Background()); err != nil {
+		t.Fatalf("Ping: %v, want the connection reopened", err)
+	}
+	if err := b.Publish(context.Background(), []byte(`{}`)); err != nil || ready(t, ch, queue, 1) != 1 {
+		t.Errorf("Publish after Ping: %v, want the message on the queue", err)
+	}
+}
+
+func TestAPIHealthPingingABrokerThatIsDownGetsAnError(t *testing.T) {
+	brokerOn(t, DeliveryLimit) // skips without RabbitMQ, like the rest of this file
+	b := &Broker{url: "amqp://app:app@127.0.0.1:1/"}
+
+	if err := b.Ping(context.Background()); err == nil {
+		t.Error("Ping on a closed port: nil, want an error")
+	}
+}
+
 func TestAPIPublishingWithoutARouteGetsAnError(t *testing.T) {
 	b, ch, queue := brokerOn(t, DeliveryLimit)
 	if _, err := ch.QueueDelete(queue, false, false, false); err != nil {

@@ -117,7 +117,7 @@ Qualquer falha de Postgres no handler (o `Deliveries`, o `Record`, o `Reject`, a
 3. Quando o último desfecho é aplicado, `Consume` retorna `ports.ErrConsumerPaused`, um erro sentinela ao lado do port. Se o `ctx` também acabou (SIGTERM), ele retorna nil; se a conexão caiu antes de o consumo parar, o erro da conexão, e o `work` sai com 1 como em `direct-message`; uma queda depois disso não muda o retorno, e a chamada seguinte reconecta. Um `retry(postgres)` que chega depois de o consumo parar por outro motivo também conta, porque o adapter decide depois de esperar os handlers.
 4. O `work` loga `error` uma vez, sonda o Postgres com `pool.Ping` a cada **5 s**, cada sonda com prazo de 5 s, e, quando ele responde, loga `info` e chama `Consume` de novo.
 
-- Enquanto pausado, o `/health` de `telemetry` responde 503, porque o consumer não está ativo. Um SIGTERM durante a pausa sai na hora, sem nada em mãos.
+- Enquanto pausado, o [`/health`](telemetry.md#health) de `telemetry` responde 503, porque o consumer não está ativo. Um SIGTERM durante a pausa sai na hora, sem nada em mãos.
 - A pausa vive no `work`, em `cmd/`, onde o pool já existe. O core não ganha interface.
 - As Attempts `sending` de uma Publication que voltou depois de chamar o Provider são reenviadas na volta: é a janela de duplicata do [ADR 0004](../adr/0004-application-owned-retry.md).
 

@@ -112,7 +112,7 @@ Só Project key `publish` ou `admin`, com as regras gerais de [`foundation`](fou
 - **Argumentos mudam a fila**: o RabbitMQ recusa redeclarar uma fila com argumentos diferentes. Um volume de dev com a fila declarada por `foundation` precisa de `docker compose down -v`, como `foundation` já previa. Não há release antes da `v2.0.0`.
 - **Pasta**: `internal/providers/consumers/rabbitmq/` vira `internal/providers/brokers/rabbitmq/`, com `Consumer` e `Publisher`, como decidido em [Topologia](https://github.com/felipemaejima/message-dispatcher/issues/11).
 - **Conexão**: uma por processo, aberta no boot. Sem broker no boot, o processo não sobe, e o `restart: unless-stopped` tenta de novo.
-  - **`serve`**: se a conexão cair, o publish seguinte reabre a conexão antes de publicar. Enquanto o broker não volta, `POST /v1/direct-messages` responde 500, e o resto da API segue de pé. O `/health` de `telemetry` mostra o broker como falho.
+  - **`serve`**: se a conexão cair, o publish seguinte reabre a conexão antes de publicar. Enquanto o broker não volta, `POST /v1/direct-messages` responde 500, e o resto da API segue de pé. O [`/health`](telemetry.md#health) de `telemetry` mostra o broker como falho.
   - **`work`**: se a conexão cair, o consumo para e os handlers seguem o caminho do SIGTERM (terminam as chamadas em andamento e gravam a segunda transação), sem ack possível: o broker devolve as mensagens à fila. Depois o processo loga `error` e sai com 1, e o Compose o sobe de novo. `// ponytail: work sai e o restart reconecta; reconectar no adapter se o restart pesar.`
 
 ### Port `Publisher`

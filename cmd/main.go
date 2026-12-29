@@ -9,11 +9,13 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"slices"
 	"strconv"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -25,6 +27,7 @@ import (
 	"github.com/felipemaejima/message-dispatcher/internal/providers/notifiers/fake"
 	"github.com/felipemaejima/message-dispatcher/internal/providers/notifiers/resend"
 	"github.com/felipemaejima/message-dispatcher/internal/providers/postgres"
+	"github.com/felipemaejima/message-dispatcher/internal/providers/telemetry"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -50,9 +53,11 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 			return instanceKey(ctx, args[1:], getenv, stdout, stderr)
 		case "rotate-credentials":
 			return rotateCredentials(ctx, args[1:], getenv, stdout, stderr)
+		case "healthcheck":
+			return healthcheck(ctx, getenv)
 		}
 	}
-	fmt.Fprintf(stderr, "dispatcher %s\nusage: dispatcher work|migrate|serve|instance-key|rotate-credentials\n", version)
+	fmt.Fprintf(stderr, "dispatcher %s\nusage: dispatcher work|migrate|serve|instance-key|rotate-credentials|healthcheck\n", version)
 	return 2
 }
 
@@ -124,11 +129,12 @@ func loadCredentialsConfig(getenv func(string) string) (credentialsConfig, error
 	return cfg, errors.Join(dbErr, keyErr, previousErr)
 }
 
-// serveConfig is what serve reads: the credentials config and the broker.
+// serveConfig is what serve reads: the credentials config, the broker and the telemetry port.
 type serveConfig struct {
 	credentialsConfig
-	brokerURL string
-	queue     string
+	brokerURL     string
+	queue         string
+	telemetryAddr string
 }
 
 // loadServeConfig reports every missing or invalid variable at once.
@@ -136,7 +142,7 @@ type serveConfig struct {
 func loadServeConfig(getenv func(string) string) (serveConfig, error) {
 	creds, credsErr := loadCredentialsConfig(getenv)
 	brokerURL, missing := required(getenv, "RABBITMQ_BROKER_URL")
-	cfg := serveConfig{credentialsConfig: creds, brokerURL: brokerURL, queue: getenv("MESSAGES_QUEUE")}
+	cfg := serveConfig{credentialsConfig: creds, brokerURL: brokerURL, queue: getenv("MESSAGES_QUEUE"), telemetryAddr: telemetryAddr(getenv)}
 	if cfg.queue == "" {
 		cfg.queue = "messages"
 	}
@@ -163,6 +169,33 @@ func loadWorkConfig(getenv func(string) string) (workConfig, error) {
 		}
 	}
 	return cfg, errors.Join(serveErr, retentionErr)
+}
+
+// telemetryAddr reads TELEMETRY_ADDR, :9090 when unset.
+func telemetryAddr(getenv func(string) string) string {
+	if addr := getenv("TELEMETRY_ADDR"); addr != "" {
+		return addr
+	}
+	return ":9090"
+}
+
+// errNotReady fails a /health check: the cause, if any, is logged where it happens.
+var errNotReady = errors.New("not ready")
+
+// lateCheck is a /health check that fails until set: the telemetry port opens
+// before the pool and the broker it checks.
+type lateCheck struct {
+	f atomic.Pointer[func(context.Context) error]
+}
+
+func (c *lateCheck) set(f func(context.Context) error) { c.f.Store(&f) }
+
+func (c *lateCheck) check(ctx context.Context) error {
+	f := c.f.Load()
+	if f == nil {
+		return errNotReady
+	}
+	return (*f)(ctx)
 }
 
 // credentialsKey decodes the variable name, which must be 32 bytes in standard
@@ -205,6 +238,15 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 	}
 
 	logger := newLogger(stdout, cfg.logLevel, "serve")
+	// First up and last down: its checks fail until the pool and the broker are open.
+	var postgresUp, brokerUp lateCheck
+	telemetrySrv, err := telemetry.Listen(cfg.telemetryAddr, version,
+		[]telemetry.Check{{Name: "postgres", Func: postgresUp.check}, {Name: "broker", Func: brokerUp.check}})
+	if err != nil {
+		logger.Error("api stopped", "error", err)
+		return 1
+	}
+	defer telemetrySrv.Close()
 	registry, err := notifiers(getenv)
 	if err != nil {
 		logger.Error("api stopped", "error", err)
@@ -216,6 +258,7 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 		return 1
 	}
 	defer pool.Close()
+	postgresUp.set(pool.Ping)
 	channels, err := postgres.NewChannels(pool, cfg.credentialsKey, cfg.credentialsKeyPrevious)
 	if err != nil {
 		logger.Error("api stopped", "error", err)
@@ -228,6 +271,7 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 		return 1
 	}
 	defer broker.Close()
+	brokerUp.set(broker.Ping)
 	// Timeouts bound a slow or idle client: the body is at most 1 MiB, so 30 s to read it is ample.
 	srv := &http.Server{
 		Addr: ":8080",
@@ -275,6 +319,24 @@ func work(ctx context.Context, args []string, getenv func(string) string, stdout
 	}
 
 	logger := newLogger(stdout, cfg.logLevel, "work")
+	// First up and last down, so the partition job answers 503, not refused. The
+	// consumer is active only inside Consume: off at boot, in a pause and after SIGTERM.
+	var postgresUp lateCheck
+	var consuming atomic.Bool
+	telemetrySrv, err := telemetry.Listen(cfg.telemetryAddr, version, []telemetry.Check{
+		{Name: "postgres", Func: postgresUp.check},
+		{Name: "consumer", Func: func(context.Context) error {
+			if !consuming.Load() || ctx.Err() != nil {
+				return errNotReady
+			}
+			return nil
+		}},
+	})
+	if err != nil {
+		logger.Error("worker stopped", "error", err)
+		return 1
+	}
+	defer telemetrySrv.Close()
 	registry, err := notifiers(getenv)
 	if err != nil {
 		logger.Error("worker stopped", "error", err)
@@ -286,6 +348,7 @@ func work(ctx context.Context, args []string, getenv func(string) string, stdout
 		return 1
 	}
 	defer pool.Close()
+	postgresUp.set(pool.Ping)
 	channels, err := postgres.NewChannels(pool, cfg.credentialsKey, cfg.credentialsKeyPrevious)
 	if err != nil {
 		logger.Error("worker stopped", "error", err)
@@ -324,7 +387,11 @@ func work(ctx context.Context, args []string, getenv func(string) string, stdout
 
 	handler := application.NewDirectMessages(postgres.NewHistory(pool), postgres.NewProjects(pool),
 		application.NewChannelCache(channels, logger), registry, cfg.retentionDays, logger)
-	consume := func(ctx context.Context) error { return broker.Consume(ctx, handler.Handle) }
+	consume := func(ctx context.Context) error {
+		consuming.Store(true)
+		defer consuming.Store(false)
+		return broker.Consume(ctx, handler.Handle)
+	}
 	if err := consumeWithPauses(ctx, logger, 5*time.Second, consume, pool.Ping); err != nil {
 		logger.Error("worker stopped", "error", err) // the broker connection dropped: the restart reconnects
 		return 1
@@ -398,6 +465,31 @@ func checkProviders(registry map[string]ports.Notifier) error {
 		}
 	}
 	return nil
+}
+
+// healthcheck is the Compose healthcheck of api and worker: 0 when the /health
+// of the telemetry port on 127.0.0.1 answers 200 within 3 s, 1 otherwise. It
+// reads only TELEMETRY_ADDR and prints nothing.
+func healthcheck(ctx context.Context, getenv func(string) string) int {
+	_, port, err := net.SplitHostPort(telemetryAddr(getenv))
+	if err != nil {
+		return 1
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort("127.0.0.1", port)+"/health", nil)
+	if err != nil {
+		return 1
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 1
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 1
+	}
+	return 0
 }
 
 // rotateCredentials re-encrypts, with CREDENTIALS_KEY, every Channel credential

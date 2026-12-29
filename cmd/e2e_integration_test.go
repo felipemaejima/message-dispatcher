@@ -58,6 +58,17 @@ func TestSystemPublishingThroughTheAPIGetsItsDirectMessageSentByTheWorkerAndReco
 	if os.Getenv("API_URL") == "" || os.Getenv("DATABASE_URL") == "" {
 		t.Skip("integracao: sem API_URL e DATABASE_URL no ambiente")
 	}
+	// make up waits for both healthy; their telemetry port answers on the Compose network.
+	for _, health := range []string{"http://api:9090/health", "http://worker:9090/health"} {
+		resp, err := http.Get(health)
+		if err != nil {
+			t.Fatalf("GET %s: %v", health, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s: status %d, quer 200", health, resp.StatusCode)
+		}
+	}
 	ctx := context.Background()
 	pool, err := postgres.Open(ctx, os.Getenv("DATABASE_URL"))
 	if err != nil {
