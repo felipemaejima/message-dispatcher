@@ -20,6 +20,7 @@ const channelTTL = 30 * time.Second
 
 // channelSlots is how many Provider calls of one Channel run at once in a
 // replica: the prefetch, until benchmark calibrates it.
+// ponytail: 100, igual ao prefetch, não trava nada; a calibração de benchmark (S1 e S5) acerta o valor.
 const channelSlots = 100
 
 // ChannelCache resolves the Channels a Publication names for the worker, per
@@ -84,6 +85,7 @@ func NewChannelCache(channels ports.Channels, logger *slog.Logger) *ChannelCache
 func (c *ChannelCache) Channels(ctx context.Context, project string, names []string) (map[string]CachedChannel, error) {
 	out := map[string]CachedChannel{}
 	var missing []string
+	expired := map[string]CachedChannel{} // what paces the expired ones, should another call sweep them during the query
 	c.mu.Lock()
 	now := time.Now()
 	for _, name := range slices.Compact(slices.Sorted(slices.Values(names))) {
@@ -92,6 +94,7 @@ func (c *ChannelCache) Channels(ctx context.Context, project string, names []str
 		case !domain.ValidChannelName(name): // not even stored (a NUL): no query, no entry
 		case !ok || now.Sub(e.loadedAt) >= channelTTL:
 			missing = append(missing, name)
+			expired[name] = e.CachedChannel
 		case e.configured:
 			out[name] = e.CachedChannel
 		}
@@ -122,7 +125,12 @@ func (c *ChannelCache) Channels(ctx context.Context, project string, names []str
 		if !e.configured {
 			continue
 		}
-		e.Limiter, e.Slots, e.pace = c.entries[k].Limiter, c.entries[k].Slots, c.entries[k].pace
+		prev, ok := c.entries[k]
+		if !ok {
+			// ponytail: uma terceira chamada que perdeu a entrada já varrida cria um limiter novo; varredura que poupe o limiter em uso se o benchmark acusar.
+			prev.CachedChannel = expired[k.name]
+		}
+		e.Limiter, e.Slots, e.pace = prev.Limiter, prev.Slots, prev.pace
 		switch {
 		case e.RateLimit == nil:
 			e.Limiter, e.pace = nil, nil
