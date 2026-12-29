@@ -58,10 +58,10 @@ type send struct {
 // write happens, on a context without its cancellation.
 func (h *DirectMessages) Handle(ctx context.Context, body []byte) domain.Outcome {
 	m, err := domain.ParseDirectMessage(body)
-	if r := (*domain.Rejection)(nil); errors.As(err, &r) {
-		return h.deadLetter(m, r.Reason)
-	}
 	db := context.WithoutCancel(ctx)
+	if r := (*domain.Rejection)(nil); errors.As(err, &r) {
+		return h.reject(db, m, *r)
+	}
 	// ponytail: requeue imediato numa pane de Postgres; basic.cancel chega com delivery-guarantees.
 	switch found, err := h.projectExists(db, m.Project); {
 	case err != nil:
@@ -71,7 +71,7 @@ func (h *DirectMessages) Handle(ctx context.Context, body []byte) domain.Outcome
 	}
 	at := now()
 	if m.OccurredAt.Before(at.Add(-h.retention)) || m.OccurredAt.After(at.Add(domain.DaysAhead*24*time.Hour)) {
-		return h.deadLetter(m, domain.ReasonOutOfWindow)
+		return h.reject(db, m, domain.Rejection{Reason: domain.ReasonOutOfWindow})
 	}
 
 	names := slices.Sorted(maps.Keys(m.Content))
@@ -246,6 +246,30 @@ func (h *DirectMessages) projectExists(ctx context.Context, slug string) (bool, 
 	h.known[slug] = true
 	h.mu.Unlock()
 	return true, nil
+}
+
+// reject records a Publication refused before any Delivery, for its Project to
+// see, and dead-letters it. Nothing is recorded without a Project that exists:
+// malformed and too_large never read one.
+func (h *DirectMessages) reject(ctx context.Context, m domain.DirectMessage, r domain.Rejection) domain.Outcome {
+	if m.Project == "" {
+		return h.deadLetter(m, r.Reason)
+	}
+	switch found, err := h.projectExists(ctx, m.Project); {
+	case err != nil:
+		return h.failed(m, err)
+	case !found:
+		return h.deadLetter(m, r.Reason)
+	}
+	rejection := domain.RejectedPublication{Project: m.Project, ReceivedAt: now(), Reason: r.Reason, Errors: r.Errors}
+	if m.ID != (uuid.UUID{}) {
+		rejection.PublicationID = &m.ID
+	}
+	// ponytail: rejeição repetida na reentrega; chave de deduplicação se incomodar.
+	if err := h.history.Reject(ctx, rejection); err != nil {
+		return h.failed(m, err)
+	}
+	return h.deadLetter(m, r.Reason)
 }
 
 // deadLetter logs the reason and, when they came, the project and id: never the body.

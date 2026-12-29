@@ -572,6 +572,53 @@ paths:
           $ref: "#/components/responses/Problem"
         "500":
           $ref: "#/components/responses/Problem"
+  /rejected-publications:
+    get:
+      summary: Lista as Publications que o worker recusou no Project da chave, da mais nova para a mais antiga
+      description: |
+        Project key publish, manage ou admin. O Project e sempre o da chave. Uma linha por
+        recusa do worker (unsupported_version, unknown_type, invalid, out_of_window) cujo
+        project existe; malformed, too_large e unknown_project nao gravam nada, e o corpo
+        nunca e guardado. Uma reentrega da mesma mensagem pode gravar uma segunda linha.
+        Ordem por (received_at, id) desc. O intervalo e from <= received_at < to. from
+        ausente, ou from/to fora do RFC 3339: 400 validation. O historico e eventual: a
+        linha aparece depois que o worker consome a mensagem.
+      security:
+        - bearer: []
+      parameters:
+        - name: from
+          in: query
+          required: true
+          description: Inicio do intervalo, inclusivo
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          description: Fim do intervalo, exclusivo; padrao agora
+          schema:
+            type: string
+            format: date-time
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/cursor"
+      responses:
+        "200":
+          description: Pagina das recusas
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - properties:
+                      data:
+                        items:
+                          $ref: "#/components/schemas/RejectedPublication"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
 components:
   securitySchemes:
     bearer:
@@ -745,6 +792,35 @@ components:
           description: O recurso antes da escrita, sem segredos; null numa criacao
         after:
           description: O recurso depois da escrita, sem segredos; null numa remocao
+    RejectedPublication:
+      type: object
+      required: [id, received_at, publication_id, reason, errors]
+      properties:
+        id:
+          type: integer
+        received_at:
+          type: string
+          format: date-time
+          description: Quando o worker recusou
+        publication_id:
+          type: [string, "null"]
+          format: uuid
+          description: O id da Publication, null se nao veio ou nao e UUID
+        reason:
+          type: string
+          enum: [unsupported_version, unknown_type, invalid, out_of_window]
+          description: O mesmo valor do header x-dispatcher-reason da dead-letter
+        errors:
+          type: [array, "null"]
+          description: So em invalid, um erro por campo, como nos errors de um Problem; null nos outros
+          items:
+            type: object
+            required: [rule]
+            properties:
+              field:
+                type: string
+              rule:
+                type: string
     Scope:
       type: string
       enum: [publish, manage, admin]
