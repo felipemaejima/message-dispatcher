@@ -54,7 +54,7 @@ Uma fila, um objeto JSON, com os campos no nível de cima ([Contrato da fila v2]
 | `version` | `2`. Ausente ou outro valor: dead-letter `unsupported_version`. Um campo opcional novo não muda a versão |
 | `type` | `direct_message` nesta spec. `event` chega com `flows` (ver [Fora desta spec](#fora-desta-spec)) |
 | `project` | slug de um Project existente |
-| `id` | UUID |
+| `id` | UUID, diferente do UUID nulo (`00000000-…`), que em `rejected_publications` quer dizer "sem id" |
 | `occurred_at` | RFC 3339, dentro da [janela](#janela-de-occurred_at) |
 | `content` | objeto indexado pelo nome do Channel, com pelo menos 1 Channel. Cada valor é um objeto, opaco para o core e checado contra o Provider no worker |
 | `to` | de 1 a 1.000 Recipients |

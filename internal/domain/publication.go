@@ -108,7 +108,8 @@ func ParseDirectMessage(body []byte) (DirectMessage, error) {
 		broken("id", "type")
 	default:
 		var err error
-		if m.ID, err = uuid.Parse(id); err != nil {
+		// The nil UUID stands for "no id" in rejected_publications, so it is no id here either.
+		if m.ID, err = uuid.Parse(id); err != nil || m.ID == (uuid.UUID{}) {
 			broken("id", "uuid")
 		}
 	}

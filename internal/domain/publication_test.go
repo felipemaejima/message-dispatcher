@@ -218,3 +218,11 @@ func TestSystemPublishingAFieldOfTheWrongJSONTypeSeesRuleType(t *testing.T) {
 		t.Errorf("got %q %v,\nwant invalid %v", reason, errs, want)
 	}
 }
+
+func TestTheSystemPublishingWithTheNilUUIDAsIDHasThePublicationRefused(t *testing.T) {
+	reason, errs := rejection(t, directMessage(t, func(m map[string]any) { m["id"] = "00000000-0000-0000-0000-000000000000" }))
+
+	if want := (FieldErrors{{Field: "id", Rule: "uuid"}}); reason != ReasonInvalid || !reflect.DeepEqual(errs, want) {
+		t.Errorf("reason %q, errors %v, want invalid %v", reason, errs, want)
+	}
+}
