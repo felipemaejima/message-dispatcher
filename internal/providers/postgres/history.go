@@ -1,0 +1,305 @@
+package postgres
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+	"unicode/utf8"
+	"uuid"
+
+	"github.com/felipemaejima/message-dispatcher/internal/domain"
+	"github.com/felipemaejima/message-dispatcher/internal/ports"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// History implements ports.History in pgx by hand: sqlc does not express the
+// INSERT … SELECT FROM unnest(…) of a batch.
+type History struct{ pool *pgxpool.Pool }
+
+var (
+	_ ports.History       = (*History)(nil)
+	_ ports.HistoryReader = (*History)(nil)
+)
+
+func NewHistory(pool *pgxpool.Pool) *History { return &History{pool} }
+
+// maxError is the most of a Provider's message an Attempt keeps.
+const maxError = 1024
+
+func (h *History) Deliveries(ctx context.Context, project string, occurredAt time.Time, ids []uuid.UUID) (map[uuid.UUID]domain.DeliveryState, error) {
+	rows, err := h.pool.Query(ctx, `SELECT id, status, attempt_count FROM deliveries
+		WHERE id = ANY($1) AND occurred_at = $2 AND project = $3`, pgUUIDs(ids), occurredAt, project)
+	if err != nil {
+		return nil, err
+	}
+	out := map[uuid.UUID]domain.DeliveryState{}
+	var id pgtype.UUID
+	var state domain.DeliveryState
+	_, err = pgx.ForEachRow(rows, []any{&id, &state.Status, &state.AttemptCount}, func() error {
+		out[uuid.UUID(id.Bytes)] = state
+		return nil
+	})
+	return out, err
+}
+
+func (h *History) Record(ctx context.Context, batch domain.HistoryBatch) error {
+	return pgx.BeginFunc(ctx, h.pool, func(tx pgx.Tx) error {
+		if p := batch.Publication; p != nil {
+			if _, err := tx.Exec(ctx, `INSERT INTO publications (project, id, occurred_at, type, recipient_count, received_at)
+				VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING`,
+				p.Project, pgUUID(p.ID), p.OccurredAt, p.Type, p.RecipientCount, p.ReceivedAt); err != nil {
+				return err
+			}
+		}
+		if err := recordDeliveries(ctx, tx, batch.Deliveries); err != nil {
+			return err
+		}
+		return recordAttempts(ctx, tx, batch.Attempts)
+	})
+}
+
+// recordDeliveries inserts the Deliveries or moves forward the ones not yet
+// final; the Address of one that had it stays.
+func recordDeliveries(ctx context.Context, tx pgx.Tx, ds []domain.DeliveryRecord) error {
+	if len(ds) == 0 {
+		return nil
+	}
+	n := len(ds)
+	ids, publications := make([]pgtype.UUID, n), make([]pgtype.UUID, n)
+	occurred, at := make([]time.Time, n), make([]time.Time, n)
+	projects, channels, statuses := make([]string, n), make([]string, n), make([]string, n)
+	externalIDs, addresses, reasons := make([]pgtype.Text, n), make([]pgtype.Text, n), make([]pgtype.Text, n)
+	counts := make([]int32, n)
+	for i, d := range ds {
+		ids[i], occurred[i], projects[i], publications[i], channels[i] = pgUUID(d.ID), d.OccurredAt, d.Project, pgUUID(d.PublicationID), d.Channel
+		externalIDs[i], addresses[i], statuses[i], reasons[i] = text(d.RecipientExternalID), text(d.Address), string(d.Status), text(string(d.Reason))
+		counts[i], at[i] = int32(d.AttemptCount), d.At
+	}
+	_, err := tx.Exec(ctx, `INSERT INTO deliveries (id, occurred_at, project, publication_id, channel, recipient_external_id,
+			address, status, reason, attempt_count, created_at, updated_at)
+		SELECT id, occurred_at, project, publication_id, channel, recipient_external_id, address, status, reason, attempt_count, at, at
+		FROM unnest($1::uuid[], $2::timestamptz[], $3::text[], $4::uuid[], $5::text[], $6::text[], $7::text[], $8::text[],
+			$9::text[], $10::int[], $11::timestamptz[])
+			AS d (id, occurred_at, project, publication_id, channel, recipient_external_id, address, status, reason, attempt_count, at)
+		ON CONFLICT (id, occurred_at) DO UPDATE SET status = excluded.status, reason = excluded.reason,
+			attempt_count = excluded.attempt_count, address = coalesce(excluded.address, deliveries.address), updated_at = excluded.updated_at
+		WHERE deliveries.status NOT IN ('sent', 'failed', 'skipped')`,
+		ids, occurred, projects, publications, channels, externalIDs, addresses, statuses, reasons, counts, at)
+	return err
+}
+
+// recordAttempts inserts the Attempts or writes the outcome of the ones still sending.
+func recordAttempts(ctx context.Context, tx pgx.Tx, as []domain.AttemptRecord) error {
+	if len(as) == 0 {
+		return nil
+	}
+	n := len(as)
+	ids, occurred, started := make([]pgtype.UUID, n), make([]time.Time, n), make([]time.Time, n)
+	numbers, statuses := make([]int32, n), make([]pgtype.Int4, n)
+	durations := make([]pgtype.Int8, n)
+	results, providers := make([]string, n), make([]string, n)
+	messageIDs, codes, errs := make([]pgtype.Text, n), make([]pgtype.Text, n), make([]pgtype.Text, n)
+	for i, a := range as {
+		ids[i], occurred[i], numbers[i], started[i], results[i], providers[i] = pgUUID(a.DeliveryID), a.OccurredAt, int32(a.Number), a.StartedAt, string(a.Result), a.Provider
+		if a.Result != domain.ResultSending {
+			durations[i] = pgtype.Int8{Int64: a.Duration.Milliseconds(), Valid: true}
+		}
+		if a.HTTPStatus != 0 {
+			statuses[i] = pgtype.Int4{Int32: int32(a.HTTPStatus), Valid: true}
+		}
+		// What the Provider answered may hold a NUL, which text refuses and would requeue the Publication forever.
+		messageIDs[i], codes[i] = text(noNUL(a.ProviderMessageID)), text(noNUL(a.ProviderCode))
+		errs[i] = text(truncate(noNUL(a.Error), maxError))
+	}
+	_, err := tx.Exec(ctx, `INSERT INTO attempts (delivery_id, occurred_at, number, started_at, duration_ms, result, provider,
+			provider_message_id, http_status, provider_code, error)
+		SELECT * FROM unnest($1::uuid[], $2::timestamptz[], $3::int[], $4::timestamptz[], $5::bigint[], $6::text[], $7::text[],
+			$8::text[], $9::int[], $10::text[], $11::text[])
+		ON CONFLICT (delivery_id, number, occurred_at) DO UPDATE SET duration_ms = excluded.duration_ms, result = excluded.result,
+			provider_message_id = excluded.provider_message_id, http_status = excluded.http_status,
+			provider_code = excluded.provider_code, error = excluded.error
+		WHERE attempts.result = 'sending'`,
+		ids, occurred, numbers, started, durations, results, providers, messageIDs, statuses, codes, errs)
+	return err
+}
+
+func (h *History) Reject(ctx context.Context, r domain.RejectedPublication) error {
+	var detail []byte
+	if r.Errors != nil {
+		// A field path echoes the body's keys, and jsonb refuses a NUL: it would requeue the Publication forever.
+		errs := make(domain.FieldErrors, len(r.Errors))
+		for i, e := range r.Errors {
+			errs[i] = domain.FieldError{Field: noNUL(e.Field), Rule: e.Rule}
+		}
+		var err error
+		if detail, err = json.Marshal(errs); err != nil {
+			return err
+		}
+	}
+	var id pgtype.UUID
+	if r.PublicationID != nil {
+		id = pgUUID(*r.PublicationID)
+	}
+	_, err := h.pool.Exec(ctx, `INSERT INTO rejected_publications (project, received_at, publication_id, reason, detail)
+		VALUES ($1, $2, $3, $4, $5)`, r.Project, r.ReceivedAt, id, string(r.Reason), detail)
+	return err
+}
+
+func (h *History) RejectedPublications(ctx context.Context, f ports.RejectedFilter, limit int) ([]domain.RejectedPublication, error) {
+	rows, err := h.pool.Query(ctx, `SELECT id, received_at, publication_id, reason, detail FROM rejected_publications
+		WHERE project = $1 AND received_at >= $2 AND received_at < $3 AND (received_at, id) < ($4, $5)
+		ORDER BY received_at DESC, id DESC LIMIT $6`, f.Project, f.From, f.To, f.After.ReceivedAt, f.After.ID, limit)
+	if err != nil {
+		return nil, err
+	}
+	var out []domain.RejectedPublication
+	var r domain.RejectedPublication
+	var id pgtype.UUID
+	var detail []byte
+	_, err = pgx.ForEachRow(rows, []any{&r.ID, &r.ReceivedAt, &id, &r.Reason, &detail}, func() error {
+		r.Project, r.PublicationID, r.Errors = f.Project, nil, nil
+		if id.Valid {
+			u := uuid.UUID(id.Bytes)
+			r.PublicationID = &u
+		}
+		if detail != nil {
+			if err := json.Unmarshal(detail, &r.Errors); err != nil {
+				return err
+			}
+		}
+		out = append(out, r)
+		return nil
+	})
+	return out, err
+}
+
+// partitionsLock is the advisory lock key of the partition job.
+const partitionsLock = 0x6d64_7061_7274 // "mdpart"
+
+// historyTables are the partitioned tables of the history.
+var historyTables = []string{"publications", "deliveries", "attempts", "rejected_publications"}
+
+// ErrCreateGaveUp and ErrDropGaveUp are the partition job stopping, for a lock
+// held past the 5 s lock_timeout; the next run tries again. A creation that
+// gives up drops nothing.
+var (
+	ErrCreateGaveUp = errors.New("partition creation gave up waiting for a lock")
+	ErrDropGaveUp   = errors.New("partition drop gave up waiting for a lock")
+)
+
+// RunPartitionJob makes, for every history table, the daily partitions (UTC)
+// from today − retentionDays to today + domain.DaysAhead + 1, then drops the
+// ones of the days before that window, under an advisory lock: with wait, a
+// replica arriving later waits for the first; without, it skips while another
+// holds it. It returns how many it created and dropped. The day past
+// domain.DaysAhead covers the hour after midnight UTC, before the next tick,
+// when now + DaysAhead already falls on it.
+func RunPartitionJob(ctx context.Context, pool *pgxpool.Pool, retentionDays int, now time.Time, wait bool) (created, dropped int, err error) {
+	conn, err := pool.Acquire(ctx) // the lock is the session's: one connection for all of it
+	if err != nil {
+		return 0, 0, err
+	}
+	defer conn.Release()
+	if wait {
+		_, err = conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, partitionsLock)
+	} else {
+		var locked bool
+		if err = conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1)`, partitionsLock).Scan(&locked); err == nil && !locked {
+			return 0, 0, nil // another replica is running it
+		}
+	}
+	if err != nil {
+		return 0, 0, err
+	}
+	defer conn.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock($1)`, partitionsLock)
+	today := now.UTC().Truncate(24 * time.Hour)
+	first := today.AddDate(0, 0, -retentionDays)
+	for day := first; !day.After(today.AddDate(0, 0, domain.DaysAhead+1)); day = day.AddDate(0, 0, 1) {
+		for _, table := range historyTables {
+			name := fmt.Sprintf("%s_p%s", table, day.Format("20060102"))
+			var exists bool
+			if err := conn.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL`, name).Scan(&exists); err != nil {
+				return created, dropped, err
+			}
+			if exists {
+				continue
+			}
+			err := underLockTimeout(ctx, conn, fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s PARTITION OF %s FOR VALUES FROM ('%s') TO ('%s')`,
+				name, table, day.Format("2006-01-02 15:04-07"), day.AddDate(0, 0, 1).Format("2006-01-02 15:04-07")), ErrCreateGaveUp, name)
+			if err != nil {
+				return created, dropped, err
+			}
+			created++
+		}
+	}
+	// ponytail: sem ANALYZE do pai; rodar ANALYZE ONLY no job se um plano ruim aparecer.
+	for _, table := range historyTables {
+		rows, _ := conn.Query(ctx, `SELECT c.relname FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
+			WHERE i.inhparent = $1::regclass`, table)
+		names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return created, dropped, err
+		}
+		for _, name := range names {
+			day, err := time.Parse("20060102", strings.TrimPrefix(name, table+"_p"))
+			if err != nil || !day.Before(first) {
+				continue // not one of the job's, or inside the window
+			}
+			if err := underLockTimeout(ctx, conn, `DROP TABLE `+pgx.Identifier{name}.Sanitize(), ErrDropGaveUp, name); err != nil {
+				return created, dropped, err
+			}
+			dropped++
+		}
+	}
+	return created, dropped, nil
+}
+
+// underLockTimeout runs sql in its own transaction under the 5 s lock_timeout,
+// so a long query on the parent table makes it give up instead of queueing the
+// inserts behind it: gaveUp, with the partition's name.
+func underLockTimeout(ctx context.Context, conn *pgxpool.Conn, sql string, gaveUp error, name string) error {
+	err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		// SET LOCAL: the pooled connection goes back to the inserts without it.
+		if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '5s'`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, sql)
+		return err
+	})
+	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+		return fmt.Errorf("%w: %s", gaveUp, name)
+	}
+	return err
+}
+
+func pgUUID(u uuid.UUID) pgtype.UUID { return pgtype.UUID{Bytes: u, Valid: true} }
+
+func pgUUIDs(us []uuid.UUID) []pgtype.UUID {
+	out := make([]pgtype.UUID, len(us))
+	for i, u := range us {
+		out[i] = pgUUID(u)
+	}
+	return out
+}
+
+// text is s, or NULL for "".
+func text(s string) pgtype.Text { return pgtype.Text{String: s, Valid: s != ""} }
+
+func noNUL(s string) string { return strings.ReplaceAll(s, "\x00", "") }
+
+// truncate cuts s to at most n bytes, on a rune boundary.
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}

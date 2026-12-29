@@ -65,25 +65,35 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-}
       CREDENTIALS_KEY: ${CREDENTIALS_KEY:?defina CREDENTIALS_KEY}
       CREDENTIALS_KEY_PREVIOUS: ${CREDENTIALS_KEY_PREVIOUS:-}
+      RABBITMQ_BROKER_URL: ${RABBITMQ_BROKER_URL:-amqp://app:${RABBITMQ_PASSWORD}@rabbitmq:5672/}
+      MESSAGES_QUEUE: ${MESSAGES_QUEUE:-}
     ports:
       - "${API_BIND:-127.0.0.1}:${API_PORT:-8080}:8080"
     depends_on:
       migrate:
         condition: service_completed_successfully
+      rabbitmq: # required: false, para o RabbitMQ gerenciado (--scale rabbitmq=0)
+        condition: service_healthy
+        required: false
     restart: unless-stopped
 
   worker:
     <<: *dispatcher
     command: work
     environment:
+      DATABASE_URL: postgres://app:${POSTGRES_PASSWORD}@postgres:5432/app
       RABBITMQ_BROKER_URL: ${RABBITMQ_BROKER_URL:-amqp://app:${RABBITMQ_PASSWORD}@rabbitmq:5672/}
       MESSAGES_QUEUE: ${MESSAGES_QUEUE:-}
       LOG_LEVEL: ${LOG_LEVEL:-}
-      RESEND_API_KEY: ${RESEND_API_KEY:-}
-      EMAIL_FROM: ${EMAIL_FROM:-}
+      CREDENTIALS_KEY: ${CREDENTIALS_KEY:?defina CREDENTIALS_KEY}
+      CREDENTIALS_KEY_PREVIOUS: ${CREDENTIALS_KEY_PREVIOUS:-}
+      HISTORY_RETENTION_DAYS: ${HISTORY_RETENTION_DAYS:-}
     depends_on:
       migrate:
         condition: service_completed_successfully
+      rabbitmq:
+        condition: service_healthy
+        required: false
     stop_grace_period: 30s
     restart: unless-stopped
 

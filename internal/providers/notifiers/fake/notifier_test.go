@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
 )
@@ -14,20 +15,25 @@ func channel(settings map[string]any) domain.ChannelConfig {
 	return domain.ChannelConfig{Settings: settings, Credentials: map[string]any{}}
 }
 
-func TestSystemSendingThroughAFakeChannelWithErrorRate1AlwaysGetsAnError(t *testing.T) {
+func TestSystemSendingThroughAFakeChannelWithErrorRate1AlwaysGetsATransientError(t *testing.T) {
 	for range 100 {
-		if err := NewNotifier().Send(context.Background(), channel(map[string]any{"error_rate": 1.0}), domain.Message{}); err == nil {
-			t.Fatal("got nil, want an error on every send")
+		id, err := NewNotifier().Send(context.Background(), channel(map[string]any{"error_rate": 1.0}), domain.OutboundDelivery{})
+		var perr *domain.ProviderError
+		if !errors.As(err, &perr) || perr.Class != domain.ClassTransient || id != "" {
+			t.Fatalf("got %q, %v, want a transient error on every send", id, err)
 		}
 	}
 }
 
-func TestSystemSendingThroughAFakeChannelWithErrorRate0NeverGetsAnError(t *testing.T) {
+func TestSystemSendingThroughAFakeChannelWithErrorRate0NeverGetsAnErrorAndGetsAFreshID(t *testing.T) {
+	seen := map[string]bool{}
 	for _, settings := range []map[string]any{{"error_rate": 0.0}, {}} {
 		for range 100 {
-			if err := NewNotifier().Send(context.Background(), channel(settings), domain.Message{}); err != nil {
-				t.Fatalf("settings %v: got %v, want no error", settings, err)
+			id, err := NewNotifier().Send(context.Background(), channel(settings), domain.OutboundDelivery{})
+			if _, perr := uuid.Parse(id); err != nil || perr != nil || seen[id] {
+				t.Fatalf("settings %v: got %q, %v, want a fresh UUID and no error", settings, id, err)
 			}
+			seen[id] = true
 		}
 	}
 }
@@ -37,7 +43,7 @@ func TestSystemStoppingWhileAFakeSendWaitsHasTheWaitInterrupted(t *testing.T) {
 	time.AfterFunc(10*time.Millisecond, cancel)
 	start := time.Now()
 
-	err := NewNotifier().Send(ctx, channel(map[string]any{"latency_ms": 60000.0}), domain.Message{})
+	_, err := NewNotifier().Send(ctx, channel(map[string]any{"latency_ms": 60000.0}), domain.OutboundDelivery{})
 
 	if !errors.Is(err, context.Canceled) || time.Since(start) > 5*time.Second {
 		t.Errorf("got %v after %v, want context.Canceled right after the cancel", err, time.Since(start))
@@ -47,7 +53,7 @@ func TestSystemStoppingWhileAFakeSendWaitsHasTheWaitInterrupted(t *testing.T) {
 func TestSystemSendingThroughAFakeChannelWithLatencyWaitsAtLeastIt(t *testing.T) {
 	start := time.Now()
 
-	err := NewNotifier().Send(context.Background(), channel(map[string]any{"latency_ms": 50.0}), domain.Message{})
+	_, err := NewNotifier().Send(context.Background(), channel(map[string]any{"latency_ms": 50.0}), domain.OutboundDelivery{})
 
 	if err != nil || time.Since(start) < 50*time.Millisecond {
 		t.Errorf("got %v after %v, want nil after at least 50ms", err, time.Since(start))

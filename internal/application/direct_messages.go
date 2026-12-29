@@ -1,0 +1,297 @@
+package application
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"maps"
+	"slices"
+	"sync"
+	"time"
+	"uuid"
+
+	"github.com/felipemaejima/message-dispatcher/internal/domain"
+	"github.com/felipemaejima/message-dispatcher/internal/ports"
+)
+
+// DirectMessages is the worker's handler of a Direct message: it validates the
+// Publication, makes its Deliveries, sends them through each Channel's Provider
+// and records the outcomes, in two transactions. Safe for concurrent use.
+type DirectMessages struct {
+	history   ports.History
+	projects  ports.Projects
+	channels  *ChannelCache
+	notifiers map[string]ports.Notifier // the Provider registry, by Provider name
+	retention time.Duration             // HISTORY_RETENTION_DAYS
+	logger    *slog.Logger
+
+	mu    sync.Mutex
+	known map[string]bool // Projects found: never deleted in v2, so kept without expiry
+}
+
+func NewDirectMessages(history ports.History, projects ports.Projects, channels *ChannelCache,
+	notifiers map[string]ports.Notifier, retentionDays int, logger *slog.Logger) *DirectMessages {
+	return &DirectMessages{history: history, projects: projects, channels: channels, notifiers: notifiers,
+		retention: time.Duration(retentionDays) * 24 * time.Hour, logger: logger, known: map[string]bool{}}
+}
+
+// route is how a Channel named in content delivers: its Provider and content,
+// or the reason all its Deliveries fail.
+type route struct {
+	channel  domain.Channel
+	notifier ports.Notifier
+	content  map[string]string
+	refused  domain.DeliveryReason
+}
+
+// send is a Delivery left in sending by the first transaction: its row, its
+// Attempt and what the Provider gets.
+type send struct {
+	delivery domain.DeliveryRecord
+	attempt  domain.AttemptRecord
+	outbound domain.OutboundDelivery
+	done     bool
+}
+
+// Handle decides the outcome of one message. ctx ending (SIGTERM, broker lost)
+// means start no new Provider call: the calls in flight finish and every
+// write happens, on a context without its cancellation.
+func (h *DirectMessages) Handle(ctx context.Context, body []byte) domain.Outcome {
+	m, err := domain.ParseDirectMessage(body)
+	db := context.WithoutCancel(ctx)
+	if r := (*domain.Rejection)(nil); errors.As(err, &r) {
+		return h.reject(db, m, *r)
+	}
+	// ponytail: requeue imediato numa pane de Postgres; basic.cancel chega com delivery-guarantees.
+	switch found, err := h.projectExists(db, m.Project); {
+	case err != nil:
+		return h.failed(m, err)
+	case !found:
+		return h.deadLetter(m, domain.ReasonUnknownProject)
+	}
+	at := now()
+	if m.OccurredAt.Before(at.Add(-h.retention)) || m.OccurredAt.After(at.Add(domain.DaysAhead*24*time.Hour)) {
+		return h.reject(db, m, domain.Rejection{Reason: domain.ReasonOutOfWindow})
+	}
+
+	names := slices.Sorted(maps.Keys(m.Content))
+	ids := make([]uuid.UUID, 0, len(m.To)*len(names))
+	for i, r := range m.To {
+		for _, name := range names {
+			ids = append(ids, domain.DeliveryID(m.Project, m.ID, "", r.Identity(i), name))
+		}
+	}
+	states, err := h.history.Deliveries(db, m.Project, m.OccurredAt, ids)
+	if err != nil {
+		return h.failed(m, err)
+	}
+	if len(states) == len(ids) && !slices.ContainsFunc(slices.Collect(maps.Values(states)), func(s domain.DeliveryState) bool { return !s.Status.Final() }) {
+		return domain.Ack
+	}
+	routes, err := h.routes(db, m, names)
+	if err != nil {
+		return h.failed(m, err)
+	}
+
+	// ponytail: uma transação por Publication; juntar Publications num commit se o S1 acusar o Postgres.
+	first := domain.HistoryBatch{Publication: &domain.PublicationRecord{Project: m.Project, ID: m.ID, OccurredAt: m.OccurredAt,
+		Type: domain.TypeDirectMessage, RecipientCount: len(m.To), ReceivedAt: at}}
+	sends := map[string][]*send{} // by Channel name
+	k := 0
+	for _, r := range m.To {
+		for _, name := range names {
+			id := ids[k]
+			k++
+			state, stored := states[id]
+			if stored && state.Status.Final() {
+				continue
+			}
+			rt := routes[name]
+			d := domain.DeliveryRecord{ID: id, OccurredAt: m.OccurredAt, Project: m.Project, PublicationID: m.ID, Channel: name,
+				RecipientExternalID: r.ExternalID, AttemptCount: state.AttemptCount, At: at}
+			address, hasAddress := r.Addresses[rt.channel.AddressLabel]
+			switch {
+			case rt.refused != "":
+				d.Status, d.Reason = domain.StatusFailed, rt.refused
+			case len(r.Addresses) == 0: // interim until recipients-groups: no registry to look the external_id up
+				d.Status, d.Reason = domain.StatusSkipped, domain.RecipientNotFound
+			case !hasAddress:
+				d.Status, d.Reason = domain.StatusSkipped, domain.MissingAddress
+			case state.AttemptCount >= domain.MaxAttempts:
+				d.Status, d.Reason = domain.StatusFailed, domain.AttemptsExhausted
+			default:
+				d.Status, d.Address = domain.StatusSending, address
+				d.AttemptCount++
+				a := domain.AttemptRecord{DeliveryID: id, OccurredAt: m.OccurredAt, Number: d.AttemptCount, StartedAt: at,
+					Result: domain.ResultSending, Provider: rt.channel.Provider}
+				first.Attempts = append(first.Attempts, a)
+				sends[name] = append(sends[name], &send{delivery: d, attempt: a,
+					outbound: domain.OutboundDelivery{ID: id, Address: address, Content: rt.content}})
+			}
+			first.Deliveries = append(first.Deliveries, d)
+		}
+	}
+	if err := h.history.Record(db, first); err != nil {
+		return h.failed(m, err)
+	}
+	if len(sends) == 0 {
+		return domain.Ack
+	}
+
+	var wg sync.WaitGroup
+	for name, list := range sends {
+		rt := routes[name]
+		config := domain.ChannelConfig{Settings: rt.channel.Settings, Credentials: rt.channel.Credentials}
+		wg.Go(func() {
+			for _, s := range list {
+				if ctx.Err() != nil {
+					return
+				}
+				start := time.Now()
+				// The call in flight outlives the cancellation, bounded by the adapter's timeout.
+				providerID, err := rt.notifier.Send(db, config, s.outbound)
+				s.attempt.Duration = time.Since(start)
+				outcome(s, providerID, err)
+			}
+		})
+	}
+	wg.Wait()
+
+	// ponytail: Attempt gravada para a Publication inteira antes do envio; gravar por trecho se o desligamento no meio de Publications grandes pesar.
+	var second domain.HistoryBatch
+	unsent := false
+	for _, list := range sends {
+		for _, s := range list {
+			if !s.done {
+				unsent = true
+				continue
+			}
+			second.Deliveries = append(second.Deliveries, s.delivery)
+			second.Attempts = append(second.Attempts, s.attempt)
+		}
+	}
+	if len(second.Deliveries) > 0 {
+		if err := h.history.Record(db, second); err != nil {
+			return h.failed(m, err)
+		}
+	}
+	if unsent {
+		return domain.Requeue
+	}
+	return domain.Ack
+}
+
+// outcome applies a Send's result to its Attempt and Delivery: any error not a
+// *domain.ProviderError counts as transient, and until delivery-guarantees a
+// transient or rate_limited Attempt ends the Delivery attempts_exhausted.
+func outcome(s *send, providerID string, err error) {
+	s.done = true
+	s.delivery.At = now()
+	if err == nil {
+		s.attempt.Result, s.attempt.ProviderMessageID = domain.ResultSucceeded, providerID
+		s.delivery.Status = domain.StatusSent
+		return
+	}
+	perr := &domain.ProviderError{Class: domain.ClassTransient, Message: err.Error()}
+	errors.As(err, &perr)
+	s.attempt.Result, s.attempt.HTTPStatus, s.attempt.ProviderCode, s.attempt.Error = domain.AttemptResult(perr.Class), perr.HTTPStatus, perr.Code, perr.Message
+	s.delivery.Status, s.delivery.Reason = domain.StatusFailed, domain.AttemptsExhausted
+	if perr.Class == domain.ClassPermanent {
+		s.delivery.Reason = domain.ProviderRejected
+	}
+}
+
+// routes resolves each Channel named in content, in one query for those not
+// cached, and holds its content against its Provider once.
+func (h *DirectMessages) routes(ctx context.Context, m domain.DirectMessage, names []string) (map[string]route, error) {
+	channels, err := h.channels.Channels(ctx, m.Project, names)
+	if err != nil {
+		return nil, err
+	}
+	routes := map[string]route{}
+	for _, name := range names {
+		ch, configured := channels[name]
+		notifier, registered := h.notifiers[ch.Provider]
+		if !configured || !registered {
+			routes[name] = route{refused: domain.ChannelNotConfigured}
+			continue
+		}
+		content, ok := notifier.Fields().CheckContent(m.Content[name])
+		if !ok {
+			routes[name] = route{channel: ch, refused: domain.InvalidContent}
+			continue
+		}
+		routes[name] = route{channel: ch, notifier: notifier, content: content}
+	}
+	return routes, nil
+}
+
+// projectExists asks Postgres once per Project found, and every time for one
+// not found: no negative cache.
+func (h *DirectMessages) projectExists(ctx context.Context, slug string) (bool, error) {
+	h.mu.Lock()
+	found := h.known[slug]
+	h.mu.Unlock()
+	if found {
+		return true, nil
+	}
+	_, err := h.projects.Project(ctx, slug)
+	if errors.Is(err, ports.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	h.mu.Lock()
+	h.known[slug] = true
+	h.mu.Unlock()
+	return true, nil
+}
+
+// reject records a Publication refused before any Delivery, for its Project to
+// see, and dead-letters it. Nothing is recorded without a Project that exists:
+// malformed and too_large never read one.
+func (h *DirectMessages) reject(ctx context.Context, m domain.DirectMessage, r domain.Rejection) domain.Outcome {
+	if m.Project == "" {
+		return h.deadLetter(m, r.Reason)
+	}
+	switch found, err := h.projectExists(ctx, m.Project); {
+	case err != nil:
+		return h.failed(m, err)
+	case !found:
+		return h.deadLetter(m, r.Reason)
+	}
+	rejection := domain.RejectedPublication{Project: m.Project, ReceivedAt: now(), Reason: r.Reason, Errors: r.Errors}
+	if m.ID != (uuid.UUID{}) {
+		rejection.PublicationID = &m.ID
+	}
+	// ponytail: rejeição repetida na reentrega; chave de deduplicação se incomodar.
+	if err := h.history.Reject(ctx, rejection); err != nil {
+		return h.failed(m, err)
+	}
+	return h.deadLetter(m, r.Reason)
+}
+
+// deadLetter logs the reason and, when they came, the project and id: never the body.
+func (h *DirectMessages) deadLetter(m domain.DirectMessage, reason domain.Reason) domain.Outcome {
+	h.logger.Warn("publication dead-lettered", append([]any{"reason", reason}, logAttrs(m)...)...)
+	return domain.DeadLetter(reason)
+}
+
+// failed is a Postgres failure: the Publication goes back to the queue.
+func (h *DirectMessages) failed(m domain.DirectMessage, err error) domain.Outcome {
+	h.logger.Error("postgres failed", append(logAttrs(m), "error", err)...)
+	return domain.Requeue
+}
+
+// logAttrs is the project and id of m that came, as log attributes.
+func logAttrs(m domain.DirectMessage) []any {
+	var attrs []any
+	if m.Project != "" {
+		attrs = append(attrs, "project", m.Project)
+	}
+	if m.ID != (uuid.UUID{}) {
+		attrs = append(attrs, "id", m.ID.String())
+	}
+	return attrs
+}

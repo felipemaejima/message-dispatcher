@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -89,4 +90,19 @@ func newPage[T any](c *gin.Context, rows []T, limit int, key func(T) any) (page[
 		p.NextCursor = &s
 	}
 	return p, nil
+}
+
+// period reads ?from= (required) and ?to= (now when absent), in RFC 3339: the
+// interval [from, to) of a listing over time.
+func period(c *gin.Context) (from, to time.Time, err error) {
+	if from, err = time.Parse(time.RFC3339, c.Query("from")); err != nil {
+		return from, to, newProblem(http.StatusBadRequest, slugValidation, "from is required, in RFC 3339")
+	}
+	to = time.Now()
+	if s := c.Query("to"); s != "" {
+		if to, err = time.Parse(time.RFC3339, s); err != nil {
+			return from, to, newProblem(http.StatusBadRequest, slugValidation, "to must be RFC 3339")
+		}
+	}
+	return from, to, nil
 }

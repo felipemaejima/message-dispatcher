@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -12,13 +11,14 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
 	"github.com/felipemaejima/message-dispatcher/internal/application"
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
 	"github.com/felipemaejima/message-dispatcher/internal/ports"
-	"github.com/felipemaejima/message-dispatcher/internal/providers/consumers/rabbitmq"
+	"github.com/felipemaejima/message-dispatcher/internal/providers/brokers/rabbitmq"
 	httpapi "github.com/felipemaejima/message-dispatcher/internal/providers/http"
 	"github.com/felipemaejima/message-dispatcher/internal/providers/notifiers/fake"
 	"github.com/felipemaejima/message-dispatcher/internal/providers/notifiers/resend"
@@ -79,34 +79,7 @@ var logLevels = map[string]slog.Level{
 	"error": slog.LevelError,
 }
 
-type workConfig struct {
-	brokerURL    string
-	queue        string
-	logLevel     slog.Level
-	resendAPIKey string
-	emailFrom    string
-}
-
-// loadWorkConfig reports every missing or invalid variable at once.
-// RESEND_API_KEY and EMAIL_FROM are optional: without them Resend refuses the send.
-// They make the v1 resend ChannelConfig (v1Dispatcher), until direct-message.
-func loadWorkConfig(getenv func(string) string) (workConfig, error) {
-	brokerURL, missing := required(getenv, "RABBITMQ_BROKER_URL")
-	level, err := loadLogLevel(getenv)
-	cfg := workConfig{
-		brokerURL:    brokerURL,
-		queue:        getenv("MESSAGES_QUEUE"),
-		logLevel:     level,
-		resendAPIKey: getenv("RESEND_API_KEY"),
-		emailFrom:    getenv("EMAIL_FROM"),
-	}
-	if cfg.queue == "" {
-		cfg.queue = "messages"
-	}
-	return cfg, errors.Join(missing, err)
-}
-
-// databaseConfig is what migrate reads, and serve with more.
+// databaseConfig is what migrate reads, and the other configs with more.
 type databaseConfig struct {
 	databaseURL string
 	logLevel    slog.Level
@@ -119,18 +92,19 @@ func loadDatabaseConfig(getenv func(string) string) (databaseConfig, error) {
 	return databaseConfig{databaseURL: databaseURL, logLevel: level}, errors.Join(missing, err)
 }
 
-// serveConfig is what serve and rotate-credentials read: the database and the credentials keys, decoded.
-type serveConfig struct {
+// credentialsConfig is what rotate-credentials reads: the database and the
+// credentials keys, decoded.
+type credentialsConfig struct {
 	databaseConfig
 	credentialsKey         []byte
 	credentialsKeyPrevious []byte // nil when absent
 }
 
-// loadServeConfig reports every missing or invalid variable at once.
+// loadCredentialsConfig reports every missing or invalid variable at once.
 // CREDENTIALS_KEY_PREVIOUS is optional: empty counts as absent.
-func loadServeConfig(getenv func(string) string) (serveConfig, error) {
+func loadCredentialsConfig(getenv func(string) string) (credentialsConfig, error) {
 	db, dbErr := loadDatabaseConfig(getenv)
-	cfg := serveConfig{databaseConfig: db}
+	cfg := credentialsConfig{databaseConfig: db}
 	var keyErr, previousErr error
 	if getenv("CREDENTIALS_KEY") == "" {
 		keyErr = errors.New("CREDENTIALS_KEY is required")
@@ -141,6 +115,47 @@ func loadServeConfig(getenv func(string) string) (serveConfig, error) {
 		cfg.credentialsKeyPrevious, previousErr = credentialsKey(getenv, "CREDENTIALS_KEY_PREVIOUS")
 	}
 	return cfg, errors.Join(dbErr, keyErr, previousErr)
+}
+
+// serveConfig is what serve reads: the credentials config and the broker.
+type serveConfig struct {
+	credentialsConfig
+	brokerURL string
+	queue     string
+}
+
+// loadServeConfig reports every missing or invalid variable at once.
+// MESSAGES_QUEUE is messages when unset.
+func loadServeConfig(getenv func(string) string) (serveConfig, error) {
+	creds, credsErr := loadCredentialsConfig(getenv)
+	brokerURL, missing := required(getenv, "RABBITMQ_BROKER_URL")
+	cfg := serveConfig{credentialsConfig: creds, brokerURL: brokerURL, queue: getenv("MESSAGES_QUEUE")}
+	if cfg.queue == "" {
+		cfg.queue = "messages"
+	}
+	return cfg, errors.Join(credsErr, missing)
+}
+
+// workConfig is what work reads: serve's and the history retention.
+type workConfig struct {
+	serveConfig
+	retentionDays int
+}
+
+// loadWorkConfig reports every missing or invalid variable at once.
+// HISTORY_RETENTION_DAYS is 30 when unset, and an integer from 1 otherwise.
+func loadWorkConfig(getenv func(string) string) (workConfig, error) {
+	serve, serveErr := loadServeConfig(getenv)
+	cfg := workConfig{serveConfig: serve, retentionDays: 30}
+	var retentionErr error
+	if v := getenv("HISTORY_RETENTION_DAYS"); v != "" {
+		if days, err := strconv.Atoi(v); err != nil || days < 1 {
+			retentionErr = fmt.Errorf("HISTORY_RETENTION_DAYS %q must be an integer from 1", v)
+		} else {
+			cfg.retentionDays = days
+		}
+	}
+	return cfg, errors.Join(serveErr, retentionErr)
 }
 
 // credentialsKey decodes the variable name, which must be 32 bytes in standard
@@ -194,17 +209,26 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 		logger.Error("api stopped", "error", err)
 		return 1
 	}
+	// Without the broker at boot the api does not start; later, a dropped connection reopens on the next publish.
+	broker, err := rabbitmq.Dial(cfg.brokerURL, cfg.queue)
+	if err != nil {
+		logger.Error("api stopped", "error", err)
+		return 1
+	}
+	defer broker.Close()
 	registry := notifiers(getenv)
 	// Timeouts bound a slow or idle client: the body is at most 1 MiB, so 30 s to read it is ample.
 	srv := &http.Server{
 		Addr: ":8080",
 		Handler: httpapi.New(logger, httpapi.Services{
-			Keys:        postgres.NewKeys(pool),
-			Projects:    application.NewProjects(postgres.NewProjects(pool)),
-			ProjectKeys: application.NewProjectKeys(postgres.NewKeys(pool), postgres.NewProjects(pool)),
-			AuditLog:    postgres.NewAuditLog(pool),
-			Channels:    application.NewChannels(channels, registry),
-			Notifiers:   registry,
+			Keys:          postgres.NewKeys(pool),
+			Projects:      application.NewProjects(postgres.NewProjects(pool)),
+			ProjectKeys:   application.NewProjectKeys(postgres.NewKeys(pool), postgres.NewProjects(pool)),
+			AuditLog:      postgres.NewAuditLog(pool),
+			Channels:      application.NewChannels(channels, registry),
+			Notifiers:     registry,
+			Publisher:     broker,
+			HistoryReader: postgres.NewHistory(pool),
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
@@ -239,16 +263,72 @@ func work(ctx context.Context, args []string, getenv func(string) string, stdout
 	}
 
 	logger := newLogger(stdout, cfg.logLevel)
+	pool, err := postgres.Open(ctx, cfg.databaseURL)
+	if err != nil {
+		logger.Error("worker stopped", "error", err)
+		return 1
+	}
+	defer pool.Close()
+	channels, err := postgres.NewChannels(pool, cfg.credentialsKey, cfg.credentialsKeyPrevious)
+	if err != nil {
+		logger.Error("worker stopped", "error", err)
+		return 1
+	}
+	partitionJob := func(now time.Time, wait bool) error {
+		created, dropped, err := postgres.RunPartitionJob(ctx, pool, cfg.retentionDays, now, wait)
+		return reportPartitions(logger, created, dropped, err, wait)
+	}
+	// Before consuming: without the window's partitions every insert would fail.
+	if err := partitionJob(time.Now(), true); err != nil {
+		logger.Error("worker stopped", "error", err)
+		return 1
+	}
+	go func() {
+		tick := time.NewTicker(time.Hour)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-tick.C:
+				if err := partitionJob(now, false); err != nil && ctx.Err() == nil {
+					logger.Error("partition job failed", "error", err) // the next tick tries again
+				}
+			}
+		}
+	}()
+	broker, err := rabbitmq.Dial(cfg.brokerURL, cfg.queue)
+	if err != nil {
+		logger.Error("worker stopped", "error", err)
+		return 1
+	}
+	defer broker.Close()
 	logger.Info("worker started", "version", version, "queue", cfg.queue)
 
-	consumer := rabbitmq.NewConsumer(cfg.brokerURL, cfg.queue)
-	// WithoutCancel: SIGTERM lets the send in flight finish, bounded by the adapter's timeout.
-	if err := consumer.Consume(ctx, handleV1(context.WithoutCancel(ctx), logger, v1Dispatcher(cfg, notifiers(getenv)))); err != nil {
-		logger.Error("worker stopped", "error", err)
+	handler := application.NewDirectMessages(postgres.NewHistory(pool), postgres.NewProjects(pool),
+		application.NewChannelCache(channels, logger), notifiers(getenv), cfg.retentionDays, logger)
+	if err := broker.Consume(ctx, handler.Handle); err != nil {
+		logger.Error("worker stopped", "error", err) // the broker connection dropped: the restart reconnects
 		return 1
 	}
 	logger.Info("worker stopped")
 	return 0
+}
+
+// reportPartitions logs the partition job that created or dropped something,
+// and a give-up on the lock_timeout as a warning: the next run tries again. At
+// boot a creation that gave up is the caller's, like any other failure: without
+// the window's partitions every insert would fail.
+func reportPartitions(logger *slog.Logger, created, dropped int, err error, boot bool) error {
+	gaveUp := errors.Is(err, postgres.ErrDropGaveUp) || !boot && errors.Is(err, postgres.ErrCreateGaveUp)
+	if (err == nil || gaveUp) && created+dropped > 0 {
+		logger.Info("partitions maintained", "created", created, "dropped", dropped)
+	}
+	if gaveUp {
+		logger.Warn("partition job gave up", "error", err)
+		return nil
+	}
+	return err
 }
 
 // notifiers is the Provider registry, keyed by Provider name, that serve and work use.
@@ -261,19 +341,10 @@ func notifiers(getenv func(string) string) map[string]ports.Notifier {
 	return registry
 }
 
-// v1Dispatcher routes the v1 payload's only channel, resend, with the
-// ChannelConfig built from RESEND_API_KEY and EMAIL_FROM, until direct-message.
-func v1Dispatcher(cfg workConfig, notifiers map[string]ports.Notifier) *application.Dispatcher {
-	return application.NewDispatcher(notifiers, map[string]domain.ChannelConfig{"resend": {
-		Settings:    map[string]any{"from": cfg.emailFrom},
-		Credentials: map[string]any{"api_key": cfg.resendAPIKey},
-	}})
-}
-
 // rotateCredentials re-encrypts, with CREDENTIALS_KEY, every Channel credential
 // it or CREDENTIALS_KEY_PREVIOUS opens. Outside the audit_log, like instance-key.
 func rotateCredentials(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
-	cfg, err := loadServeConfig(getenv)
+	cfg, err := loadCredentialsConfig(getenv)
 	if code := boot("rotate-credentials", args, stderr, err); code != 0 {
 		return code
 	}
@@ -381,23 +452,4 @@ func instanceKeyWith(ctx context.Context, args []string, keys *application.Insta
 		return 1
 	}
 	return 0
-}
-
-// handleV1 delivers a v1 payload and logs each step without the message content,
-// which carries recipient addresses.
-func handleV1(ctx context.Context, logger *slog.Logger, dispatcher *application.Dispatcher) func([]byte) error {
-	return func(body []byte) error {
-		var notification domain.Notification
-		if err := json.Unmarshal(body, &notification); err != nil {
-			logger.Warn("message refused", "error", err)
-			return err
-		}
-		logger.Info("message received", "channel", notification.Channel)
-		if err := dispatcher.Dispatch(ctx, notification); err != nil {
-			logger.Warn("message refused", "channel", notification.Channel, "error", err)
-			return err
-		}
-		logger.Info("message delivered", "channel", notification.Channel)
-		return nil
-	}
 }

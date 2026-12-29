@@ -26,14 +26,14 @@ Termos em [`GLOSSARY.md`](../../GLOSSARY.md). Decisões de origem, no mapa [Mapa
 - **Um binário, uma imagem.** `cmd/main.go` despacha por `switch os.Args[1]`, com `flag` em cada subcomando, sem cobra. Ali ficam também a fiação e a leitura de config. Subcomando desconhecido ou ausente imprime o uso e sai com 2.
 - **Subcomandos desta spec**:
   - `serve`: a API;
-  - `work`: o worker, que nesta spec roda o fluxo v1 (ver [Fluxo v1 até `direct-message`](#fluxo-v1-até-direct-message));
+  - `work`: o worker, que nesta spec rodava o fluxo v1, trocado pela Direct message em [`direct-message`](direct-message.md);
   - `migrate`: aplica as migrations pendentes e sai.
 - **Subcomandos de outras specs**: `instance-key` (`tenancy`), `healthcheck` (`telemetry`) e `rotate-credentials` (`channels`) entram no mesmo `switch`.
-- **Config**: `os.Getenv` numa função do `main`, por subcomando, que falha no boot listando **todas** as variáveis obrigatórias que faltam, não só a primeira. Sai o `godotenv`. O `.env` chega aos containers pela interpolação do Compose, sem `env_file:`: cada serviço declara em `environment:` só o que o seu subcomando lê (`migrate`: `DATABASE_URL` e `LOG_LEVEL`; `api`: `DATABASE_URL` e `LOG_LEVEL`, e, desde [`channels`](channels.md), `CREDENTIALS_KEY` e `CREDENTIALS_KEY_PREVIOUS`; `worker`: `RABBITMQ_BROKER_URL`, `MESSAGES_QUEUE`, `LOG_LEVEL`, `RESEND_API_KEY` e `EMAIL_FROM`), e as senhas da infra não entram nos containers do dispatcher. Variável nova lida pelo Go entra também no `environment:` do serviço. Ao Go do `Makefile`, o `.env` chega por `--env-file`, quando existe (no CI não existe).
+- **Config**: `os.Getenv` numa função do `main`, por subcomando, que falha no boot listando **todas** as variáveis obrigatórias que faltam, não só a primeira. Sai o `godotenv`. O `.env` chega aos containers pela interpolação do Compose, sem `env_file:`: cada serviço declara em `environment:` só o que o seu subcomando lê (`migrate`: `DATABASE_URL` e `LOG_LEVEL`; `api`: `DATABASE_URL` e `LOG_LEVEL`, e, desde [`channels`](channels.md), `CREDENTIALS_KEY` e `CREDENTIALS_KEY_PREVIOUS`; `worker`: `RABBITMQ_BROKER_URL`, `MESSAGES_QUEUE` e `LOG_LEVEL`, e, desde [`direct-message`](direct-message.md#compose-e-ci), `DATABASE_URL`, `CREDENTIALS_KEY`, `CREDENTIALS_KEY_PREVIOUS` e `HISTORY_RETENTION_DAYS`, que também dá ao `api` `RABBITMQ_BROKER_URL` e `MESSAGES_QUEUE`), e as senhas da infra não entram nos containers do dispatcher. Variável nova lida pelo Go entra também no `environment:` do serviço. Ao Go do `Makefile`, o `.env` chega por `--env-file`, quando existe (no CI não existe).
 - **Versão**: `main.version`, preenchida no build por `-ldflags "-X main.version=…"`, com `dev` como padrão fora da release.
 - **Desligamento**:
   - `serve`: recebe SIGTERM, para de aceitar conexões e termina os requests em andamento dentro dos 10 s padrão do Compose (`http.Server.Shutdown`).
-  - `work`: segue o v1 descrito abaixo.
+  - `work`: o de [`direct-message`](direct-message.md#sigterm-no-work).
 
 ## API: regras gerais
 
@@ -178,14 +178,9 @@ O overlay de bench (`bench/compose.bench.yml`) é de `benchmark`, e o `FAKE_PROV
 
 ## Fluxo v1 até `direct-message`
 
-A `main` nunca quebra: o payload v1 (`{"channel":"resend","message":{…}}`, `payload.json`) continua sendo entregue até `direct-message` removê-lo de uma vez.
+O v1 saiu em [`direct-message`](direct-message.md#remoção-do-v1), com `RESEND_API_KEY`, `EMAIL_FROM` e o `payload.json` antigo. A dead-letter e o SIGTERM do `work` estão em [`direct-message`](direct-message.md#port-consumer-v2).
 
-- O `work` consome `MESSAGES_QUEUE` do `RABBITMQ_BROKER_URL` e entrega pelo Resend, como o `cmd/main.go` atual. O adapter fica em `internal/providers/consumers/rabbitmq/`. A troca para `internal/providers/brokers/` vem com o `Publisher`, em `direct-message`.
-- **Quem declara a fila**: o `work`, de forma idempotente ao subir, já como **quorum queue** (`x-queue-type: quorum`), o tipo decidido no [ADR 0004](../adr/0004-application-owned-retry.md). Os demais argumentos (dead-letter, `delivery-limit`, delayed retry) e a fila `bulk` são de `direct-message`, `delivery-guarantees` e `flows`. Antes da `v2.0.0` não sai release, então só um volume de dev pode guardar uma fila declarada por esta spec, e `docker compose down -v` o limpa.
-- **Env do v1**: o `work` continua lendo `RESEND_API_KEY` e `EMAIL_FROM` do ambiente, no `cmd/main.go`, e monta com elas a configuração de Channel que o dispatcher do v1 passa ao Resend (o adapter não lê env var, ver [`channels`](channels.md#fluxo-v1-até-direct-message)), contra o [ADR 0002](../adr/0002-api-managed-configuration.md), só até `direct-message`, que remove as duas do código e do `.env.example`. O `work` não falha no boot sem elas: o Resend recusa o envio, e a mensagem cai como hoje.
-- **Log**: troca o logger de arquivo por `slog`. Recebida, entregue ou recusada vira uma linha com o `channel` e o erro, **sem** o corpo da mensagem: o v1 logava o payload inteiro, com endereços de e-mail.
-- **SIGTERM**: o `work` cancela o consumo, termina a mensagem em andamento (entrega e ack ou nack) e sai dentro dos 30 s de grace. A semântica completa, com Deliveries e `nack` com requeue, é de `direct-message`.
-- **Publicar em dev**: saem `make publish` e `make peek`. Até a rota de publicação de `direct-message`, a publicação manual de dev passa pelo management em `http://localhost:15672`.
+- **Publicar em dev**: pela API, `POST /v1/direct-messages` (`curl` no README), ou direto na fila com o `payload.json`. Saíram `make publish` e `make peek`.
 
 ## Loop de dev e `Makefile`
 
@@ -276,7 +271,6 @@ Depois desta spec:
 | `RABBITMQ_BROKER_URL` | opcional: sobrescreve a URL que o `compose.yml` monta, para um RabbitMQ gerenciado. A `DATABASE_URL` não vai no `.env`: o `compose.yml` a monta, porque o Postgres é sempre o interno |
 | `MESSAGES_QUEUE` | nome da fila (padrão `messages`) |
 | `LOG_LEVEL` | nível do `slog` (padrão `info`) |
-| `RESEND_API_KEY`, `EMAIL_FROM` | só o v1, removidas por `direct-message` |
 
 As specs seguintes acrescentam as suas: `TELEMETRY_ADDR` (`telemetry`), `HISTORY_RETENTION_DAYS` (`direct-message`), `CREDENTIALS_KEY`/`CREDENTIALS_KEY_PREVIOUS` e `FAKE_PROVIDER_ENABLED` (`channels`), e `BROKER`, `COMPOSE_FILE`, `REDIS_PASSWORD` e `REDIS_URL` (`redis-broker`, que também tira o `rabbitmq` do `compose.yml` e põe cada broker num arquivo Compose próprio).
 

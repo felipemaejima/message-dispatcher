@@ -22,12 +22,14 @@ func init() { gin.SetMode(gin.ReleaseMode) } // no debug lines in the JSON log
 
 // Services is what the API calls.
 type Services struct {
-	Keys        ports.Keys // authenticates every request outside the open routes
-	Projects    *application.Projects
-	ProjectKeys *application.ProjectKeys
-	AuditLog    ports.AuditLog
-	Channels    *application.Channels
-	Notifiers   map[string]ports.Notifier // the Provider registry, keyed by Provider name
+	Keys          ports.Keys // authenticates every request outside the open routes
+	Projects      *application.Projects
+	ProjectKeys   *application.ProjectKeys
+	AuditLog      ports.AuditLog
+	Channels      *application.Channels
+	Notifiers     map[string]ports.Notifier // the Provider registry, keyed by Provider name
+	Publisher     ports.Publisher           // the broker POST /v1/direct-messages publishes to
+	HistoryReader ports.HistoryReader
 }
 
 // New returns the API handler.
@@ -55,6 +57,13 @@ func router(logger *slog.Logger, s Services) *gin.Engine {
 	channels.PATCH("/:name", patchChannel(s.Channels))
 	channels.DELETE("/:name", deleteChannel(s.Channels))
 	v1.GET("/providers", authenticate(s.Keys), projectKeyCovering(domain.ScopeManage), listProviders(s.Notifiers))
+	v1.POST("/direct-messages", authenticate(s.Keys), projectKeyCovering(domain.ScopePublish), createDirectMessage(s.Publisher))
+	v1.GET("/publications/:id", authenticate(s.Keys), projectKeyCovering(domain.ScopePublish, domain.ScopeManage), getPublication(s.HistoryReader))
+	v1.GET("/publications/:id/deliveries", authenticate(s.Keys), projectKeyCovering(domain.ScopePublish, domain.ScopeManage), listPublicationDeliveries(s.HistoryReader))
+	v1.GET("/deliveries", authenticate(s.Keys), projectKeyCovering(domain.ScopeManage), listDeliveries(s.HistoryReader))
+	v1.GET("/deliveries/:id", authenticate(s.Keys), projectKeyCovering(domain.ScopePublish, domain.ScopeManage), getDelivery(s.HistoryReader))
+	v1.GET("/rejected-publications", authenticate(s.Keys), projectKeyCovering(domain.ScopePublish, domain.ScopeManage),
+		listRejectedPublications(s.HistoryReader))
 	r.NoRoute(handle(func(*gin.Context) error { return newProblem(http.StatusNotFound, slugNotFound, "") }))
 	return r
 }
@@ -178,16 +187,11 @@ func createProject(projects *application.Projects) gin.HandlerFunc {
 func listAuditLog(audit ports.AuditLog) gin.HandlerFunc {
 	return handle(func(c *gin.Context) error {
 		k, _ := principal(c)
-		f := ports.AuditFilter{Project: k.Project, To: time.Now(), ResourceType: c.Query("resource_type"),
+		f := ports.AuditFilter{Project: k.Project, ResourceType: c.Query("resource_type"),
 			ResourceID: c.Query("resource_id"), ActorID: c.Query("actor_id")}
 		var err error
-		if f.From, err = time.Parse(time.RFC3339, c.Query("from")); err != nil {
-			return newProblem(http.StatusBadRequest, slugValidation, "from is required, in RFC 3339")
-		}
-		if s := c.Query("to"); s != "" {
-			if f.To, err = time.Parse(time.RFC3339, s); err != nil {
-				return newProblem(http.StatusBadRequest, slugValidation, "to must be RFC 3339")
-			}
+		if f.From, f.To, err = period(c); err != nil {
+			return err
 		}
 		f.After = ports.AuditPosition{OccurredAt: f.To, ID: math.MaxInt64} // before every row of the interval
 		limit, err := readPage(c, &f.After)

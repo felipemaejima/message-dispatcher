@@ -3,6 +3,7 @@ package http
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
@@ -58,11 +59,16 @@ func onlyInstanceKey(c *gin.Context) {
 }
 
 // projectKeyCovering, after authenticate, answers 403 to an Instance key and to a
-// Project key whose scope does not cover scope.
-func projectKeyCovering(scope domain.Scope) gin.HandlerFunc {
+// Project key whose scope covers none of scopes.
+func projectKeyCovering(scopes ...domain.Scope) gin.HandlerFunc {
+	names := make([]string, len(scopes))
+	for i, s := range scopes {
+		names[i] = string(s)
+	}
+	detail := "this route takes a Project key with scope " + strings.Join(names, " or ")
 	return func(c *gin.Context) {
-		if k, ok := principal(c); !ok || k.IsInstanceKey() || !k.Scope.Covers(scope) {
-			abort(c, newProblem(http.StatusForbidden, slugForbidden, "this route takes a Project key with scope "+string(scope)))
+		if k, ok := principal(c); !ok || k.IsInstanceKey() || !slices.ContainsFunc(scopes, k.Scope.Covers) {
+			abort(c, newProblem(http.StatusForbidden, slugForbidden, detail))
 		}
 	}
 }

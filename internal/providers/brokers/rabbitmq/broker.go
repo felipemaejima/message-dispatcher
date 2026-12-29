@@ -1,0 +1,204 @@
+// Package rabbitmq is the RabbitMQ adapter of the Publisher and Consumer ports:
+// amqp091-go stays inside this folder.
+package rabbitmq
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"time"
+
+	"github.com/felipemaejima/message-dispatcher/internal/domain"
+	"github.com/felipemaejima/message-dispatcher/internal/ports"
+	amqp "github.com/rabbitmq/amqp091-go"
+)
+
+// prefetch is how many messages a replica handles at once, one goroutine each.
+// ponytail: constante de partida; calibrar no cenário S1 do benchmark.
+const prefetch = 100
+
+// ReasonHeader carries the dead-letter reason on a message in <queue>.dead.
+const ReasonHeader = "x-dispatcher-reason"
+
+// Broker is one connection per process to RabbitMQ, on the queue and its
+// dead-letter queue: the Publisher of serve and the Consumer of work.
+type Broker struct {
+	url   string
+	queue string
+
+	mu   sync.Mutex
+	conn *amqp.Connection
+}
+
+var (
+	_ ports.Publisher = (*Broker)(nil)
+	_ ports.Consumer  = (*Broker)(nil)
+)
+
+// Dial opens the connection and declares the topology, idempotently: queue and
+// queue.dead, both quorum, the first dead-lettering to the second. Without the
+// broker it fails, and the process does not start.
+func Dial(url, queue string) (*Broker, error) {
+	b := &Broker{url: url, queue: queue}
+	conn, err := b.connection()
+	if err != nil {
+		return nil, err
+	}
+	ch, err := conn.Channel()
+	if err != nil {
+		return nil, err
+	}
+	defer ch.Close()
+	// The delivery-limit is the quorum default (20) until delivery-guarantees.
+	if _, err := ch.QueueDeclare(queue+".dead", true, false, false, false, amqp.Table{"x-queue-type": "quorum"}); err != nil {
+		return nil, err
+	}
+	_, err = ch.QueueDeclare(queue, true, false, false, false, amqp.Table{"x-queue-type": "quorum",
+		"x-dead-letter-exchange": "", "x-dead-letter-routing-key": queue + ".dead"})
+	return b, err
+}
+
+// Close closes the connection.
+func (b *Broker) Close() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.conn == nil {
+		return nil
+	}
+	return b.conn.Close()
+}
+
+// connection is the open connection, reopened when it dropped.
+func (b *Broker) connection() (*amqp.Connection, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.conn != nil && !b.conn.IsClosed() {
+		return b.conn, nil
+	}
+	// 10 s for dial and handshake, so a SIGTERM during boot still exits within the 30 s grace.
+	conn, err := amqp.DialConfig(b.url, amqp.Config{Locale: "en_US", Dial: amqp.DefaultDial(10 * time.Second)})
+	if err != nil {
+		return nil, err
+	}
+	b.conn = conn
+	return conn, nil
+}
+
+// Publish puts body on the queue, persistent, and waits for the broker's
+// confirm: an error if there is no route, the confirm is negative or ctx ends.
+// A dropped connection is reopened first.
+func (b *Broker) Publish(ctx context.Context, body []byte) error {
+	return b.publish(ctx, b.queue, body, nil)
+}
+
+// publish sends with mandatory on a channel of its own, so a basic.return is
+// this message's.
+// ponytail: um channel AMQP por publish; pool de channels se o benchmark acusar.
+func (b *Broker) publish(ctx context.Context, queue string, body []byte, headers amqp.Table) error {
+	conn, err := b.connection()
+	if err != nil {
+		return err
+	}
+	ch, err := conn.Channel()
+	if err != nil {
+		return err
+	}
+	defer ch.Close()
+	if err := ch.Confirm(false); err != nil {
+		return err
+	}
+	returns := ch.NotifyReturn(make(chan amqp.Return, 1))
+	confirm, err := ch.PublishWithDeferredConfirmWithContext(ctx, "", queue, true, false, amqp.Publishing{
+		ContentType: "application/json", DeliveryMode: amqp.Persistent, Headers: headers, Body: body})
+	if err != nil {
+		return err
+	}
+	acked, err := confirm.WaitContext(ctx)
+	switch {
+	case err != nil:
+		return err
+	case !acked:
+		return errors.New("rabbitmq: publish not confirmed")
+	}
+	// The broker sends basic.return before the basic.ack of the same message.
+	select {
+	case r := <-returns:
+		return errors.New("rabbitmq: publish returned: " + r.ReplyText)
+	default:
+		return nil
+	}
+}
+
+// Consume runs up to prefetch handlers at once, each message on its own
+// goroutine, and applies each outcome with its own ack. When ctx ends it
+// cancels the consumer and waits for the handlers; when the connection drops,
+// the handlers get the same cancellation, the broker requeues the unacked, and
+// Consume returns an error once they finish.
+// ponytail: work sai e o restart reconecta; reconectar no adapter se o restart pesar.
+func (b *Broker) Consume(ctx context.Context, handler func(ctx context.Context, body []byte) domain.Outcome) error {
+	conn, err := b.connection()
+	if err != nil {
+		return err
+	}
+	ch, err := conn.Channel()
+	if err != nil {
+		return err
+	}
+	defer ch.Close() // requeues what was prefetched and not handed out
+	if err := ch.Qos(prefetch, 0, false); err != nil {
+		return err
+	}
+	const tag = "dispatcher"
+	deliveries, err := ch.Consume(b.queue, tag, false, false, false, false, nil)
+	if err != nil {
+		return err
+	}
+	closed := conn.NotifyClose(make(chan *amqp.Error, 1))
+	handlers, stop := context.WithCancel(ctx)
+	defer stop()
+	var wg sync.WaitGroup
+	var lost error
+loop:
+	for {
+		if ctx.Err() != nil { // checked first: select picks at random when a message is also ready
+			ch.Cancel(tag, false)
+			break loop
+		}
+		select {
+		case <-ctx.Done():
+			ch.Cancel(tag, false)
+			break loop
+		case err := <-closed:
+			lost = errors.Join(errors.New("rabbitmq: connection lost"), err)
+			break loop
+		case d, ok := <-deliveries:
+			if !ok {
+				lost = errors.New("rabbitmq: consumer closed")
+				break loop
+			}
+			wg.Go(func() { b.apply(d, handler(handlers, d.Body)) })
+		}
+	}
+	stop()
+	wg.Wait()
+	return lost
+}
+
+// apply acks, requeues, or publishes to queue.dead with the reason and acks
+// once that is confirmed: if it is not, the message goes back by requeue.
+func (b *Broker) apply(d amqp.Delivery, out domain.Outcome) {
+	switch out.Kind {
+	case domain.OutcomeAck:
+		d.Ack(false)
+	case domain.OutcomeDeadLetter:
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if b.publish(ctx, b.queue+".dead", d.Body, amqp.Table{ReasonHeader: string(out.Reason)}) != nil {
+			d.Nack(false, true)
+			return
+		}
+		d.Ack(false)
+	default:
+		d.Nack(false, true)
+	}
+}

@@ -3,6 +3,7 @@ package domain
 import (
 	"maps"
 	"slices"
+	"strings"
 )
 
 // FieldKind is the type a Provider declares for a field: string, number and
@@ -85,4 +86,32 @@ func (k FieldKind) holds(v any) bool {
 		return k == KindBoolean
 	}
 	return false
+}
+
+// lineBreaks are what a line field loses before the Provider gets it.
+var lineBreaks = strings.NewReplacer("\r", "", "\n", "")
+
+// CheckContent holds a Channel's content in a Publication against the declared
+// content fields: every value a string, every field declared, every required
+// one present and not empty. It returns the content to send, with CR and LF
+// removed from line fields, and false when the Provider refuses it.
+func (p ProviderFields) CheckContent(content map[string]any) (map[string]string, bool) {
+	out := map[string]string{}
+	for name, v := range content {
+		s, ok := v.(string)
+		i := slices.IndexFunc(p.Content, func(f Field) bool { return f.Name == name })
+		if !ok || i < 0 {
+			return nil, false
+		}
+		if p.Content[i].Kind == KindLine {
+			s = lineBreaks.Replace(s)
+		}
+		out[name] = s
+	}
+	for _, f := range p.Content {
+		if f.Required && out[f.Name] == "" {
+			return nil, false
+		}
+	}
+	return out, true
 }
