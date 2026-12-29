@@ -94,7 +94,9 @@ func ParseDirectMessage(body []byte) (DirectMessage, error) {
 	switch p, ok := raw["project"].(string); {
 	case raw["project"] == nil:
 		broken("project", "required")
-	case !ok || !ValidProjectSlug(p):
+	case !ok:
+		broken("project", "type")
+	case !ValidProjectSlug(p):
 		broken("project", "pattern")
 	default:
 		m.Project = p
@@ -102,9 +104,11 @@ func ParseDirectMessage(body []byte) (DirectMessage, error) {
 	switch id, ok := raw["id"].(string); {
 	case raw["id"] == nil:
 		broken("id", "required")
+	case !ok:
+		broken("id", "type")
 	default:
 		var err error
-		if m.ID, err = uuid.Parse(id); !ok || err != nil {
+		if m.ID, err = uuid.Parse(id); err != nil {
 			broken("id", "uuid")
 		}
 	}
@@ -117,9 +121,11 @@ func ParseDirectMessage(body []byte) (DirectMessage, error) {
 	switch at, ok := raw["occurred_at"].(string); {
 	case raw["occurred_at"] == nil:
 		broken("occurred_at", "required")
+	case !ok:
+		broken("occurred_at", "type")
 	default:
 		t, err := time.Parse(time.RFC3339Nano, at)
-		if !ok || err != nil {
+		if err != nil {
 			broken("occurred_at", "rfc3339")
 		}
 		m.OccurredAt = t.UTC().Truncate(time.Microsecond)
@@ -205,7 +211,9 @@ func readRecipients(v any, errs FieldErrors) ([]Recipient, FieldErrors) {
 				if !ValidAddressLabel(label) {
 					broken(".addresses."+label, "pattern")
 				}
-				switch a, _ := addresses[label].(string); {
+				switch a, ok := addresses[label].(string); {
+				case addresses[label] != nil && !ok:
+					broken(".addresses."+label, "type")
 				case a == "":
 					broken(".addresses."+label, "required")
 				case strings.ContainsFunc(a, unicode.IsControl): // Postgres text does not even take a NUL

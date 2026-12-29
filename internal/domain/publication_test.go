@@ -193,3 +193,28 @@ func TestSystemRefusedForAnInvalidFieldStillSeesTheProjectAndIDItSent(t *testing
 		t.Errorf("got %+v (%v), want project and id kept beside the error", got, err)
 	}
 }
+
+func TestSystemPublishingAFieldOfTheWrongJSONTypeSeesRuleType(t *testing.T) {
+	body := directMessage(t, func(m map[string]any) {
+		m["project"] = 7
+		m["id"] = 7
+		m["occurred_at"] = 7
+		m["to"] = []any{map[string]any{"external_id": 7, "addresses": map[string]any{"email": 7, "sms": nil}, "attributes": 7, "save": 7}}
+	})
+
+	reason, errs := rejection(t, body)
+
+	want := FieldErrors{
+		{Field: "project", Rule: "type"},
+		{Field: "id", Rule: "type"},
+		{Field: "occurred_at", Rule: "type"},
+		{Field: "to[0].external_id", Rule: "type"},
+		{Field: "to[0].addresses.email", Rule: "type"},
+		{Field: "to[0].addresses.sms", Rule: "required"},
+		{Field: "to[0].attributes", Rule: "type"},
+		{Field: "to[0].save", Rule: "type"},
+	}
+	if reason != ReasonInvalid || !reflect.DeepEqual(errs, want) {
+		t.Errorf("got %q %v,\nwant invalid %v", reason, errs, want)
+	}
+}
