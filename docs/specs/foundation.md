@@ -294,7 +294,6 @@ As specs seguintes acrescentam as suas: `TELEMETRY_ADDR` (`telemetry`), `HISTORY
 | `instance-key`, Projects, Project keys, middleware de auth, `audit_log`, a primeira migration e a configuração do sqlc | `tenancy` |
 | Channels, `GET /providers`, cifragem de credenciais, Provider `fake` e `FAKE_PROVIDER_ENABLED` | `channels` |
 | Envelope v2, `Publisher` com confirms, topologia completa do broker, pasta `brokers/`, histórico e partições, `HISTORY_RETENTION_DAYS` e a remoção do v1 | `direct-message` |
-| Retry, rate limit e `Idempotency-Key` | `delivery-guarantees` |
 | `/metrics`, `/health`, `TELEMETRY_ADDR`, subcomando `healthcheck`, healthchecks de `api`/`worker` e os campos de log | `telemetry` |
 | `bench/compose.bench.yml`, k6 e `make bench` | `benchmark` |
 | Redis Streams, `BROKER`, `COMPOSE_FILE`, `REDIS_PASSWORD`, `REDIS_URL` e um arquivo Compose por broker | `redis-broker` |
