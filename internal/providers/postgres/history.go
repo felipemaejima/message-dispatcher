@@ -128,6 +128,7 @@ type doneAttempt struct {
 
 // observe counts what a committed Record changed; the Project and Channel of
 // an Attempt are its Delivery's, which comes in the same batch.
+// ponytail: a Delivery da Attempt vem no mesmo lote (o handler grava as duas juntas), senão project e channel saem vazios; se um dia não vier, o RETURNING das Attempts junta deliveries por delivery_id.
 func observe(batch domain.HistoryBatch, changed []changedDelivery, done []doneAttempt) {
 	deliveries := make(map[uuid.UUID]domain.DeliveryRecord, len(batch.Deliveries))
 	for _, d := range batch.Deliveries {
@@ -145,7 +146,8 @@ func observe(batch domain.HistoryBatch, changed []changedDelivery, done []doneAt
 	for _, c := range changed {
 		d := deliveries[c.id]
 		deliveriesTotal.WithLabelValues(d.Project, d.Channel, string(c.status), string(c.reason)).Inc()
-		if at, ok := sentAt[c.id]; ok && c.status == domain.StatusSent {
+		// An occurred_at ahead of the worker's clock (up to domain.DaysAhead, or skew) is no latency.
+		if at, ok := sentAt[c.id]; ok && c.status == domain.StatusSent && !at.Before(c.occurredAt) {
 			deliveryLatency.WithLabelValues(d.Project, d.Channel).Observe(at.Sub(c.occurredAt).Seconds())
 		}
 	}
@@ -169,6 +171,7 @@ func recordDeliveries(ctx context.Context, tx pgx.Tx, ds []domain.DeliveryRecord
 		externalIDs[i], addresses[i], statuses[i], reasons[i] = text(d.RecipientExternalID), text(d.Address), string(d.Status), text(string(d.Reason))
 		counts[i], at[i] = int32(d.AttemptCount), d.At
 	}
+	// pgx surfaces the query's error through ForEachRow.
 	rows, _ := tx.Query(ctx, `INSERT INTO deliveries (id, occurred_at, project, publication_id, channel, recipient_external_id,
 			address, status, reason, attempt_count, created_at, updated_at)
 		SELECT id, occurred_at, project, publication_id, channel, recipient_external_id, address, status, reason, attempt_count, at, at
@@ -219,6 +222,7 @@ func recordAttempts(ctx context.Context, tx pgx.Tx, as []domain.AttemptRecord) (
 		messageIDs[i], codes[i] = text(noNUL(a.ProviderMessageID)), text(noNUL(a.ProviderCode))
 		errs[i] = text(truncate(noNUL(a.Error), maxError))
 	}
+	// pgx surfaces the query's error through ForEachRow.
 	rows, _ := tx.Query(ctx, `INSERT INTO attempts (delivery_id, occurred_at, number, started_at, duration_ms, result, provider,
 			provider_message_id, http_status, provider_code, error)
 		SELECT * FROM unnest($1::uuid[], $2::timestamptz[], $3::int[], $4::timestamptz[], $5::bigint[], $6::text[], $7::text[],

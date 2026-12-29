@@ -49,7 +49,10 @@ Um endpoint só, com semântica de readiness. O Compose tem um estado de health 
 - **Broker no `serve`**: o `Publisher` RabbitMQ ganha `Ping(ctx) error` no tipo concreto, fora do port. Com a conexão aberta, devolve nil. Com ela fechada, tenta reabri-la pelo mesmo caminho do publish ([`direct-message`](direct-message.md#topologia)) e devolve o erro se não conseguir. Assim o health também cura a conexão, sem esperar o próximo publish.
 - **Consumer ativo no `work`**: um `atomic.Bool` no `work`, em `cmd/`, ligado logo antes de chamar `Consume` e desligado quando ele retorna. Fica desligado durante o job de partições do boot, durante a pausa por pane de Postgres de [`delivery-guarantees`](delivery-guarantees.md#pausa-por-pane-de-postgres) e depois do SIGTERM. Uma conexão de broker perdida faz o `work` sair ([`direct-message`](direct-message.md#topologia)), então não há checagem de broker à parte.
 - **Sem interface nova**: as checagens são funções montadas no `cmd/main.go` e passadas ao listener como uma lista de (nome, função). O core não sabe do health.
-- O corpo do 503 não traz o texto do erro. A causa vai no log `error` da própria falha.
+- O corpo do 503 não traz o texto do erro. A causa vai no log `error` da própria falha. A falha do `consumer` vem da pausa, que já tem o seu (`consumer paused`); a de `postgres` e `broker`, com o processo ocioso, não teria nenhum, então a checagem a loga ela mesma:
+  - **`health check failed`**, nível `error`, com `check` (o nome em `failing`) e `error`, **uma vez por entrada em falha**: a checagem guarda se a última sondagem falhou, e só a passagem de ok para falha loga. O healthcheck do Compose sonda a cada 10 s, então uma pane loga uma vez, e a próxima, depois de uma sondagem ok, loga de novo. A volta não loga.
+  - **`errNotReady` não loga nem conta como falha**: é a checagem antes de o `cmd/main.go` abrir o pool ou o broker, um estado do boot, não uma pane. Se contasse, a primeira falha real logo depois do boot não seria uma entrada em falha e sairia muda. O `consumer` só falha por `errNotReady`, e não loga.
+  - O log sai quando a função da checagem volta, não no timeout de 1 s do handler: o `pool.Ping` respeita o contexto e volta em 1 s, e o `Ping` do `Publisher` só volta com a discagem, até 10 s depois.
 - **Antes do pool e do broker**: como a porta abre primeiro, as checagens de `postgres` e `broker` falham até o `cmd/main.go` abrir o que elas checam. Um `serve` subindo responde 503 com os dois nomes.
 - **O timeout é do `/health`**: cada checagem roda numa goroutine, e o handler a dá por falha em 1 s mesmo se ela ignorar o contexto. O `Ping` do `Publisher` ignora: a discagem do amqp091-go tem os seus 10 s.
 - **`consumer` depois do SIGTERM**: falha assim que o contexto do `work` acaba, mesmo com o `Consume` ainda terminando o que tinha em mãos.
@@ -116,6 +119,7 @@ Medidas no adapter Postgres do port `History` de [`direct-message`](direct-messa
   - Sem `provider`: a Delivery `failed` por `channel_not_configured` não tem um.
 - **`attempts_total`** e **`attempt_duration_seconds`**: uma unidade por Attempt que saiu de `sending` para um desfecho (`succeeded`/`transient`/`rate_limited`/`permanent`), na segunda transação, com o `provider` da Attempt e a duração gravada em `duration_ms`. A instrução das Attempts também devolve, por `RETURNING`, só as linhas que a sua guarda (`result` ainda `sending`) alterou, e só essas contam. A Attempt que fica em `sending` por crash nunca conta. O `project` e o `channel` da Attempt, que a tabela `attempts` não tem, vêm da Delivery dela no mesmo lote: o handler sempre grava a Attempt junto da sua Delivery.
 - **`delivery_latency_seconds`**: na transição para `sent`, `started_at` + `duration_ms` da Attempt `succeeded` − `occurred_at` da Publication. Os três valores são os gravados, devolvidos pelo `RETURNING` das duas instruções (o `duration_ms` em milissegundos inteiros). É a definição do p99 ponta a ponta do gate do [benchmark](https://github.com/felipemaejima/message-dispatcher/issues/17#issuecomment-8123390791).
+  - **Latência negativa não é observada**: o `occurred_at` pode estar até `domain.DaysAhead` (7) dias à frente e os relógios do integrador e do worker divergem, então o fim da Attempt pode cair antes dele. A amostra sai do histogram (sem levar a 0, que distorceria os buckets baixos), para não puxar o `_sum` nem o p99 do gate. O `deliveries_total` conta o `sent` mesmo assim.
 - **`history_batch_size`**: o número de Deliveries no `Record`. **`history_write_seconds`**: a duração da transação do `Record`.
 - Se o plano B do gravador separado vier, as métricas vão com o adapter.
 
@@ -172,13 +176,13 @@ Histogramas clássicos, com buckets fixos no código:
 ### Cardinalidade
 
 - **Rótulos fechados**: só `project`, `channel`, `provider`, `status`, `reason`, `result`, `outcome`, `version` e, no HTTP, `route`/`method`/`code`. `flows` acrescenta `queue`.
-- Os valores de `status`, `reason`, `result` e `outcome` vêm de enums de `internal/domain`, nunca do texto do Provider.
+- Os valores de `status`, `reason` e `result` vêm de enums de `internal/domain`, e os de `outcome` derivam do `Outcome` do domínio, do seu `Kind` e da sua `Cause` (a [tabela do `Consumer`](#consumer)): `deferred` e `requeued` não têm constante própria. Nunca do texto do Provider.
 - **Nunca são rótulo**: nome de Event, Flow, Template ou Group, `external_id`, Address e qualquer id.
 - O custo aceito é dezenas de Projects × poucos Channels por instância.
 
 ### Backlog
 
-A profundidade das filas fica fora do app: o plugin `rabbitmq_prometheus` (porta 15692) do RabbitMQ. O `/metrics` padrão dele agrega todas as filas, e a profundidade por fila, inclusive a da `.dead`, sai de `/metrics/detailed?family=queue_coarse_metrics`. O README aponta os dois. A porta não é publicada no prod: o Prometheus futuro a alcança pela rede do Compose.
+A profundidade das filas fica fora do app: o plugin `rabbitmq_prometheus` (porta 15692) do RabbitMQ. O `/metrics` padrão dele agrega todas as filas, em `rabbitmq_queue_messages`, sem rótulo, e a profundidade por fila, inclusive a da `.dead`, sai de `/metrics/detailed?family=queue_coarse_metrics`, em `rabbitmq_detailed_queue_messages{vhost,queue}`, como [Poison](#poison) conferiu. O README aponta os dois. A porta não é publicada no prod: o Prometheus futuro a alcança pela rede do Compose.
 
 ## Log
 
@@ -216,9 +220,9 @@ Em nenhum nível:
 | Nível | O quê |
 |---|---|
 | `debug` | request 2xx; Delivery `sent` ou `skipped`; cada Attempt |
-| `info` | boot (com as portas), topologia declarada, desligamento; tick do job de partições que criou ou apagou algo, com as contagens; `rotate-credentials` com as contagens; retomada do consumo depois da pausa; request 4xx; Delivery que vai para `retrying` |
+| `info` | boot (com as portas: `api started` com `addr` e `telemetry_addr`, `worker started` com `queue` e `telemetry_addr`), topologia declarada (`topology declared`, com `queue`, depois do `Dial` do broker em `serve` e `work`), desligamento; tick do job de partições que criou ou apagou algo, com as contagens; `rotate-credentials` com as contagens; retomada do consumo depois da pausa; request 4xx; Delivery que vai para `retrying` |
 | `warn` | Delivery `failed`; dead-letter, com `reason` e, quando existem, `project` e `publication_id`; adiamento por rate limit, com `project` e `channel` |
-| `error` | Postgres ou broker fora, inclusive a pausa por pane de Postgres (uma vez por pausa) e a conexão do broker perdida; credencial que nenhuma chave decifra, com `project` e `channel`; request 5xx |
+| `error` | Postgres ou broker fora, inclusive a checagem do `/health` que passa a falhar (`health check failed`, uma vez por entrada em falha, ver [`/health`](#health)), a pausa por pane de Postgres (uma vez por pausa) e a conexão do broker perdida; credencial que nenhuma chave decifra, com `project` e `channel`; request 5xx |
 
 - Sucesso por unidade só em `debug`. No padrão (`info`), o volume se vê pelas métricas.
 - As linhas de `info`, `warn` e `error` que [`channels`](channels.md#log), [`direct-message`](direct-message.md#log) e [`delivery-guarantees`](delivery-guarantees.md#log) já fixaram ficam como estão: esta tabela as reúne.
@@ -275,6 +279,8 @@ Fora do v2: tracing distribuído (OTel, com o `traceparent` num header do broker
 - Depois de uma Direct message com um Recipient com Address e outro sem, o `/metrics` do `worker` mostra `dispatcher_deliveries_total` com `status="sent"` e com `status="skipped",reason="missing_address"`, e `dispatcher_attempts_total{result="succeeded"}`.
 - Os testes unitários provam:
   - o `/health`: 200 com todas as checagens ok, 503 com os nomes das que falham na ordem da tabela, e o timeout de 1 s numa checagem que trava;
+  - a checagem que falha: uma linha `health check failed` com `check` e `error` por entrada em falha, nenhuma nas sondagens seguintes nem no `errNotReady`, e outra depois de uma sondagem ok;
+  - o `delivery_latency_seconds` não observa a transição para `sent` cujo fim da Attempt cai antes do `occurred_at`;
   - o `healthcheck`: sai com 0 no 200 e com 1 no 503 e sem listener;
   - o `Consumer`, com um canal falso: cada desfecho incrementa o seu `outcome`, o `dead_letter` incrementa `rejected_publications_total` com o `reason`, e o `dead_letter` cujo publish falha conta `requeued` e não conta rejeição;
   - o HTTP: `route` é o template do Gin, e uma rota inexistente vira `unmatched`;

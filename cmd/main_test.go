@@ -594,7 +594,7 @@ func TestComposeProbingAContainerGets0OnlyWhenItsHealthAnswers200(t *testing.T) 
 }
 
 func TestOperatorProbingABootingProcessSeesACheckFailUntilWhatItChecksIsOpen(t *testing.T) {
-	var c lateCheck
+	c := lateCheck{name: "postgres", logger: bareLogger(io.Discard)}
 	if c.check(context.Background()) == nil {
 		t.Error("unset check: nil, want a failure")
 	}
@@ -604,5 +604,32 @@ func TestOperatorProbingABootingProcessSeesACheckFailUntilWhatItChecksIsOpen(t *
 
 	if err := c.check(context.Background()); err != down {
 		t.Errorf("set check: %v, want the function's error", err)
+	}
+}
+
+func TestOperatorSeesAHealthCheckFailureLoggedOncePerOutageWithItsCause(t *testing.T) {
+	var stdout bytes.Buffer
+	c := lateCheck{name: "postgres", logger: bareLogger(&stdout)}
+	c.check(context.Background()) // booting: not ready, not an outage
+	var down error
+	c.set(func(context.Context) error { return down })
+
+	for _, err := range []error{errors.New("connection refused"), errors.New("connection refused"), nil, errors.New("no route to host")} {
+		down = err
+		c.check(context.Background())
+	}
+
+	lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
+	want := []string{
+		`"level":"ERROR","msg":"health check failed","check":"postgres","error":"connection refused"`,
+		`"level":"ERROR","msg":"health check failed","check":"postgres","error":"no route to host"`,
+	}
+	if len(lines) != len(want) {
+		t.Fatalf("log %s, want one error per outage, none while booting", stdout.String())
+	}
+	for i, w := range want {
+		if !strings.Contains(lines[i], w) {
+			t.Errorf("line %s, want %s", lines[i], w)
+		}
 	}
 }
