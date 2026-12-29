@@ -10,9 +10,8 @@ import (
 // Consumer hands each queued message to handler, several at once, and applies
 // the domain.Outcome it returns. When ctx is cancelled it stops consuming,
 // cancels the ctx the handlers got (start no new Provider call) and returns
-// once the last outcome is applied. A domain.RetryPostgres stops consuming too,
-// without cancelling the handlers, which finish as they would, and then
-// returns ErrConsumerPaused.
+// once the last outcome is applied. A domain.RetryPostgres does the same and
+// then returns ErrConsumerPaused.
 type Consumer interface {
 	Consume(ctx context.Context, handler func(ctx context.Context, body []byte) domain.Outcome) error
 }
