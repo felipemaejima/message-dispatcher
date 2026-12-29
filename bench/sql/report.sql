@@ -30,6 +30,14 @@ SELECT min(occurred_at) + :warmup * interval '1 second' AS t0,
        min(occurred_at) + (:warmup + :duration) * interval '1 second' AS t1
 FROM done;
 
+-- O patamar em UTC, no formato do queue.csv, que o run.sh filtra por ele.
+SELECT coalesce(to_char(t0 AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), '') AS plateau_from,
+       coalesce(to_char(t1 AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), '') AS plateau_to
+FROM plateau
+\gset
+\echo plateau_from=:plateau_from
+\echo plateau_to=:plateau_to
+
 SELECT round(count(*) / :duration::numeric, 1) AS arrival_per_s
 FROM done, plateau WHERE done_at >= t0 AND done_at < t1
 \gset
