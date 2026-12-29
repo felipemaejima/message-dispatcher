@@ -44,7 +44,7 @@ type DeliveryStatus string
 
 const (
 	StatusSending  DeliveryStatus = "sending"
-	StatusRetrying DeliveryStatus = "retrying" // from delivery-guarantees
+	StatusRetrying DeliveryStatus = "retrying"
 	StatusSent     DeliveryStatus = "sent"
 	StatusFailed   DeliveryStatus = "failed"
 	StatusSkipped  DeliveryStatus = "skipped"
