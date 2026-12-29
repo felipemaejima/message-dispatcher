@@ -159,7 +159,7 @@ Em `POST /v1/direct-messages`, com a semântica de [Garantias de entrega](https:
 ### Header
 
 - Opcional. De 1 a 255 caracteres ASCII imprimíveis (0x20–0x7E), sem `"` nem `\`. A forma do draft, uma String de Structured Fields entre aspas, tem as aspas removidas antes. A forma crua também vale.
-- Fora da regra: 400 `validation`, com `field` `Idempotency-Key`.
+- Fora da regra: 400 `validation`, com `field` `Idempotency-Key` e `rule` `pattern`, junto com os outros erros do body. O header vazio e o header repetido também estão fora da regra.
 - O escopo é o Project da chave: a mesma chave em dois Projects são duas chaves.
 - **Impressão digital**: SHA-256 do `type` da rota (`direct_message`), um `\x00` e os bytes crus do body. Um body com os mesmos campos em outra ordem é outro body.
 
@@ -184,8 +184,11 @@ PK (`project`, `key`) e índice em `created_at`. O body não é guardado: o repl
 Depois da autenticação, da validação do body (400) e do carimbo candidato com o teste de 1 MiB (413), como em [`direct-message`](direct-message.md#api-post-v1direct-messages):
 1. **Chave nova**: um `INSERT` com o carimbo candidato e `locked_until` = agora + 30 s. Um `ON CONFLICT` substitui a linha só se ela tem mais de 24 h. Inseriu: publica o objeto carimbado.
 2. **Chave viva**: um `UPDATE` toma a trava (`locked_until` = agora + 30 s) se a impressão digital é igual e a trava está livre ou vencida, e devolve o `id` e o `occurred_at` guardados. Tomou: remonta o objeto com eles e publica de novo.
-3. **Não tomou**: impressão digital diferente responde 422; igual, com a trava tomada, responde 409.
-4. **Depois do publish**, com sucesso ou não, a trava é solta (`locked_until` nulo). Se soltar falha, a trava vence sozinha em 30 s.
+3. **Não tomou**: impressão digital diferente responde 422; igual, com a trava tomada, responde 409. Se a linha sumiu entre o `UPDATE` e a leitura que separa os dois casos (o job a apagou na virada das 24 h), responde 409: a repetição entra pelo passo 1.
+4. **Depois do publish**, com sucesso ou não, a trava é solta (`locked_until` nulo), num contexto que sobrevive ao cliente que desistiu. Se soltar falha, a resposta não muda, o erro vai para a linha de log do request, e a trava vence sozinha em 30 s.
+
+- O "agora" das 24 h e dos 30 s é o relógio do processo, passado ao port, como no job de partições.
+- O objeto do replay passa de novo pela validação e pelo teste de 1 MiB: o `occurred_at` guardado pode ter outro número de dígitos que o candidato.
 
 | Caso | Status | `type` |
 |---|---|---|
@@ -208,7 +211,7 @@ Depois da autenticação, da validação do body (400) e do carimbo candidato co
 ### Port e limpeza
 
 - Port em `internal/ports`, implementado em `internal/providers/postgres/`, com o fake em memória dos testes unitários como segunda implementação. Ele toma a chave (passos 1 a 3, devolvendo o carimbo, se é replay, ou um dos dois erros de `internal/domain`) e solta a trava.
-- O job de partições e retenção de [`direct-message`](direct-message.md#job-de-partições-e-retenção), que roda a cada hora sob advisory lock, apaga também as linhas com mais de 24 h, num `DELETE` só, e põe a contagem na linha de log do tick. Uma linha vive no máximo cerca de 25 h. `// ponytail: DELETE único por tick; em lotes se o S8 acusar.`
+- O job de partições e retenção de [`direct-message`](direct-message.md#job-de-partições-e-retenção), que roda a cada hora sob advisory lock, apaga também as linhas com mais de 24 h, num `DELETE` só, e põe a contagem na linha de log do tick (`idempotency_keys_deleted` em `partitions maintained`, que passa a sair também quando só ela é positiva). O `DELETE` vem depois das partições, para que uma falha nele não impeça a criação delas. Uma linha vive no máximo cerca de 25 h. `// ponytail: DELETE único por tick; em lotes se o S8 acusar.`
 - O `Idempotency-Key` não entra no `audit_log`, porque a publicação não é escrita de cadastro.
 
 ## Log
