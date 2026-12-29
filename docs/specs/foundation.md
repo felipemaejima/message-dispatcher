@@ -171,7 +171,7 @@ O `docker-compose.yml` vira dois arquivos. O projeto é open-source: o `compose.
 
 O `Makefile` sempre usa `-f compose.yml -f compose.dev.yml`. O overlay:
 - troca a imagem por `build: .` em `migrate`, `api` e `worker`;
-- publica no localhost o Postgres (5432) e o management (15672);
+- publica no localhost o Postgres (`${POSTGRES_PORT:-5432}`) e o management (`${RABBITMQ_MANAGEMENT_PORT:-15672}`). Com elas e `API_PORT`/`BROKER_PORT`, dois `make up` (worktrees paralelos) sobem lado a lado;
 - usa as credenciais `app`/`app`. O `Makefile` exporta `POSTGRES_PASSWORD` e `RABBITMQ_PASSWORD` com padrão `app`, e `DISPATCHER_VERSION` com padrão `dev` (a tag da imagem construída localmente), quando o `.env` não as define, porque o `${…:?}` do `compose.yml` é avaliado antes do overlay. Um `docker compose up` sem o `Makefile` continua recusando subir sem elas.
 
 O overlay de bench (`bench/compose.bench.yml`) é de `benchmark`, e o `FAKE_PROVIDER_ENABLED` de `channels`.
@@ -270,6 +270,8 @@ Depois desta spec:
 | `API_PORT` | porta da API no host (padrão `8080`) |
 | `API_BIND` | interface em que a API é publicada (padrão `127.0.0.1`) |
 | `BROKER_BIND` | interface em que o AMQP é publicado (padrão `127.0.0.1`) |
+| `BROKER_PORT` | porta do AMQP no host (padrão `5672`) |
+| `POSTGRES_PORT`, `RABBITMQ_MANAGEMENT_PORT` | só no `make up`: portas do Postgres e do management no localhost (padrão `5432` e `15672`) |
 | `POSTGRES_PASSWORD`, `RABBITMQ_PASSWORD` | senhas da infra, vazias no exemplo: o prod recusa subir sem elas, e o `make up` usa `app` |
 | `RABBITMQ_BROKER_URL` | opcional: sobrescreve a URL que o `compose.yml` monta, para um RabbitMQ gerenciado. A `DATABASE_URL` não vai no `.env`: o `compose.yml` a monta, porque o Postgres é sempre o interno |
 | `MESSAGES_QUEUE` | nome da fila (padrão `messages`) |

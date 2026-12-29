@@ -35,7 +35,7 @@ services:
       RABBITMQ_DEFAULT_USER: app
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?defina RABBITMQ_PASSWORD}
     ports:
-      - "${BROKER_BIND:-127.0.0.1}:5672:5672"
+      - "${BROKER_BIND:-127.0.0.1}:${BROKER_PORT:-5672}:5672"
     volumes:
       - rabbitmq:/var/lib/rabbitmq
     healthcheck:

@@ -3,10 +3,10 @@
 services:
   postgres:
     ports:
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
   rabbitmq:
     ports:
-      - "127.0.0.1:15672:15672" # management -> http://localhost:15672
+      - "127.0.0.1:${RABBITMQ_MANAGEMENT_PORT:-15672}:15672" # management -> http://localhost:15672
   migrate:
     build: .
   api:
