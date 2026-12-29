@@ -38,7 +38,7 @@ func NewDirectMessages(history ports.History, projects ports.Projects, channels 
 // route is how a Channel named in content delivers: its Provider, the most
 // Attempts it allows and the content, or the reason all its Deliveries fail.
 type route struct {
-	channel     domain.Channel
+	channel     CachedChannel
 	notifier    ports.Notifier
 	maxAttempts int
 	content     map[string]string
