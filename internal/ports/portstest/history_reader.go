@@ -75,6 +75,30 @@ func (h *History) Delivery(_ context.Context, project string, id uuid.UUID, occu
 	return ports.OnlyOne(found, func(d domain.Delivery) time.Time { return d.OccurredAt })
 }
 
+func (h *History) ListDeliveries(_ context.Context, f ports.DeliveryFilter, limit int) ([]domain.Delivery, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.Err != nil {
+		return nil, h.Err
+	}
+	newestFirst := func(x, y domain.Delivery) int {
+		return cmp.Or(y.OccurredAt.Compare(x.OccurredAt), y.ID.Compare(x.ID))
+	}
+	after := domain.Delivery{ID: f.After.ID, OccurredAt: f.After.OccurredAt}
+	var out []domain.Delivery
+	for _, d := range h.ReadDeliveries {
+		if d.Project == f.Project && !d.OccurredAt.Before(f.From) && d.OccurredAt.Before(f.To) && newestFirst(d.Delivery, after) > 0 &&
+			(f.Status == "" || d.Status == f.Status) && (f.Reason == "" || d.Reason == f.Reason) &&
+			(f.Channel == "" || d.Channel == f.Channel) && (f.Recipient == "" || d.RecipientExternalID == f.Recipient) &&
+			(f.Publication == nil || d.PublicationID == *f.Publication) {
+			d.Attempts = nil
+			out = append(out, d.Delivery)
+		}
+	}
+	slices.SortFunc(out, newestFirst)
+	return out[:min(limit, len(out))], nil
+}
+
 // publication is the only stored Publication id of project at occurredAt; the caller holds mu.
 func (h *History) publication(project string, id uuid.UUID, occurredAt *time.Time) (domain.PublicationRecord, error) {
 	if h.Err != nil {

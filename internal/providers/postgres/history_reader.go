@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"fmt"
 	"time"
 	"uuid"
 
@@ -117,4 +118,37 @@ func scanDelivery(r pgx.CollectableRow) (domain.Delivery, error) {
 	d.ID, d.PublicationID = id.Bytes, publication.Bytes
 	d.RecipientExternalID, d.Address, d.Reason = externalID.String, address.String, domain.DeliveryReason(reason.String)
 	return d, err
+}
+
+func (h *History) ListDeliveries(ctx context.Context, f ports.DeliveryFilter, limit int) ([]domain.Delivery, error) {
+	query := `SELECT ` + deliveryColumns + ` FROM deliveries
+		WHERE project = $1 AND occurred_at >= $2 AND occurred_at < $3 AND (occurred_at, id) < ($4, $5)`
+	args := []any{f.Project, f.From, f.To, f.After.OccurredAt, pgUUID(f.After.ID)}
+	// Each filter goes in only when given, so the planner picks the index of the
+	// one at hand: deliveries_recipient, deliveries_publication or deliveries_period.
+	where := func(column string, value any) {
+		args = append(args, value)
+		query += fmt.Sprintf(` AND %s = $%d`, column, len(args))
+	}
+	if f.Status != "" {
+		where("status", string(f.Status))
+	}
+	if f.Reason != "" {
+		where("reason", string(f.Reason))
+	}
+	if f.Channel != "" {
+		where("channel", f.Channel)
+	}
+	if f.Recipient != "" {
+		where("recipient_external_id", f.Recipient)
+	}
+	if f.Publication != nil {
+		where("publication_id", pgUUID(*f.Publication))
+	}
+	args = append(args, limit)
+	rows, err := h.pool.Query(ctx, query+fmt.Sprintf(` ORDER BY occurred_at DESC, id DESC LIMIT $%d`, len(args)), args...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, scanDelivery)
 }

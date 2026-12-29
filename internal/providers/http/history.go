@@ -2,7 +2,9 @@ package http
 
 import (
 	"net/http"
+	"strings"
 	"time"
+	"unicode/utf8"
 	"uuid"
 
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
@@ -25,6 +27,7 @@ func lookup(c *gin.Context) (uuid.UUID, *time.Time, error) {
 	if err != nil {
 		return id, nil, newProblem(http.StatusBadRequest, slugValidation, "occurred_at must be RFC 3339")
 	}
+	at = at.UTC().Truncate(time.Microsecond) // what timestamptz stores
 	return id, &at, nil
 }
 
@@ -158,6 +161,56 @@ func getDelivery(history ports.HistoryReader) gin.HandlerFunc {
 			delivery
 			Attempts []attempt `json:"attempts"`
 		}{newDelivery(d), attempts})
+		return nil
+	})
+}
+
+// listDeliveries is GET /v1/deliveries: the page of the Deliveries of the key's
+// Project that occurred within [from, to), newest first.
+func listDeliveries(history ports.HistoryReader) gin.HandlerFunc {
+	return handle(func(c *gin.Context) error {
+		k, _ := principal(c)
+		f := ports.DeliveryFilter{Project: k.Project, To: time.Now()}
+		var err error
+		if f.From, err = time.Parse(time.RFC3339, c.Query("from")); err != nil {
+			return newProblem(http.StatusBadRequest, slugValidation, "from is required, in RFC 3339")
+		}
+		if s := c.Query("to"); s != "" {
+			if f.To, err = time.Parse(time.RFC3339, s); err != nil {
+				return newProblem(http.StatusBadRequest, slugValidation, "to must be RFC 3339")
+			}
+		}
+		f.Status, f.Reason = domain.DeliveryStatus(c.Query("status")), domain.DeliveryReason(c.Query("reason"))
+		f.Channel, f.Recipient = c.Query("channel"), c.Query("recipient")
+		// text refuses a NUL and invalid UTF-8: nothing holds them, and Postgres would answer an error.
+		if filters := string(f.Status) + string(f.Reason) + f.Channel + f.Recipient; strings.ContainsRune(filters, 0) || !utf8.ValidString(filters) {
+			return newProblem(http.StatusBadRequest, slugValidation, "a filter must be UTF-8 without NUL")
+		}
+		if s := c.Query("publication"); s != "" {
+			id, err := uuid.Parse(s)
+			if err != nil {
+				return newProblem(http.StatusBadRequest, slugValidation, "publication must be a UUID")
+			}
+			f.Publication = &id
+		}
+		f.After = ports.DeliveryPosition{OccurredAt: f.To, ID: uuid.Max()} // before every row of the interval
+		limit, err := readPage(c, &f.After)
+		if err != nil {
+			return err
+		}
+		rows, err := history.ListDeliveries(c.Request.Context(), f, limit+1)
+		if err != nil {
+			return err
+		}
+		items := make([]delivery, len(rows))
+		for i, d := range rows {
+			items[i] = newDelivery(d)
+		}
+		p, err := newPage(c, items, limit, func(d delivery) any { return ports.DeliveryPosition{OccurredAt: d.OccurredAt, ID: d.ID} })
+		if err != nil {
+			return err
+		}
+		c.JSON(http.StatusOK, p)
 		return nil
 	})
 }

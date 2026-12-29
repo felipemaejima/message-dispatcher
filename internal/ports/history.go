@@ -38,6 +38,28 @@ type HistoryReader interface {
 	PublicationDeliveries(ctx context.Context, project string, id uuid.UUID, occurredAt *time.Time, after uuid.UUID, limit int) ([]domain.Delivery, error)
 	// Delivery returns the Delivery id with its Attempts.
 	Delivery(ctx context.Context, project string, id uuid.UUID, occurredAt *time.Time) (domain.Delivery, error)
+	// ListDeliveries returns up to limit Deliveries of filter, without their
+	// Attempts, newest first by (occurred_at, id), starting after filter.After.
+	ListDeliveries(ctx context.Context, filter DeliveryFilter, limit int) ([]domain.Delivery, error)
+}
+
+// DeliveryFilter picks the Deliveries of Project with From <= occurred_at < To;
+// each other field, when not zero, must equal the Delivery's.
+type DeliveryFilter struct {
+	Project     string
+	From, To    time.Time
+	Status      domain.DeliveryStatus
+	Reason      domain.DeliveryReason
+	Channel     string
+	Recipient   string           // the external_id
+	Publication *uuid.UUID       // the publication_id
+	After       DeliveryPosition // (To, uuid.Max) on the first page
+}
+
+// DeliveryPosition is a Delivery's place in the order, the keyset of the cursor.
+type DeliveryPosition struct {
+	OccurredAt time.Time `json:"occurred_at"`
+	ID         uuid.UUID `json:"id"`
 }
 
 // RejectedFilter picks the rejections of Project with From <= received_at < To.
