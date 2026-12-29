@@ -20,4 +20,6 @@ RETURNING publication_id, occurred_at;
 SELECT fingerprint FROM idempotency_keys WHERE project = $1 AND key = $2;
 
 -- name: ReleaseIdempotencyKey :exec
-UPDATE idempotency_keys SET locked_until = NULL WHERE project = $1 AND key = $2;
+-- Only the lock this request wrote: one a later request retook after it expired stays.
+UPDATE idempotency_keys SET locked_until = NULL
+WHERE project = sqlc.arg(project) AND key = sqlc.arg(key) AND locked_until = sqlc.arg(locked_until);

@@ -68,11 +68,29 @@ func TestIntegratedSystemRepeatingAPostGetsTheStoredStampOnceTheLockIsFreeOrExpi
 		t.Errorf("com a trava vencida: %s at %s, replayed %v, %v; quer o carimbo guardado %s at %s", id, occurredAt, replayed, err, first.ID, first.OccurredAt)
 	}
 
-	if err := keys.Release(ctx, "acme", "order-42"); err != nil {
+	if err := keys.Release(ctx, "acme", "order-42", t0.Add(31*time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, replayed, err := keys.Take(ctx, request("order-42", "body"), t0.Add(32*time.Second)); err != nil || !replayed {
 		t.Errorf("com a trava solta: replayed %v, %v; quer o replay", replayed, err)
+	}
+}
+
+func TestIntegratedSystemWhosePostOutlivedItsLockDoesNotFreeTheLockARepetitionRetook(t *testing.T) {
+	keys, _ := idempotencyKeysOn(t)
+	ctx := context.Background()
+	t0 := time.Now()
+	keys.Take(ctx, request("order-42", "body"), t0)
+	if _, _, replayed, err := keys.Take(ctx, request("order-42", "body"), t0.Add(31*time.Second)); err != nil || !replayed {
+		t.Fatalf("retomada da trava vencida: replayed %v, %v", replayed, err)
+	}
+
+	if err := keys.Release(ctx, "acme", "order-42", t0); err != nil { // the first request ends past its 30 s
+		t.Fatal(err)
+	}
+
+	if _, _, _, err := keys.Take(ctx, request("order-42", "body"), t0.Add(32*time.Second)); !errors.Is(err, domain.ErrIdempotencyKeyInFlight) {
+		t.Errorf("com a trava da repetição: %v, quer em voo", err)
 	}
 }
 
@@ -88,7 +106,7 @@ func TestIntegratedSystemReusingAKeyAfter24HoursPublishesANewPublication(t *test
 	if err != nil || replayed || id != second.ID {
 		t.Fatalf("depois de 24 h: %s, replayed %v, %v; quer a chave nova com %s", id, replayed, err, second.ID)
 	}
-	keys.Release(ctx, "acme", "order-42")
+	keys.Release(ctx, "acme", "order-42", t0.Add(24*time.Hour+time.Second))
 	if id, _, replayed, err := keys.Take(ctx, request("order-42", "other body"), t0.Add(24*time.Hour+2*time.Second)); err != nil || !replayed || id != second.ID {
 		t.Errorf("replay da nova: %s, replayed %v, %v; quer %s", id, replayed, err, second.ID)
 	}

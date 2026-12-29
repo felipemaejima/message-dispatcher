@@ -43,7 +43,9 @@ func (s *IdempotencyKeys) Take(_ context.Context, k ports.IdempotencyKey, _ time
 	return stored.ID, stored.OccurredAt, true, nil
 }
 
-func (s *IdempotencyKeys) Release(_ context.Context, project, key string) error {
+// Release frees the lock whatever takenAt: without the 30 s, no other request
+// retakes a held lock.
+func (s *IdempotencyKeys) Release(_ context.Context, project, key string, _ time.Time) error {
 	if stored, ok := s.Stored[[2]string{project, key}]; ok {
 		stored.Locked = false
 	}

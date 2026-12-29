@@ -61,6 +61,8 @@ func (s *IdempotencyKeys) Take(ctx context.Context, k ports.IdempotencyKey, now 
 	return uuid.UUID{}, time.Time{}, false, domain.ErrIdempotencyKeyInFlight
 }
 
-func (s *IdempotencyKeys) Release(ctx context.Context, project, key string) error {
-	return db.New(s.pool).ReleaseIdempotencyKey(ctx, db.ReleaseIdempotencyKeyParams{Project: project, Key: key})
+// Release frees the lock only if locked_until is still the one Take wrote at takenAt.
+func (s *IdempotencyKeys) Release(ctx context.Context, project, key string, takenAt time.Time) error {
+	return db.New(s.pool).ReleaseIdempotencyKey(ctx, db.ReleaseIdempotencyKeyParams{Project: project, Key: key,
+		LockedUntil: timestamptz(takenAt.Add(idempotencyLock))})
 }

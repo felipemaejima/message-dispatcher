@@ -99,8 +99,9 @@ func createDirectMessage(publisher ports.Publisher, idempotencyKeys ports.Idempo
 			fingerprint := sha256.Sum256(append([]byte(domain.TypeDirectMessage+"\x00"), raw...))
 			var id uuid.UUID
 			var occurredAt time.Time
+			takenAt := time.Now()
 			id, occurredAt, replayed, err = idempotencyKeys.Take(c.Request.Context(), ports.IdempotencyKey{Project: k.Project, Key: key,
-				Fingerprint: fingerprint[:], ID: m.ID, OccurredAt: m.OccurredAt}, time.Now())
+				Fingerprint: fingerprint[:], ID: m.ID, OccurredAt: m.OccurredAt}, takenAt)
 			if err != nil {
 				return err
 			}
@@ -108,7 +109,7 @@ func createDirectMessage(publisher ports.Publisher, idempotencyKeys ports.Idempo
 			defer func() {
 				ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), publishTimeout)
 				defer cancel()
-				if err := idempotencyKeys.Release(ctx, k.Project, key); err != nil {
+				if err := idempotencyKeys.Release(ctx, k.Project, key, takenAt); err != nil {
 					_ = c.Error(err)
 				}
 			}()
