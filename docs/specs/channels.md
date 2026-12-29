@@ -53,10 +53,11 @@ type Notifier interface {
 
 ### `Fields`: o que o Provider declara
 
-`domain.ProviderFields` traz três listas, com os tipos em `internal/domain`:
+`domain.ProviderFields` traz três listas e um máximo, com os tipos em `internal/domain`:
 
 - `Settings` e `Credentials`: campos com `name`, `kind` (`string`, `number` ou `boolean`) e `required`;
-- `Content`: campos com `name`, `kind` (`html`, `text` ou `line`) e `required`, como decidido em [Templates](https://github.com/felipemaejima/message-dispatcher/issues/15#issuecomment-8121902503).
+- `Content`: campos com `name`, `kind` (`html`, `text` ou `line`) e `required`, como decidido em [Templates](https://github.com/felipemaejima/message-dispatcher/issues/15#issuecomment-8121902503);
+- `MaxAttempts int`: o máximo de Attempts por Delivery, de 0 a 8, com 0 significando o padrão de 8 ([Máximo de Attempts](delivery-guarantees.md#máximo-de-attempts)). O registro de `cmd/main.go` recusa outro valor, e o processo não sobe. O Resend e o `fake` declaram 0, e o campo não aparece em `GET /v1/providers`.
 
 Os campos de conteúdo são declarados e expostos aqui. Quem os confere é `direct-message` (o `content` da Direct message, no worker) e `templates` (no cadastro e no envio).
 
@@ -260,7 +261,7 @@ O v1 saiu em [`direct-message`](direct-message.md#remoção-do-v1), com `RESEND_
 | Recusar (409, extensão `templates`) apagar um Channel declarado pela versão atual de um Template não apagado, ou repontá-lo quando essa versão não passa no Provider novo | `templates` |
 | Conferir o conteúdo contra os campos declarados: Template no cadastro e no envio | `templates` |
 | Conferir o `content` da Direct message no worker, `Send` com a Delivery e o retorno classificado, ligar o cache, `channel_not_configured`, pool do `work` e remoção de `RESEND_API_KEY`/`EMAIL_FROM` | `direct-message` |
-| Token bucket por Channel a partir do `rate_limit`, e máximo de Attempts próprio do Provider | `delivery-guarantees` |
+| Token bucket por Channel a partir do `rate_limit` | `delivery-guarantees` |
 | Campos fixos e níveis de log, métricas com o rótulo `provider` | `telemetry` |
 | Segredo de webhook em `credentials`, `ParseReports` e a rota de webhook | `delivery-reports` |
 | Chaves de `addresses` do Recipient com a regra de `address_label` | `recipients-groups` |

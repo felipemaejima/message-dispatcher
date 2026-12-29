@@ -178,7 +178,7 @@ O overlay de bench (`bench/compose.bench.yml`) é de `benchmark`, e o `FAKE_PROV
 
 ## Fluxo v1 até `direct-message`
 
-O v1 saiu em [`direct-message`](direct-message.md#remoção-do-v1), com `RESEND_API_KEY`, `EMAIL_FROM` e o `payload.json` antigo. A dead-letter e o SIGTERM do `work` estão em [`direct-message`](direct-message.md#port-consumer-v2).
+O v1 saiu em [`direct-message`](direct-message.md#remoção-do-v1), com `RESEND_API_KEY`, `EMAIL_FROM` e o `payload.json` antigo. A dead-letter e o SIGTERM do `work` estão em [`direct-message`](direct-message.md#port-consumer-v2). Os argumentos `x-delivery-limit` e de delayed retry (`x-delayed-retry-type`, `x-delayed-retry-min`, `x-delayed-retry-max`) de `MESSAGES_QUEUE` estão na [Topologia de `delivery-guarantees`](delivery-guarantees.md#topologia).
 
 - **Publicar em dev**: pela API, `POST /v1/direct-messages` (`curl` no README), ou direto na fila com o `payload.json`. Saíram `make publish` e `make peek`.
 

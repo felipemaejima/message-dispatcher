@@ -468,10 +468,24 @@ aparece depois que o worker consome a mensagem.
 | `skipped` `recipient_not_found` | o Recipient só tem `external_id`: o cadastro de Recipients chega com `recipients-groups` |
 | `skipped` `missing_address` | o Recipient não tem Address no rótulo do Channel (`address_label`) |
 | `failed` `provider_rejected` | erro permanente do Provider (no Resend, um 4xx fora o 409 e o 429, inclusive chave errada) |
-| `failed` `attempts_exhausted` | erro transitório ou rate limit (no Resend, 409 de outra chamada em andamento com o mesmo `Idempotency-Key`, 429, 5xx, rede, timeout), ou 8 Attempts gastas: sem retry com atraso até `delivery-guarantees` |
+| `retrying` | erro transitório ou rate limit (no Resend, 409 de outra chamada em andamento com o mesmo `Idempotency-Key`, 429, 5xx, rede, timeout) com Attempts restantes: a Publication volta pela fila e a Delivery é tentada de novo |
+| `failed` `attempts_exhausted` | o mesmo erro na última Attempt, ou uma Delivery achada na volta com as Attempts já gastas |
+
+**Retry.** Cada Delivery tem até 8 Attempts, ou menos se o Provider declarar um máximo menor
+(o Resend e o `fake` ficam nas 8). Uma Delivery que foi para `retrying` (log `info`
+`delivery retrying`) faz a Publication voltar à fila com atraso crescente: 2, 4, …, 14 min
+entre as Attempts, cerca de 1 h até o `failed` (log `warn` `delivery failed`). Na volta, as
+Deliveries finais não são tocadas e as `retrying` ganham uma Attempt nova. Vale o máximo do
+Provider atual do Channel: um Channel repontado para um Provider de máximo menor termina na
+volta seguinte as Deliveries que já passaram dele. Uma Delivery que esgota as Attempts não
+manda a Publication para a `.dead`: ela leva `ack` quando todas ficam finais, e quem quiser
+reenviar publica de novo. A `.dead` recebe, além das recusas acima, a mensagem devolvida mais
+de 20 vezes por `reject` (o `delivery-limit`, com `x-death` `delivery_limit`): um poison que
+derruba o worker repetidamente.
 
 Um campo de uma linha (`subject`) chega ao Provider sem CR nem LF. Uma falha do Postgres
-devolve a mensagem à fila (log `error`), e ela volta na hora. O histórico guarda desfechos,
+devolve a mensagem à fila (log `error`), e, como toda mensagem devolvida, ela espera pelo
+menos 2 min antes de voltar. O histórico guarda desfechos,
 nunca conteúdo: `publications`, `deliveries` (com o Address usado no envio), `attempts` (com o
 status HTTP, o código e a mensagem do Provider, até 1 KiB) e `rejected_publications`, cada
 uma particionada por dia UTC.
@@ -536,8 +550,9 @@ não há busca pelo valor do Address. Sem `from`, com `from`/`to` fora do RFC 33
 
 No SIGTERM, ou se a conexão com o broker cair, o `work` para de consumir e não começa
 chamada nova ao Provider; as em andamento terminam (até os 15 s do Resend) e a segunda
-transação grava o que houve. A Publication com tudo final leva `ack`, e o resto volta à fila
-e é reenviado na reentrega, gastando uma Attempt. Com o broker perdido, o `work` sai com 1
+transação grava o que houve. A Publication com tudo final leva `ack`, e o resto volta à fila,
+espera pelo menos 2 min e é reenviado na reentrega, gastando uma Attempt. Num deploy, o que
+cada `work` tinha em mãos atrasa assim pelo menos 2 min. Com o broker perdido, o `work` sai com 1
 num log `error`, e o Compose o sobe de novo. Nem o Address, nem o `external_id`, nem o
 conteúdo, nem o erro do Provider entram em log.
 
@@ -550,7 +565,8 @@ até vir `null`. O cursor vale só com os mesmos filtros: trocá-los responde 40
 
 Os dados ficam em volumes nomeados e sobrevivem ao `make down`. Para zerar o
 ambiente (por exemplo, quando uma spec nova muda os argumentos da fila e o `work`
-falha com `PRECONDITION_FAILED`, como num volume de antes da dead-letter da Direct message):
+falha com `PRECONDITION_FAILED`, como num volume de antes do delayed retry e do
+`delivery-limit` de `delivery-guarantees`, ou da dead-letter da Direct message):
 
 ```bash
 docker compose -f compose.yml -f compose.dev.yml down -v
