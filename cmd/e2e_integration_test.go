@@ -16,9 +16,24 @@ import (
 	"github.com/felipemaejima/message-dispatcher/internal/providers/postgres"
 )
 
-// call sends body to the API of the make up with key and decodes the answer
-// into out, failing unless the status is want.
-func call(t *testing.T, method, path, key, body string, want int, out any) {
+// call sends body to the API of the make up with key, decodes the answer into
+// out and returns its headers, failing unless the status is want.
+func call(t *testing.T, method, path, key, body string, want int, out any) http.Header {
+	t.Helper()
+	status, header, answer := send(t, method, path, key, body)
+	if status != want {
+		t.Fatalf("%s %s: status %d, body %s, quer %d", method, path, status, answer, want)
+	}
+	if out != nil {
+		if err := json.Unmarshal(answer, out); err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+	}
+	return header
+}
+
+// send sends body to the API of the make up with key.
+func send(t *testing.T, method, path, key, body string) (int, http.Header, []byte) {
 	t.Helper()
 	req, err := http.NewRequest(method, os.Getenv("API_URL")+path, strings.NewReader(body))
 	if err != nil {
@@ -31,14 +46,7 @@ func call(t *testing.T, method, path, key, body string, want int, out any) {
 	}
 	defer resp.Body.Close()
 	answer, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != want {
-		t.Fatalf("%s %s: status %d, body %s, quer %d", method, path, resp.StatusCode, answer, want)
-	}
-	if out != nil {
-		if err := json.Unmarshal(answer, out); err != nil {
-			t.Fatalf("%s %s: %v", method, path, err)
-		}
-	}
+	return resp.StatusCode, resp.Header, answer
 }
 
 // TestSystemPublishingThroughTheAPIGetsItsDirectMessageSentByTheWorkerAndRecorded
@@ -68,32 +76,40 @@ func TestSystemPublishingThroughTheAPIGetsItsDirectMessageSentByTheWorkerAndReco
 	call(t, http.MethodPost, "/v1/projects/"+project+"/keys", instanceKey, `{"scope": "admin"}`, http.StatusCreated, &key)
 	call(t, http.MethodPost, "/v1/channels", key.Key, `{"name": "email", "provider": "fake", "address_label": "email"}`, http.StatusCreated, nil)
 
-	var published struct {
-		ID         string    `json:"id"`
-		OccurredAt time.Time `json:"occurred_at"`
-	}
-	call(t, http.MethodPost, "/v1/direct-messages", key.Key, `{"content": {"email": {"subject": "Oi", "html": "<p>e2e</p>"}},
-		"to": [{"external_id": "u1", "addresses": {"email": "a@b.com"}}, {"addresses": {"sms": "+5511999999999"}}]}`, http.StatusAccepted, &published)
+	location := call(t, http.MethodPost, "/v1/direct-messages", key.Key, `{"content": {"email": {"subject": "Oi", "html": "<p>e2e</p>"}},
+		"to": [{"external_id": "u1", "addresses": {"email": "a@b.com"}}, {"addresses": {"sms": "+5511999999999"}}]}`, http.StatusAccepted, nil).Get("Location")
 
-	deadline := time.Now().Add(15 * time.Second)
-	for {
-		var statuses []string
-		rows, err := pool.Query(ctx, `SELECT status || ' ' || coalesce(reason, '') FROM deliveries
-			WHERE project = $1 AND publication_id = $2 AND occurred_at = $3 ORDER BY 1`, project, published.ID, published.OccurredAt)
-		if err != nil {
-			t.Fatal(err)
+	// The history is eventual: 404 until the worker consumes the Publication.
+	want := `[{"status":"sent","reason":null,"count":1},{"status":"skipped","reason":"missing_address","count":1}]`
+	for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		status, _, answer := send(t, http.MethodGet, location, key.Key, "")
+		var publication struct {
+			DeliveryCounts json.RawMessage `json:"delivery_counts"`
 		}
-		for rows.Next() {
-			var s string
-			rows.Scan(&s)
-			statuses = append(statuses, s)
+		json.Unmarshal(answer, &publication)
+		if status == http.StatusOK && string(publication.DeliveryCounts) == want {
+			break
 		}
-		if want := []string{"sent ", "skipped missing_address"}; slices.Equal(statuses, want) {
-			return
+		if (status != http.StatusOK && status != http.StatusNotFound) || time.Now().After(deadline) {
+			t.Fatalf("GET %s: status %d, body %s, quer 200 com delivery_counts %s", location, status, answer, want)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("deliveries %q, quer sent e skipped missing_address", statuses)
-		}
-		time.Sleep(200 * time.Millisecond)
+	}
+	path, query, _ := strings.Cut(location, "?")
+	type delivery struct{ ID, Status string }
+	var page struct{ Data []delivery }
+	call(t, http.MethodGet, path+"/deliveries?"+query, key.Key, "", http.StatusOK, &page)
+	i := slices.IndexFunc(page.Data, func(d delivery) bool { return d.Status == "sent" })
+	if len(page.Data) != 2 || i < 0 {
+		t.Fatalf("deliveries %+v, quer duas, uma sent", page.Data)
+	}
+	var sent struct {
+		Attempts []struct {
+			Result   string `json:"result"`
+			Provider string `json:"provider"`
+		} `json:"attempts"`
+	}
+	call(t, http.MethodGet, "/v1/deliveries/"+page.Data[i].ID+"?"+query, key.Key, "", http.StatusOK, &sent)
+	if len(sent.Attempts) != 1 || sent.Attempts[0].Result != "succeeded" || sent.Attempts[0].Provider != "fake" {
+		t.Errorf("attempts %+v, quer uma succeeded pelo fake", sent.Attempts)
 	}
 }

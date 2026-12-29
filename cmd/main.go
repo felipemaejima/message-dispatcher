@@ -228,6 +228,7 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 			Channels:    application.NewChannels(channels, registry),
 			Notifiers:   registry,
 			Publisher:   broker,
+			History:     postgres.NewHistory(pool),
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,

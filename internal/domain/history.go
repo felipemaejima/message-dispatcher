@@ -1,0 +1,35 @@
+package domain
+
+import (
+	"time"
+	"uuid"
+)
+
+// PublicationSummary is a stored Publication as the API shows it, with its
+// Deliveries counted by status and reason.
+type PublicationSummary struct {
+	PublicationRecord
+	DeliveryCounts []DeliveryCount
+}
+
+// DeliveryCount is how many Deliveries of a Publication stand at Status and Reason.
+type DeliveryCount struct {
+	Status DeliveryStatus
+	Reason DeliveryReason // "" when none
+	Count  int
+}
+
+// Delivery is a stored Delivery as the API reads it; an empty string is NULL.
+type Delivery struct {
+	ID                  uuid.UUID
+	PublicationID       uuid.UUID
+	OccurredAt          time.Time // the Publication's
+	Channel             string
+	RecipientExternalID string
+	Address             string
+	Status              DeliveryStatus
+	Reason              DeliveryReason
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
+	Attempts            []AttemptRecord // by number; read only with the Delivery by id
+}

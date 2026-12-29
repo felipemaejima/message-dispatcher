@@ -29,6 +29,7 @@ type Services struct {
 	Channels    *application.Channels
 	Notifiers   map[string]ports.Notifier // the Provider registry, keyed by Provider name
 	Publisher   ports.Publisher           // the broker POST /v1/direct-messages publishes to
+	History     ports.HistoryReader
 }
 
 // New returns the API handler.
@@ -57,6 +58,9 @@ func router(logger *slog.Logger, s Services) *gin.Engine {
 	channels.DELETE("/:name", deleteChannel(s.Channels))
 	v1.GET("/providers", authenticate(s.Keys), projectKeyCovering(domain.ScopeManage), listProviders(s.Notifiers))
 	v1.POST("/direct-messages", authenticate(s.Keys), projectKeyCovering(domain.ScopePublish), createDirectMessage(s.Publisher))
+	v1.GET("/publications/:id", authenticate(s.Keys), projectKeyCovering(domain.ScopePublish, domain.ScopeManage), getPublication(s.History))
+	v1.GET("/publications/:id/deliveries", authenticate(s.Keys), projectKeyCovering(domain.ScopePublish, domain.ScopeManage), listPublicationDeliveries(s.History))
+	v1.GET("/deliveries/:id", authenticate(s.Keys), projectKeyCovering(domain.ScopePublish, domain.ScopeManage), getDelivery(s.History))
 	r.NoRoute(handle(func(*gin.Context) error { return newProblem(http.StatusNotFound, slugNotFound, "") }))
 	return r
 }

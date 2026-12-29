@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"runtime/debug"
+	"time"
 
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
 	"github.com/felipemaejima/message-dispatcher/internal/ports"
@@ -24,6 +25,7 @@ const (
 	slugForbidden       slug = "forbidden"
 	slugNotFound        slug = "not-found"
 	slugAlreadyExists   slug = "already-exists"
+	slugAmbiguousID     slug = "ambiguous-id"
 	slugPayloadTooLarge slug = "payload-too-large"
 	slugInvalidConfig   slug = "invalid-configuration"
 	slugInternal        slug = "internal"
@@ -39,6 +41,8 @@ type problem struct {
 	Detail    string             `json:"detail,omitempty"`
 	RequestID string             `json:"request_id"`
 	Errors    domain.FieldErrors `json:"errors,omitempty"`
+	// Candidates are the occurred_at of an ambiguous-id, to repeat the call with.
+	Candidates []time.Time `json:"candidates,omitempty"`
 }
 
 func newProblem(status int, s slug, detail string) problem {
@@ -57,7 +61,7 @@ func (p problem) Error() string { return p.Type + ": " + p.Detail }
 // handle is the only error path of a handler: a problem keeps its status,
 // domain.FieldErrors is a 400 validation, domain.InvalidConfiguration a 422,
 // ports.ErrNotFound a 404,
-// ports.ErrAlreadyExists a 409, a body over the cap is a 413, any other error is
+// ports.ErrAlreadyExists a 409, ports.AmbiguousID a 409 with its candidates, a body over the cap is a 413, any other error is
 // a 500 whose message reaches the log, never the body.
 func handle(h func(*gin.Context) error) gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -94,6 +98,7 @@ func abort(c *gin.Context, err error) {
 	var p problem
 	var broken domain.FieldErrors
 	var refused domain.InvalidConfiguration
+	var ambiguous ports.AmbiguousID
 	var tooLarge *http.MaxBytesError
 	switch {
 	case errors.As(err, &p):
@@ -104,6 +109,11 @@ func abort(c *gin.Context, err error) {
 		p.Errors = refused.Errors
 	case errors.Is(err, ports.ErrAlreadyExists):
 		p = newProblem(http.StatusConflict, slugAlreadyExists, "")
+	case errors.As(err, &ambiguous):
+		p = newProblem(http.StatusConflict, slugAmbiguousID, "the id was published at more than one occurred_at: repeat with one of the candidates")
+		for _, at := range ambiguous.Candidates {
+			p.Candidates = append(p.Candidates, at.UTC())
+		}
 	case errors.Is(err, ports.ErrNotFound):
 		p = newProblem(http.StatusNotFound, slugNotFound, "")
 	case errors.As(err, &tooLarge): // the body passed limitBody's cap

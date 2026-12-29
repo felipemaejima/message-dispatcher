@@ -1,0 +1,233 @@
+package http
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"testing"
+	"time"
+	"uuid"
+
+	"github.com/felipemaejima/message-dispatcher/internal/domain"
+	"github.com/felipemaejima/message-dispatcher/internal/ports/portstest"
+)
+
+var (
+	publicationID = uuid.MustParse("0f8e2a4c-1b3d-4e5f-8a9b-0c1d2e3f4a5b")
+	occurredAt    = time.Date(2026, 12, 27, 14, 3, 0, 123456000, time.UTC)
+)
+
+// storedHistory holds a Direct message of acme to two Recipients, one sent and
+// one skipped, the sent one with a failed Attempt and a succeeded one.
+func storedHistory() *portstest.HistoryReader {
+	sent := domain.DeliveryID("acme", publicationID, "", "e:u1", "email")
+	skipped := domain.DeliveryID("acme", publicationID, "", "p:1", "email")
+	at := occurredAt.Add(time.Second)
+	return &portstest.HistoryReader{
+		Publications: []domain.PublicationRecord{{Project: "acme", ID: publicationID, OccurredAt: occurredAt,
+			Type: domain.TypeDirectMessage, RecipientCount: 2, ReceivedAt: at}},
+		Deliveries: []portstest.StoredDelivery{
+			{Project: "acme", Delivery: domain.Delivery{ID: sent, PublicationID: publicationID, OccurredAt: occurredAt, Channel: "email",
+				RecipientExternalID: "u1", Address: "a@b.com", Status: domain.StatusSent, CreatedAt: at, UpdatedAt: at.Add(time.Second),
+				Attempts: []domain.AttemptRecord{
+					{Number: 1, StartedAt: at, Duration: 80 * time.Millisecond, Result: string(domain.ClassTransient), Provider: "resend", HTTPStatus: 503, Error: "down"},
+					{Number: 2, StartedAt: at.Add(time.Second), Duration: 120 * time.Millisecond, Result: domain.ResultSucceeded, Provider: "resend", ProviderMessageID: "re_1", HTTPStatus: 200},
+				}}},
+			{Project: "acme", Delivery: domain.Delivery{ID: skipped, PublicationID: publicationID, OccurredAt: occurredAt, Channel: "email",
+				Status: domain.StatusSkipped, Reason: domain.MissingAddress, CreatedAt: at, UpdatedAt: at}},
+		},
+	}
+}
+
+// readHistory has the holder of key GET path from an API whose history is h.
+func readHistory(h *portstest.HistoryReader, key, path string) *httptest.ResponseRecorder {
+	s := testServices()
+	s.History = h
+	return get(router(newTestLogger(), s), path, "Bearer "+key)
+}
+
+func TestIntegratedSystemFollowingTheLocationSeesItsPublicationWithTheDeliveriesCounted(t *testing.T) {
+	location := "/v1/publications/" + publicationID.String() + "?occurred_at=" + url.QueryEscape(occurredAt.Format(time.RFC3339Nano))
+
+	w := readHistory(storedHistory(), publishKey, location)
+
+	want := `{"id": "0f8e2a4c-1b3d-4e5f-8a9b-0c1d2e3f4a5b", "type": "direct_message", "occurred_at": "2026-12-27T14:03:00.123456Z",
+		"received_at": "2026-12-27T14:03:01.123456Z", "recipient_count": 2,
+		"delivery_counts": [{"status": "sent", "reason": null, "count": 1}, {"status": "skipped", "reason": "missing_address", "count": 1}]}`
+	if w.Code != http.StatusOK || !sameJSON(t, w.Body.String(), want) {
+		t.Errorf("status %d, body %s, want 200 with %s", w.Code, w.Body.String(), want)
+	}
+}
+
+// sameJSON says whether got and want hold the same JSON value.
+func sameJSON(t *testing.T, got, want string) bool {
+	t.Helper()
+	var g, w any
+	if err := json.Unmarshal([]byte(got), &g); err != nil {
+		t.Fatalf("got %s: %v", got, err)
+	}
+	if err := json.Unmarshal([]byte(want), &w); err != nil {
+		t.Fatalf("want %s: %v", want, err)
+	}
+	gb, _ := json.Marshal(g)
+	wb, _ := json.Marshal(w)
+	return string(gb) == string(wb)
+}
+
+func TestWhoManagesTheProjectAlsoReadsAPublicationButTheInstanceKeyCannot(t *testing.T) {
+	path := "/v1/publications/" + publicationID.String()
+	for key, want := range map[string]int{manageKey: http.StatusOK, adminKey: http.StatusOK, instanceKey: http.StatusForbidden} {
+		if w := readHistory(storedHistory(), key, path); w.Code != want {
+			t.Errorf("%s: status %d, body %s, want %d", key, w.Code, w.Body.String(), want)
+		}
+	}
+}
+
+func TestIntegratedSystemAskingForAPublicationOfAnotherProjectGets404(t *testing.T) {
+	h := storedHistory()
+	h.Publications[0].Project = "globex"
+
+	w := readHistory(h, publishKey, "/v1/publications/"+publicationID.String())
+
+	if w.Code != http.StatusNotFound || problemBody(t, w)["type"] != problemsURL+"not-found" {
+		t.Errorf("status %d, body %s, want 404 not-found", w.Code, w.Body.String())
+	}
+}
+
+func TestIntegratedSystemAskingForAnIdPublishedAtTwoTimesGets409WithTheCandidates(t *testing.T) {
+	h := storedHistory()
+	again := h.Publications[0]
+	again.OccurredAt = occurredAt.Add(-time.Hour)
+	h.Publications = append(h.Publications, again)
+
+	w := readHistory(h, publishKey, "/v1/publications/"+publicationID.String())
+
+	body := problemBody(t, w)
+	want := []any{"2026-12-27T13:03:00.123456Z", "2026-12-27T14:03:00.123456Z"}
+	if got, _ := body["candidates"].([]any); w.Code != http.StatusConflict || body["type"] != problemsURL+"ambiguous-id" || !slices.Equal(got, want) {
+		t.Errorf("status %d, body %s, want 409 ambiguous-id with candidates %v", w.Code, w.Body.String(), want)
+	}
+	if w := readHistory(h, publishKey, "/v1/publications/"+publicationID.String()+"?occurred_at="+url.QueryEscape(want[0].(string))); w.Code != http.StatusOK {
+		t.Errorf("with a candidate: status %d, body %s, want 200", w.Code, w.Body.String())
+	}
+}
+
+func TestIntegratedSystemWithAMalformedOccurredAtGets400AndWithAnIdThatIsNoUUID404(t *testing.T) {
+	if w := readHistory(storedHistory(), publishKey, "/v1/publications/"+publicationID.String()+"?occurred_at=yesterday"); w.Code != http.StatusBadRequest {
+		t.Errorf("occurred_at=yesterday: status %d, want 400", w.Code)
+	}
+	if w := readHistory(storedHistory(), publishKey, "/v1/publications/not-a-uuid"); w.Code != http.StatusNotFound {
+		t.Errorf("id not-a-uuid: status %d, want 404", w.Code)
+	}
+}
+
+func TestIntegratedSystemWalksTheDeliveriesOfItsPublicationByIdPageByPage(t *testing.T) {
+	h := storedHistory()
+	path := "/v1/publications/" + publicationID.String() + "/deliveries"
+	first, second := h.Deliveries[0].Delivery, h.Deliveries[1].Delivery
+	if first.ID.String() > second.ID.String() {
+		first, second = second, first
+	}
+
+	w := readHistory(h, publishKey, path+"?limit=1")
+
+	var page struct {
+		Data       []map[string]any `json:"data"`
+		NextCursor *string          `json:"next_cursor"`
+	}
+	json.Unmarshal(w.Body.Bytes(), &page)
+	if w.Code != http.StatusOK || len(page.Data) != 1 || page.Data[0]["id"] != first.ID.String() || page.NextCursor == nil {
+		t.Fatalf("status %d, body %s, want the first Delivery by id and a next_cursor", w.Code, w.Body.String())
+	}
+	w = readHistory(h, publishKey, path+"?limit=1&cursor="+*page.NextCursor)
+	page.NextCursor = nil
+	json.Unmarshal(w.Body.Bytes(), &page)
+	if w.Code != http.StatusOK || len(page.Data) != 1 || page.Data[0]["id"] != second.ID.String() || page.NextCursor != nil {
+		t.Errorf("status %d, body %s, want the second Delivery and no next_cursor", w.Code, w.Body.String())
+	}
+}
+
+func TestIntegratedSystemSeesEachDeliveryOfItsPublicationWithTheRecipientAndOutcome(t *testing.T) {
+	h := storedHistory()
+	h.Deliveries = h.Deliveries[:1]
+
+	w := readHistory(h, publishKey, "/v1/publications/"+publicationID.String()+"/deliveries")
+
+	want := `{"data": [{"id": "` + h.Deliveries[0].ID.String() + `", "publication_id": "0f8e2a4c-1b3d-4e5f-8a9b-0c1d2e3f4a5b",
+		"occurred_at": "2026-12-27T14:03:00.123456Z", "channel": "email", "recipient": {"external_id": "u1"}, "address": "a@b.com",
+		"status": "sent", "reason": null, "created_at": "2026-12-27T14:03:01.123456Z", "updated_at": "2026-12-27T14:03:02.123456Z"}],
+		"next_cursor": null}`
+	if w.Code != http.StatusOK || !sameJSON(t, w.Body.String(), want) {
+		t.Errorf("status %d, body %s, want 200 with %s", w.Code, w.Body.String(), want)
+	}
+}
+
+func TestIntegratedSystemListingTheDeliveriesOfAPublicationOfAnotherProjectGets404(t *testing.T) {
+	h := storedHistory()
+	h.Publications[0].Project = "globex"
+
+	if w := readHistory(h, publishKey, "/v1/publications/"+publicationID.String()+"/deliveries"); w.Code != http.StatusNotFound {
+		t.Errorf("status %d, body %s, want 404", w.Code, w.Body.String())
+	}
+}
+
+func TestIntegratedSystemSeesADeliveryWithItsAttempts(t *testing.T) {
+	h := storedHistory()
+	id := h.Deliveries[0].ID.String()
+
+	w := readHistory(h, publishKey, "/v1/deliveries/"+id+"?occurred_at="+url.QueryEscape(occurredAt.Format(time.RFC3339Nano)))
+
+	want := `{"id": "` + id + `", "publication_id": "0f8e2a4c-1b3d-4e5f-8a9b-0c1d2e3f4a5b",
+		"occurred_at": "2026-12-27T14:03:00.123456Z", "channel": "email", "recipient": {"external_id": "u1"}, "address": "a@b.com",
+		"status": "sent", "reason": null, "created_at": "2026-12-27T14:03:01.123456Z", "updated_at": "2026-12-27T14:03:02.123456Z",
+		"attempts": [
+			{"number": 1, "started_at": "2026-12-27T14:03:01.123456Z", "duration_ms": 80, "result": "transient", "provider": "resend",
+				"provider_message_id": null, "http_status": 503, "provider_code": null, "error": "down"},
+			{"number": 2, "started_at": "2026-12-27T14:03:02.123456Z", "duration_ms": 120, "result": "succeeded", "provider": "resend",
+				"provider_message_id": "re_1", "http_status": 200, "provider_code": null, "error": null}]}`
+	if w.Code != http.StatusOK || !sameJSON(t, w.Body.String(), want) {
+		t.Errorf("status %d, body %s, want 200 with %s", w.Code, w.Body.String(), want)
+	}
+}
+
+func TestIntegratedSystemSeesASkippedDeliveryWithNoAttemptsAndOneStillSendingWithoutDuration(t *testing.T) {
+	h := storedHistory()
+	h.Deliveries[0].Attempts = []domain.AttemptRecord{{Number: 1, StartedAt: occurredAt, Result: domain.ResultSending, Provider: "fake"}}
+
+	for i, want := range []string{`[{"number": 1, "started_at": "2026-12-27T14:03:00.123456Z", "duration_ms": null, "result": "sending",
+		"provider": "fake", "provider_message_id": null, "http_status": null, "provider_code": null, "error": null}]`, `[]`} {
+		w := readHistory(h, manageKey, "/v1/deliveries/"+h.Deliveries[i].ID.String())
+
+		var body struct{ Attempts json.RawMessage }
+		json.Unmarshal(w.Body.Bytes(), &body)
+		if w.Code != http.StatusOK || !sameJSON(t, string(body.Attempts), want) {
+			t.Errorf("status %d, body %s, want attempts %s", w.Code, w.Body.String(), want)
+		}
+	}
+}
+
+func TestIntegratedSystemAskingForADeliveryOfAnotherProjectGets404(t *testing.T) {
+	h := storedHistory()
+	h.Deliveries[0].Project = "globex"
+
+	if w := readHistory(h, publishKey, "/v1/deliveries/"+h.Deliveries[0].ID.String()); w.Code != http.StatusNotFound {
+		t.Errorf("status %d, body %s, want 404", w.Code, w.Body.String())
+	}
+}
+
+func TestIntegratedSystemAskingForADeliveryWhosePublicationWasPublishedAtTwoTimesGets409(t *testing.T) {
+	h := storedHistory()
+	again := h.Deliveries[0]
+	again.OccurredAt = occurredAt.Add(time.Hour)
+	h.Deliveries = append(h.Deliveries, again)
+
+	w := readHistory(h, publishKey, "/v1/deliveries/"+again.ID.String())
+
+	body := problemBody(t, w)
+	want := []any{"2026-12-27T14:03:00.123456Z", "2026-12-27T15:03:00.123456Z"}
+	if got, _ := body["candidates"].([]any); w.Code != http.StatusConflict || body["type"] != problemsURL+"ambiguous-id" || !slices.Equal(got, want) {
+		t.Errorf("status %d, body %s, want 409 ambiguous-id with candidates %v", w.Code, w.Body.String(), want)
+	}
+}
