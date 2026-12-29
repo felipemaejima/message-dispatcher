@@ -479,9 +479,10 @@ Deliveries finais não são tocadas e as `retrying` ganham uma Attempt nova. Val
 Provider atual do Channel: um Channel repontado para um Provider de máximo menor termina na
 volta seguinte as Deliveries que já passaram dele. Uma Delivery que esgota as Attempts não
 manda a Publication para a `.dead`: ela leva `ack` quando todas ficam finais, e quem quiser
-reenviar publica de novo. A `.dead` recebe, além das recusas acima, a mensagem devolvida mais
-de 20 vezes por `reject` (o `delivery-limit`, com `x-death` `delivery_limit`): um poison que
-derruba o worker repetidamente.
+reenviar publica de novo. A `.dead` recebe, além das recusas acima, a mensagem devolvida com o
+`delivery-count` acima de 20 (o `delivery-limit`, com `x-death` `delivery_limit`): o retry
+conta no máximo 7, e o resto vem de quedas do worker com a mensagem em mãos, ou seja, um
+poison que derruba o worker repetidamente.
 
 Um campo de uma linha (`subject`) chega ao Provider sem CR nem LF. Uma falha do Postgres
 devolve a mensagem à fila (log `error`), e, como toda mensagem devolvida, ela espera pelo

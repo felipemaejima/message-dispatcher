@@ -193,7 +193,7 @@ Toda rejeição dos passos 1 a 3 passa antes pelo registro em `rejected_publicat
 9. **Segunda transação**: o desfecho de cada Attempt e o `status`/`reason` de cada Delivery.
 10. **Desfecho**: `ack`, ou `retry(attempt, n)` se alguma Delivery foi para `retrying`, pela [precedência](delivery-guarantees.md#port-consumer).
 
-- Uma falha de Postgres em qualquer passo devolve `requeue`. Até `delivery-guarantees`, que para o consumo numa pane, uma pane longa faz as Publications voltarem em laço. `// ponytail: requeue imediato numa pane de Postgres; basic.cancel chega com delivery-guarantees.`
+- Uma falha de Postgres em qualquer passo devolve `requeue`, que espera pelo menos 2 min a cada volta. Até a [pausa de `delivery-guarantees`](delivery-guarantees.md#pausa-por-pane-de-postgres), que para o consumo numa pane, uma pane longa faz as Publications voltarem a cada 2 min. `// ponytail: requeue a cada 2 min numa pane de Postgres; basic.cancel chega com delivery-guarantees.`
 - **O lote é a Publication**: duas transações por Publication, e o prefetch dá a concorrência entre elas. Commits concorrentes já se agrupam no flush do WAL. `// ponytail: uma transação por Publication; juntar Publications num commit se o S1 acusar o Postgres.`
 - **Duas réplicas com a mesma Publication** (uma republicação concorrente) podem enviar em dobro. É a janela aceita pela [pesquisa](https://github.com/felipemaejima/message-dispatcher/blob/research/historico-postgres-alto-volume/docs/research/historico-postgres-alto-volume.md), e a chave de idempotência do Provider é a camada extra.
 

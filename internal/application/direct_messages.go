@@ -63,7 +63,7 @@ func (h *DirectMessages) Handle(ctx context.Context, body []byte) domain.Outcome
 	if r := (*domain.Rejection)(nil); errors.As(err, &r) {
 		return h.reject(db, m, *r)
 	}
-	// ponytail: requeue imediato numa pane de Postgres; basic.cancel chega com delivery-guarantees.
+	// ponytail: requeue a cada 2 min numa pane de Postgres; basic.cancel chega com delivery-guarantees.
 	switch found, err := h.projectExists(db, m.Project); {
 	case err != nil:
 		return h.failed(m, err)
