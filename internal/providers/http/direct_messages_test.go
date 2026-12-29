@@ -103,6 +103,21 @@ func TestIntegratedSystemPublishingAnInvalidDirectMessageGets400ListingEveryBrok
 	}
 }
 
+func TestIntegratedSystemPublishingToNoRecipientsGets400MinAndWithoutToGets400Required(t *testing.T) {
+	for body, want := range map[string]string{
+		`{"content": {"email": {}}, "to": []}`: "to min",
+		`{"content": {"email": {}}}`:           "to required",
+	} {
+		publisher := &portstest.Publisher{}
+
+		w := postDirectMessage(publisher, publishKey, body)
+
+		if got := fieldErrors(t, w); w.Code != http.StatusBadRequest || !slices.Equal(got, []string{want}) || len(publisher.Published) != 0 {
+			t.Errorf("%s: status %d, errors %q, want 400 with %q and nothing published", body, w.Code, got, want)
+		}
+	}
+}
+
 func TestIntegratedSystemWithAManageKeyCannotPublish(t *testing.T) {
 	publisher := &portstest.Publisher{}
 

@@ -36,7 +36,7 @@ func createDirectMessage(publisher ports.Publisher) gin.HandlerFunc {
 		var body struct {
 			Project *string         `json:"project"`
 			Content json.RawMessage `json:"content,omitempty"`
-			To      []recipientBody `json:"to,omitempty"`
+			To      []recipientBody `json:"to"`
 		}
 		if err := bind(c, &body); err != nil {
 			return err
@@ -57,7 +57,7 @@ func createDirectMessage(publisher ports.Publisher) gin.HandlerFunc {
 			ID         uuid.UUID       `json:"id"`
 			OccurredAt time.Time       `json:"occurred_at"`
 			Content    json.RawMessage `json:"content,omitempty"`
-			To         []recipientBody `json:"to,omitempty"`
+			To         []recipientBody `json:"to"`
 		}{2, domain.TypeDirectMessage, k.Project, uuid.New(), time.Now().UTC().Truncate(time.Microsecond), body.Content, body.To})
 		if err != nil {
 			return err
