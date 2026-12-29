@@ -868,7 +868,7 @@ make bench S=s1 RUNS=1 PRELOAD=5000              # um smoke curto
 make bench S=s2                                  # o gate: 3 rodadas a 1.000/s, 2 min de aquecimento e 10 min de patamar
 make bench S=s2 RUNS=1 RATE=150 WARMUP=20 PLATEAU=60   # um smoke curto do S2 (não vale como gate)
 make bench S=s1 INDEXES=pk                       # o S1 sem os três índices secundários de deliveries (o custo deles)
-make bench S=s8 RATE=900                         # o Postgres sob carga longa, a 90% do teto do S1 (uns 85 min por rodada)
+make bench S=s8 RATE=1537                        # o Postgres sob carga longa, a 90% do teto do S1 (uns 95 min por rodada)
 make bench S=s9                                  # as contagens de GET /v1/publications/{id} com 2M Deliveries
 ```
 
