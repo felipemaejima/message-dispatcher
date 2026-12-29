@@ -20,3 +20,24 @@ type History interface {
 	// Reject stores a Publication the worker dead-lettered.
 	Reject(ctx context.Context, rejection domain.RejectedPublication) error
 }
+
+// HistoryReader reads the history for the API, always within one Project: one
+// function per route.
+type HistoryReader interface {
+	// RejectedPublications returns up to limit rejections of filter, newest
+	// first by (received_at, id), starting after filter.After.
+	RejectedPublications(ctx context.Context, filter RejectedFilter, limit int) ([]domain.RejectedPublication, error)
+}
+
+// RejectedFilter picks the rejections of Project with From <= received_at < To.
+type RejectedFilter struct {
+	Project  string
+	From, To time.Time
+	After    RejectedPosition // (To, math.MaxInt64) on the first page
+}
+
+// RejectedPosition is a rejection's place in the order, the keyset of the cursor.
+type RejectedPosition struct {
+	ReceivedAt time.Time `json:"received_at"`
+	ID         int64     `json:"id"`
+}

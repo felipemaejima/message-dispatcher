@@ -1,7 +1,9 @@
 package portstest
 
 import (
+	"cmp"
 	"context"
+	"slices"
 	"sync"
 	"time"
 	"uuid"
@@ -28,7 +30,10 @@ type AttemptKey struct {
 	Number   int
 }
 
-var _ ports.History = (*History)(nil)
+var (
+	_ ports.History       = (*History)(nil)
+	_ ports.HistoryReader = (*History)(nil)
+)
 
 func (h *History) Deliveries(_ context.Context, project string, occurredAt time.Time, ids []uuid.UUID) (map[uuid.UUID]domain.DeliveryState, error) {
 	h.mu.Lock()
@@ -87,4 +92,24 @@ func (h *History) Reject(_ context.Context, rejection domain.RejectedPublication
 	}
 	h.Rejected = append(h.Rejected, rejection)
 	return nil
+}
+
+func (h *History) RejectedPublications(_ context.Context, f ports.RejectedFilter, limit int) ([]domain.RejectedPublication, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.Err != nil {
+		return nil, h.Err
+	}
+	newestFirst := func(x, y domain.RejectedPublication) int {
+		return cmp.Or(y.ReceivedAt.Compare(x.ReceivedAt), cmp.Compare(y.ID, x.ID))
+	}
+	after := domain.RejectedPublication{ID: f.After.ID, ReceivedAt: f.After.ReceivedAt}
+	var out []domain.RejectedPublication
+	for _, r := range h.Rejected {
+		if r.Project == f.Project && !r.ReceivedAt.Before(f.From) && r.ReceivedAt.Before(f.To) && newestFirst(r, after) > 0 {
+			out = append(out, r)
+		}
+	}
+	slices.SortFunc(out, newestFirst)
+	return out[:min(limit, len(out))], nil
 }
