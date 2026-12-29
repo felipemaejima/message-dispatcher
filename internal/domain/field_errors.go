@@ -13,3 +13,15 @@ type FieldError struct {
 type FieldErrors []FieldError
 
 func (e FieldErrors) Error() string { return fmt.Sprintf("invalid input: %v", []FieldError(e)) }
+
+// InvalidConfiguration is a well-formed write that the current configuration
+// refuses: Errors lists the broken fields (a Provider out of the registry, its
+// declaration), or Detail carries the Provider's own validation message.
+type InvalidConfiguration struct {
+	Errors FieldErrors
+	Detail string
+}
+
+func (e InvalidConfiguration) Error() string {
+	return fmt.Sprintf("invalid configuration: %v %s", []FieldError(e.Errors), e.Detail)
+}

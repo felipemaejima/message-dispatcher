@@ -23,10 +23,13 @@ type AuditEntry struct {
 // The audit_log's actions, resource types and actor types; later specs add theirs.
 const (
 	ActionCreate = "create"
+	ActionUpdate = "update"
+	ActionDelete = "delete"
 	ActionRevoke = "revoke"
 
 	ResourceProject    = "project"
 	ResourceProjectKey = "project_key"
+	ResourceChannel    = "channel"
 
 	ActorInstanceKey = "instance_key"
 	ActorProjectKey  = "project_key"

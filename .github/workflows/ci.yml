@@ -24,7 +24,8 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .cache
-          key: go-${{ hashFiles('go.sum') }}
+          # race-: o make test usa -race; a chave nova salva a build com ele uma vez.
+          key: go-race-${{ hashFiles('go.sum') }}
           restore-keys: go-
       - run: make ci
 

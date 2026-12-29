@@ -33,7 +33,7 @@ O projeto segue a **Arquitetura Hexagonal (Ports & Adapters)**: o domínio e a l
 ```
 message-dispatcher/
 ├── compose.yml                             # Prod: infra, migrate, api e worker pela imagem publicada
-├── compose.dev.yml                         # Overlay de dev: build do fonte, portas no localhost
+├── compose.dev.yml                         # Overlay de dev: build do fonte, portas no localhost, Provider fake
 ├── Dockerfile                              # Imagem distroless do binário
 ├── .github/                                # CI (jobs check e integration), release e Dependabot
 ├── Makefile                                # Comandos de desenvolvimento
@@ -47,17 +47,23 @@ message-dispatcher/
 │       └── problems.md                     # Os type dos erros (Problem Details)
 ├── internal/
 │   ├── application/
+│   │   ├── channel_cache.go                # Cache de Channels do worker: 30 s por réplica, uma query por miss
+│   │   ├── channels.go                     # Cria, altera e apaga (com a linha de auditoria), lê e lista os Channels
 │   │   ├── dispatcher.go                   # Orquestra o roteamento das mensagens
 │   │   ├── instance_keys.go                # Cria, lista e revoga Instance keys
 │   │   ├── project_keys.go                 # Emite, lista e revoga Project keys (com a linha de auditoria)
 │   │   └── projects.go                     # Cria (com a linha de auditoria) e lista os Projects
 │   ├── domain/
 │   │   ├── audit.go                        # Entrada e item da auditoria, e o ator de uma escrita
+│   │   ├── channel.go                      # Channel e as regras de name e address_label
+│   │   ├── field_errors.go                 # Erros de entrada por campo e a configuração que o Provider recusa
 │   │   ├── key.go                          # Formato, hash, prefix e escopo das chaves
 │   │   ├── notification.go                 # Entidade central do domínio
-│   │   └── project.go                      # Project e a regra do slug
+│   │   ├── project.go                      # Project e a regra do slug
+│   │   └── provider.go                     # Campos que um Provider declara e a checagem declarativa
 │   ├── ports/
 │   │   ├── audit_log.go                    # Interface: leitura da auditoria
+│   │   ├── channels.go                     # Interface: persistência dos Channels
 │   │   ├── consumer.go                     # Interface: broker de filas
 │   │   ├── keys.go                         # Interface: persistência das chaves
 │   │   ├── notifier.go                     # Interface: serviço de disparo
@@ -70,12 +76,16 @@ message-dispatcher/
 │       │       ├── consumer.go             # Implementação: RabbitMQ
 │       │       └── consumer_integration_test.go
 │       ├── notifiers/
+│       │   ├── fake/
+│       │   │   └── notifier.go             # Implementação: fake, sem rede (FAKE_PROVIDER_ENABLED)
 │       │   └── resend/
 │       │       ├── notifier.go             # Implementação: Resend (e-mail)
 │       │       └── notifier_integration_test.go
 │       └── postgres/
 │           ├── migrate.go                  # Subcomando migrate (goose)
 │           ├── audit.go                    # Escrita + linha de audit_log numa transação; leitura da auditoria
+│           ├── channels.go                 # Implementação do port de Channels e a rotação das credenciais
+│           ├── credentials.go              # Cifragem AES-256-GCM das credenciais de Channel
 │           ├── keys.go                     # Pool (pgxpool) e implementação do port de chaves
 │           ├── projects.go                 # Implementação do port de Projects
 │           ├── migrations/                 # Migrations SQL embutidas no binário
@@ -154,7 +164,7 @@ publicar uma mensagem v1, use o management em http://localhost:15672 (`app` / `a
 recebendo e entregando.
 
 O binário tem um subcomando por papel (`dispatcher serve`, `dispatcher work`,
-`dispatcher migrate`, `dispatcher instance-key`); sem subcomando, imprime o uso e sai com 2. A config vem só do ambiente: faltando variável
+`dispatcher migrate`, `dispatcher instance-key`, `dispatcher rotate-credentials`); sem subcomando, imprime o uso e sai com 2. A config vem só do ambiente: faltando variável
 obrigatória, o boot falha listando todas. O log sai em JSON no stdout (`slog`), sem o corpo da mensagem.
 No SIGTERM, o `work` termina a mensagem em andamento e sai.
 
@@ -236,6 +246,20 @@ formato, a resposta é 400 `validation`. `resource_type`, `resource_id` e `actor
 filtram por igualdade. Cada item é `{id, occurred_at, actor: {type, id}, action,
 resource_type, resource_id, before, after}`.
 
+```bash
+curl -H "Authorization: Bearer $project_key" localhost:8080/v1/providers
+```
+
+`GET /v1/providers`, com uma Project key `manage` ou `admin` (403 para a `publish`), lista o
+que cada Provider registrado no processo declara, por `name`: `{data: [{name, settings,
+credentials, content}], next_cursor: null}`. Cada lista traz os campos `{name, kind,
+required}` na ordem da declaração, e uma lista sem campos vem `[]`. A rota não pagina:
+`limit` e `cursor` são ignorados. Os Providers são o `resend` e, só com
+`FAKE_PROVIDER_ENABLED=true`, o `fake`: ele envia sem rede, esperando `latency_ms` ±
+`jitter_ms` (inteiros de 0 a 60000) e falhando com probabilidade `error_rate` (de 0 a 1), todos
+`settings` opcionais com padrão 0, sem `credentials` e com o mesmo conteúdo do Resend. O
+`make up` o liga (`compose.dev.yml`), e o `compose.yml` de prod não repassa a variável.
+
 ### Project keys
 
 O bootstrap continua com a Instance key: criar o Project e emitir a **Project key** que o
@@ -269,6 +293,88 @@ Cada Project key tem um escopo só, fixo na emissão. Só a Instance key emite c
 Não há expiração. Para trocar uma chave, emita a nova, troque-a no sistema integrado e
 revogue a velha: um Project pode ter várias chaves ativas ao mesmo tempo.
 
+### Channels
+
+Um **Channel** é uma rota de entrega nomeada do Project, ligada a um dos Providers que
+`GET /v1/providers` lista: o `name` que o Project escolhe, o Provider, o rótulo de Address que ele lê
+(`address_label`), os `settings` (o que não é segredo, no Resend o `from`), as
+`credentials` (os segredos, no Resend a `api_key`) e o `rate_limit` opcional, em req/s por
+réplica. Com uma Project key `manage` ou `admin`:
+
+```bash
+curl -H "Authorization: Bearer $project_key" -d '{"name": "email", "provider": "resend", "address_label": "email",
+  "settings": {"from": "noreply@acme.com"}, "credentials": {"api_key": "re_..."}}' localhost:8080/v1/channels
+curl -H "Authorization: Bearer $project_key" localhost:8080/v1/channels          # lista, por name
+curl -H "Authorization: Bearer $project_key" localhost:8080/v1/channels/email    # um
+curl -X PATCH -H "Authorization: Bearer $project_key" -d '{"credentials": {"api_key": "re_..."}}' \
+  localhost:8080/v1/channels/email                                                # troca a credencial
+curl -X DELETE -H "Authorization: Bearer $project_key" localhost:8080/v1/channels/email   # apaga
+```
+
+A criação responde 201 com `Location: /v1/channels/{name}`. A leitura, a listagem e a
+auditoria trazem `{name, provider, address_label, settings, rate_limit,
+credentials_updated_at, created_at, updated_at}`: as `credentials` **nunca voltam**, nem
+como máscara. `name` fora de `^[a-z0-9-]{1,64}$`, `address_label` fora de
+`^[a-z][a-z0-9_]{0,63}$` ou `rate_limit` ≤ 0 respondem 400 `validation`; nome repetido no
+Project, 409 `already-exists` (o mesmo nome em outro Project é aceito); Provider fora do
+registro, campo que o Provider não declara, obrigatório ausente ou de tipo errado, 422
+`invalid-configuration` com `errors`, e a recusa do próprio Provider (um `from` inválido),
+422 com a mensagem no `detail`. Channel de outro Project responde 404. O cadastro não
+testa a credencial contra o Provider.
+
+O `PATCH` aceita `provider`, `address_label`, `settings`, `credentials` e `rate_limit`, e
+responde 200 com o Channel. Um campo enviado substitui o atual inteiro (`settings` e
+`credentials` também), um campo omitido mantém o atual e `rate_limit: null` volta a
+ilimitado. O `name` não muda: mandá-lo responde 400. Trocar o `provider` exige `settings` e
+`credentials` no mesmo pedido, senão 400; um `provider` igual ao atual não é troca, então a UI
+pode reenviar o formulário inteiro sem as `credentials`. Quando o pedido troca o `provider` ou
+mexe em `settings` ou `credentials`, o Provider confere o resultado como na criação, com as credenciais atuais se
+o pedido não as traz; se nenhuma chave as decifra, 422 com `unreadable` em `credentials`, e
+mandar `credentials` novas resolve. Um Channel de um Provider que saiu do registro só aceita
+`PATCH` de `address_label` e `rate_limit`, e pode ser lido e apagado. Cada envio de
+`credentials` muda o `credentials_updated_at`, e um `PATCH` com `{}` não grava nada. O
+`DELETE` responde 204 e apaga de vez: o `name` fica livre na hora.
+
+**Não há fallback**: não existe Channel padrão da instância, e um Project sem Channels não
+entrega nada.
+
+**Propagação em até 30 s**: cada réplica do worker guarda em memória, por 30 s contados da
+leitura, cada Channel que uma Publication nomeia, inclusive o nome que o Project não tem.
+Uma troca de credencial, `rate_limit`, `address_label` ou Provider, ou uma exclusão, chega
+ao worker em até 30 s, sem reiniciá-lo. O worker passa a ler Channels com a spec
+`direct-message`; até lá, o v1 entrega só pelo Resend das variáveis de ambiente.
+
+As `credentials` ficam cifradas no banco (AES-256-GCM, [ADR 0006](docs/adr/0006-channel-credentials-encryption.md))
+com a `CREDENTIALS_KEY`, 32 bytes em base64 que o `serve` exige para subir:
+
+```bash
+openssl rand -base64 32   # vai no CREDENTIALS_KEY do .env do prod
+```
+
+O `make up` usa uma chave fixa de dev, pública no `Makefile`: nunca a use em prod. **Perder
+a `CREDENTIALS_KEY`, ou trocá-la sem a rotação abaixo, invalida as credenciais já gravadas**,
+sem barrar o boot: cada Channel volta a valer com um `PATCH` de `credentials` novas. Guarde-a
+junto com o backup do banco, que sem ela não serve para as credenciais. Nem as credenciais,
+nem as chaves, nem os `settings` entram em log.
+
+**Rotação da chave**, opcional:
+
+1. no `.env`, ponha a chave velha em `CREDENTIALS_KEY_PREVIOUS` e uma nova em `CREDENTIALS_KEY`;
+2. reinicie `api` e `worker` (`docker compose up -d`): eles decifram com qualquer das duas;
+3. rode `docker compose run --rm api rotate-credentials` (dev: `make rotate-credentials`);
+4. esvazie `CREDENTIALS_KEY_PREVIOUS` e reinicie de novo.
+
+O `rotate-credentials` recifra com a `CREDENTIALS_KEY` toda credencial que ela ou a
+`CREDENTIALS_KEY_PREVIOUS` decifram, cada Channel no seu `UPDATE`, que só grava se o blob
+ainda é o lido: um Channel cujas credenciais um `PATCH` trocou no meio é pulado (o `PATCH` já
+gravou com a chave nova). Não muda `credentials_updated_at` nem `updated_at` e não entra na
+auditoria. Uma credencial que nenhuma das duas decifra fica como está, num log `error`
+`credentials unreadable` com `project` e `channel`. No fim, o log `info`
+`rotate-credentials finished` traz `rotated` e `unreadable` (o pulado não conta em nenhum), e o
+comando sai com 0, ou com 1 se houve ilegível. Uma falha do banco no meio sai com 1 num log
+`rotate-credentials failed`: rodar de novo termina o resto, porque repetir não causa dano, só
+troca o nonce. Lê as mesmas variáveis do `serve`.
+
 **A credencial do broker equivale a acesso total** ([ADR 0001](docs/adr/0001-multi-project-tenancy.md)):
 publicar direto na fila não passa pela API nem por chave, e o payload pode afirmar qualquer
 `project`. Guarde-a como a do Postgres.
@@ -294,11 +400,12 @@ O prod usa só o `compose.yml`, com a imagem publicada no GHCR. Ele é seguro po
 padrão:
 
 - não há senha padrão: o Compose recusa subir sem `POSTGRES_PASSWORD`,
-  `RABBITMQ_PASSWORD` e `DISPATCHER_VERSION`, que fixa a versão e impede que um
+  `RABBITMQ_PASSWORD`, `CREDENTIALS_KEY` e `DISPATCHER_VERSION`, que fixa a versão e impede que um
   `pull` traga uma migration nova sem querer;
 - Postgres e management nunca são publicados no host;
 - cada serviço do dispatcher recebe só as variáveis que lê, declaradas no `compose.yml`:
-  as senhas da infra ficam no Postgres e no RabbitMQ, e a `RESEND_API_KEY` só no `worker`;
+  as senhas da infra ficam no Postgres e no RabbitMQ, a `RESEND_API_KEY` só no `worker` e a
+  `CREDENTIALS_KEY` só na `api`;
 - a API é publicada só em `API_BIND`, `127.0.0.1` por padrão, para o proxy reverso
   com TLS no mesmo host. Com o proxy em outra máquina, use `API_BIND=0.0.0.0`, por
   decisão de quem opera: a API fica aberta sem TLS para a rede;
@@ -308,7 +415,7 @@ padrão:
 ```bash
 curl -O https://raw.githubusercontent.com/felipemaejima/message-dispatcher/main/compose.yml
 curl -o .env https://raw.githubusercontent.com/felipemaejima/message-dispatcher/main/.env.example
-# preencha DISPATCHER_VERSION e as senhas (openssl rand -hex 32)
+# preencha DISPATCHER_VERSION, as senhas (openssl rand -hex 32) e a CREDENTIALS_KEY (openssl rand -base64 32)
 docker compose pull && docker compose up -d
 ```
 
@@ -356,7 +463,7 @@ O teste de integração do `migrate` cria e apaga um banco próprio no servidor 
 As queries ficam em `internal/providers/postgres/queries/`, e o sqlc gera o Go delas em
 `internal/providers/postgres/db/`, lendo o schema das migrations. Mudou query ou
 migration, rode `make sqlc` e commite o gerado: o `make ci` falha se ele estiver velho.
-O `serve` e o `instance-key` abrem um `pgxpool` só por processo, a partir do `DATABASE_URL`.
+O `serve`, o `instance-key` e o `rotate-credentials` abrem um `pgxpool` só por processo, a partir do `DATABASE_URL`.
 
 ### Comandos disponíveis
 
@@ -369,8 +476,9 @@ O `serve` e o `instance-key` abrem um `pgxpool` só por processo, a partir do `D
 | `make logs` | Acompanha os logs dos serviços |
 | `make migrate` | Roda o `migrate` |
 | `make instance-key ARGS=…` | Roda o `instance-key` (`ARGS=create`, `list` ou `"revoke <id>"`) pelos dois Compose |
+| `make rotate-credentials` | Roda o `rotate-credentials` (rotação da `CREDENTIALS_KEY`) pelos dois Compose |
 | `make sqlc` | Gera o código do sqlc (imagem `sqlc/sqlc` fixada) |
-| `make test` | Testes unitários (sem rede) |
+| `make test` | Testes unitários com o race detector (`-race`, sem rede) |
 | `make test-integration` | Testes de integração na rede do Compose (exige `make up`; com `RESEND_API_KEY`, envia e-mail real) |
 | `make ci` | Roda localmente o que o job `check` do CI roda |
 | `make build` | Compila o binário local |
@@ -420,7 +528,7 @@ Para adicionar uma nova implementação, basta criar um novo provider respeitand
 
 ### Novo notifier (serviço de disparo)
 
-Crie uma pasta em `internal/providers/notifiers/<nome>/` implementando a interface `ports/notifier.go`. Exemplos de notifiers que podem ser adicionados:
+Crie uma pasta em `internal/providers/notifiers/<nome>/` implementando a interface `ports/notifier.go` (`Fields`, `ValidateChannel` e `Send` com a configuração do Channel) e registre-o na função `notifiers` do `cmd/main.go`, pelo nome do Provider. Exemplos de notifiers que podem ser adicionados:
 
 - WhatsApp
 - SMS
@@ -450,10 +558,13 @@ Crie uma pasta em `internal/providers/consumers/<nome>/` implementando a interfa
 | `BROKER_PORT` | Porta do AMQP no host (padrão `5672`) |
 | `POSTGRES_PORT`, `RABBITMQ_MANAGEMENT_PORT` | Só no `make up`: portas do Postgres e do management no localhost (padrão `5432` e `15672`) |
 | `POSTGRES_PASSWORD`, `RABBITMQ_PASSWORD` | Senhas da infra, obrigatórias no `compose.yml`; o `make up` usa `app` |
-| `DATABASE_URL` | Montada pelo `compose.yml` (`postgres://app:<senha>@postgres:5432/app`), sem sobrescrita: o Postgres é sempre o interno. Não vai no `.env`. Obrigatória no `migrate`, no `serve` e no `instance-key` fora do Compose |
+| `DATABASE_URL` | Montada pelo `compose.yml` (`postgres://app:<senha>@postgres:5432/app`), sem sobrescrita: o Postgres é sempre o interno. Não vai no `.env`. Obrigatória no `migrate`, no `serve`, no `instance-key` e no `rotate-credentials` fora do Compose |
 | `RABBITMQ_BROKER_URL` | Opcional: sobrescreve a URL do RabbitMQ que o `compose.yml` monta (`amqp://app:<senha>@rabbitmq:5672/`). Obrigatória no `work` fora do Compose |
 | `MESSAGES_QUEUE` | Nome da fila a ser consumida (padrão `messages`) |
 | `LOG_LEVEL` | Nível do log: `debug`, `info`, `warn` ou `error` (padrão `info`) |
+| `CREDENTIALS_KEY` | Chave de cifragem das credenciais de Channel, 32 bytes em base64 (`openssl rand -base64 32`). Obrigatória no `serve`, no `rotate-credentials` e no `compose.yml`; o `make up` usa a de dev. Perdê-la invalida as credenciais gravadas |
+| `CREDENTIALS_KEY_PREVIOUS` | Opcional, só durante a rotação: a chave anterior, tentada quando a atual não decifra e recifrada pelo `rotate-credentials`. Vazia conta como ausente |
+| `FAKE_PROVIDER_ENABLED` | `true` (exatamente) liga o Provider `fake` no `serve` e no `work`; com outro valor ou ausente, ele não existe. Ligado no `compose.dev.yml`; o `compose.yml` não o repassa |
 | `RESEND_API_KEY` | Chave de API do Resend. Só do v1; sem ela o `work` sobe e o Resend recusa o envio |
 | `EMAIL_FROM` | Domínio verificado para envio de e-mails (ex: `email@seudominio.com`). Só do v1, opcional como a anterior |
 

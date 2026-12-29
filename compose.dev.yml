@@ -1,4 +1,4 @@
-# Overlay de dev: imagem do fonte, Postgres e management no localhost.
+# Overlay de dev: imagem do fonte, Postgres e management no localhost, Provider fake ligado.
 # As senhas app/app e o DISPATCHER_VERSION dev vem do Makefile.
 services:
   postgres:
@@ -11,5 +11,9 @@ services:
     build: .
   api:
     build: .
+    environment:
+      FAKE_PROVIDER_ENABLED: "true"
   worker:
     build: .
+    environment:
+      FAKE_PROVIDER_ENABLED: "true"

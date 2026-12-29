@@ -29,7 +29,7 @@ Termos em [`GLOSSARY.md`](../../GLOSSARY.md). Decisões de origem, no mapa [Mapa
   - `work`: o worker, que nesta spec roda o fluxo v1 (ver [Fluxo v1 até `direct-message`](#fluxo-v1-até-direct-message));
   - `migrate`: aplica as migrations pendentes e sai.
 - **Subcomandos de outras specs**: `instance-key` (`tenancy`), `healthcheck` (`telemetry`) e `rotate-credentials` (`channels`) entram no mesmo `switch`.
-- **Config**: `os.Getenv` numa função do `main`, por subcomando, que falha no boot listando **todas** as variáveis obrigatórias que faltam, não só a primeira. Sai o `godotenv`. O `.env` chega aos containers pela interpolação do Compose, sem `env_file:`: cada serviço declara em `environment:` só o que o seu subcomando lê (`migrate`: `DATABASE_URL` e `LOG_LEVEL`; `api`: `DATABASE_URL` e `LOG_LEVEL`; `worker`: `RABBITMQ_BROKER_URL`, `MESSAGES_QUEUE`, `LOG_LEVEL`, `RESEND_API_KEY` e `EMAIL_FROM`), e as senhas da infra não entram nos containers do dispatcher. Variável nova lida pelo Go entra também no `environment:` do serviço. Ao Go do `Makefile`, o `.env` chega por `--env-file`, quando existe (no CI não existe).
+- **Config**: `os.Getenv` numa função do `main`, por subcomando, que falha no boot listando **todas** as variáveis obrigatórias que faltam, não só a primeira. Sai o `godotenv`. O `.env` chega aos containers pela interpolação do Compose, sem `env_file:`: cada serviço declara em `environment:` só o que o seu subcomando lê (`migrate`: `DATABASE_URL` e `LOG_LEVEL`; `api`: `DATABASE_URL` e `LOG_LEVEL`, e, desde [`channels`](channels.md), `CREDENTIALS_KEY` e `CREDENTIALS_KEY_PREVIOUS`; `worker`: `RABBITMQ_BROKER_URL`, `MESSAGES_QUEUE`, `LOG_LEVEL`, `RESEND_API_KEY` e `EMAIL_FROM`), e as senhas da infra não entram nos containers do dispatcher. Variável nova lida pelo Go entra também no `environment:` do serviço. Ao Go do `Makefile`, o `.env` chega por `--env-file`, quando existe (no CI não existe).
 - **Versão**: `main.version`, preenchida no build por `-ldflags "-X main.version=…"`, com `dev` como padrão fora da release.
 - **Desligamento**:
   - `serve`: recebe SIGTERM, para de aceitar conexões e termina os requests em andamento dentro dos 10 s padrão do Compose (`http.Server.Shutdown`).
@@ -172,7 +172,7 @@ O `docker-compose.yml` vira dois arquivos. O projeto é open-source: o `compose.
 O `Makefile` sempre usa `-f compose.yml -f compose.dev.yml`. O overlay:
 - troca a imagem por `build: .` em `migrate`, `api` e `worker`;
 - publica no localhost o Postgres (`${POSTGRES_PORT:-5432}`) e o management (`${RABBITMQ_MANAGEMENT_PORT:-15672}`). Com elas e `API_PORT`/`BROKER_PORT`, dois `make up` (worktrees paralelos) sobem lado a lado;
-- usa as credenciais `app`/`app`. O `Makefile` exporta `POSTGRES_PASSWORD` e `RABBITMQ_PASSWORD` com padrão `app`, e `DISPATCHER_VERSION` com padrão `dev` (a tag da imagem construída localmente), quando o `.env` não as define, porque o `${…:?}` do `compose.yml` é avaliado antes do overlay. Um `docker compose up` sem o `Makefile` continua recusando subir sem elas.
+- usa as credenciais `app`/`app`. O `Makefile` exporta `POSTGRES_PASSWORD` e `RABBITMQ_PASSWORD` com padrão `app`, `DISPATCHER_VERSION` com padrão `dev` (a tag da imagem construída localmente) e, desde [`channels`](channels.md), `CREDENTIALS_KEY` com um valor fixo de dev, público no repositório e marcado num comentário como só de dev, quando o `.env` não as define, porque o `${…:?}` do `compose.yml` é avaliado antes do overlay. Um `docker compose up` sem o `Makefile` continua recusando subir sem elas.
 
 O overlay de bench (`bench/compose.bench.yml`) é de `benchmark`, e o `FAKE_PROVIDER_ENABLED` de `channels`.
 
@@ -182,7 +182,7 @@ A `main` nunca quebra: o payload v1 (`{"channel":"resend","message":{…}}`, `pa
 
 - O `work` consome `MESSAGES_QUEUE` do `RABBITMQ_BROKER_URL` e entrega pelo Resend, como o `cmd/main.go` atual. O adapter fica em `internal/providers/consumers/rabbitmq/`. A troca para `internal/providers/brokers/` vem com o `Publisher`, em `direct-message`.
 - **Quem declara a fila**: o `work`, de forma idempotente ao subir, já como **quorum queue** (`x-queue-type: quorum`), o tipo decidido no [ADR 0004](../adr/0004-application-owned-retry.md). Os demais argumentos (dead-letter, `delivery-limit`, delayed retry) e a fila `bulk` são de `direct-message`, `delivery-guarantees` e `flows`. Antes da `v2.0.0` não sai release, então só um volume de dev pode guardar uma fila declarada por esta spec, e `docker compose down -v` o limpa.
-- **Env do v1**: o Resend do v1 continua lendo `RESEND_API_KEY` e `EMAIL_FROM` do ambiente, contra o [ADR 0002](../adr/0002-api-managed-configuration.md), só até `direct-message`, que remove as duas do código e do `.env.example`. O `work` não falha no boot sem elas: o Resend recusa o envio, e a mensagem cai como hoje.
+- **Env do v1**: o `work` continua lendo `RESEND_API_KEY` e `EMAIL_FROM` do ambiente, no `cmd/main.go`, e monta com elas a configuração de Channel que o dispatcher do v1 passa ao Resend (o adapter não lê env var, ver [`channels`](channels.md#fluxo-v1-até-direct-message)), contra o [ADR 0002](../adr/0002-api-managed-configuration.md), só até `direct-message`, que remove as duas do código e do `.env.example`. O `work` não falha no boot sem elas: o Resend recusa o envio, e a mensagem cai como hoje.
 - **Log**: troca o logger de arquivo por `slog`. Recebida, entregue ou recusada vira uma linha com o `channel` e o erro, **sem** o corpo da mensagem: o v1 logava o payload inteiro, com endereços de e-mail.
 - **SIGTERM**: o `work` cancela o consumo, termina a mensagem em andamento (entrega e ack ou nack) e sai dentro dos 30 s de grace. A semântica completa, com Deliveries e `nack` com requeue, é de `direct-message`.
 - **Publicar em dev**: saem `make publish` e `make peek`. Até a rota de publicação de `direct-message`, a publicação manual de dev passa pelo management em `http://localhost:15672`.
@@ -197,7 +197,7 @@ O Go continua em container `golang:1.27`, sem nada além de Docker no host.
 | `make down` | derruba o ambiente |
 | `make logs` | acompanha os logs dos serviços |
 | `make migrate` | roda o serviço `migrate` (`run --rm`) |
-| `make test` | testes unitários (`-short`, sem rede) |
+| `make test` | testes unitários (`-short -race`, sem rede) |
 | `make test-integration` | testes de integração dos adapters, rodados na rede do Compose, com o `.env`, se existir, e as URLs que o `compose.yml` monta (as do `.env`, se definidas), para que nenhum teste pule por URL vazia |
 | `make vet`, `make tidy`, `make build`, `make shell`, `make clean` | como hoje |
 | `make ci` | tudo o que o job `check` roda, na mesma ordem (ver [CI](#ci)) |

@@ -7,6 +7,8 @@ env = $(or $($(1)),$(shell sed -n 's/^$(1)=//p' .env 2>/dev/null | tail -n1 | tr
 export POSTGRES_PASSWORD  := $(call env,POSTGRES_PASSWORD,app)
 export RABBITMQ_PASSWORD  := $(call env,RABBITMQ_PASSWORD,app)
 export DISPATCHER_VERSION := $(call env,DISPATCHER_VERSION,dev)
+# Chave de cifragem das credenciais de Channel SO DE DEV: publica no repositorio, nunca use em prod.
+export CREDENTIALS_KEY    := $(call env,CREDENTIALS_KEY,mKKgJBdWQEVTgaxax8L3dbVy58qXgcFk4xNuN6s1zYc=)
 
 # Toolchain Go roda em container: nao precisa de Go instalado na maquina.
 # -u: arquivos gerados saem com o seu usuario, nao root
@@ -42,10 +44,15 @@ migrate: ## Roda o migrate
 instance-key: ## Cria, lista ou revoga Instance keys (ARGS=create | list | "revoke <id>")
 	@$(COMPOSE) run --rm migrate instance-key $(ARGS)
 
+# O api e o servico que tem a CREDENTIALS_KEY e a CREDENTIALS_KEY_PREVIOUS.
+rotate-credentials: ## Recifra as credenciais de Channel com a CREDENTIALS_KEY (rotacao)
+	$(COMPOSE) run --rm api rotate-credentials
+
 # --- go (tudo em container) -------------------------------------------------
 
-test: ## Testes unitarios (sem rede, sem e-mail real)
-	$(GO) test -short ./...
+# -race: o golang:1.27 tem cgo e gcc; o cache de Channels se diz seguro para uso concorrente.
+test: ## Testes unitarios com o race detector (sem rede, sem e-mail real)
+	$(GO) test -short -race ./...
 
 # Na rede do Compose, com as URLs que o compose.yml monta, salvo se o .env as define.
 # Sem .env (o CI), sem --env-file: o docker run recusaria o arquivo ausente.
@@ -86,4 +93,4 @@ shell: ## Abre um shell no container Go
 clean: ## Limpa binarios e cache de build
 	rm -rf bin .cache
 
-.PHONY: help up down logs migrate instance-key sqlc test test-integration vet tidy deps build shell clean
+.PHONY: help up down logs migrate instance-key rotate-credentials sqlc test test-integration vet tidy deps build shell clean

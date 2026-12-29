@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -19,6 +20,7 @@ import (
 	"github.com/felipemaejima/message-dispatcher/internal/ports"
 	"github.com/felipemaejima/message-dispatcher/internal/providers/consumers/rabbitmq"
 	httpapi "github.com/felipemaejima/message-dispatcher/internal/providers/http"
+	"github.com/felipemaejima/message-dispatcher/internal/providers/notifiers/fake"
 	"github.com/felipemaejima/message-dispatcher/internal/providers/notifiers/resend"
 	"github.com/felipemaejima/message-dispatcher/internal/providers/postgres"
 )
@@ -44,9 +46,11 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 			return migrate(ctx, args[1:], getenv, stdout, stderr)
 		case "instance-key":
 			return instanceKey(ctx, args[1:], getenv, stdout, stderr)
+		case "rotate-credentials":
+			return rotateCredentials(ctx, args[1:], getenv, stdout, stderr)
 		}
 	}
-	fmt.Fprintf(stderr, "dispatcher %s\nusage: dispatcher work|migrate|serve|instance-key\n", version)
+	fmt.Fprintf(stderr, "dispatcher %s\nusage: dispatcher work|migrate|serve|instance-key|rotate-credentials\n", version)
 	return 2
 }
 
@@ -85,6 +89,7 @@ type workConfig struct {
 
 // loadWorkConfig reports every missing or invalid variable at once.
 // RESEND_API_KEY and EMAIL_FROM are optional: without them Resend refuses the send.
+// They make the v1 resend ChannelConfig (v1Dispatcher), until direct-message.
 func loadWorkConfig(getenv func(string) string) (workConfig, error) {
 	brokerURL, missing := required(getenv, "RABBITMQ_BROKER_URL")
 	level, err := loadLogLevel(getenv)
@@ -101,7 +106,7 @@ func loadWorkConfig(getenv func(string) string) (workConfig, error) {
 	return cfg, errors.Join(missing, err)
 }
 
-// databaseConfig is what serve and migrate read.
+// databaseConfig is what migrate reads, and serve with more.
 type databaseConfig struct {
 	databaseURL string
 	logLevel    slog.Level
@@ -112,6 +117,40 @@ func loadDatabaseConfig(getenv func(string) string) (databaseConfig, error) {
 	databaseURL, missing := required(getenv, "DATABASE_URL")
 	level, err := loadLogLevel(getenv)
 	return databaseConfig{databaseURL: databaseURL, logLevel: level}, errors.Join(missing, err)
+}
+
+// serveConfig is what serve and rotate-credentials read: the database and the credentials keys, decoded.
+type serveConfig struct {
+	databaseConfig
+	credentialsKey         []byte
+	credentialsKeyPrevious []byte // nil when absent
+}
+
+// loadServeConfig reports every missing or invalid variable at once.
+// CREDENTIALS_KEY_PREVIOUS is optional: empty counts as absent.
+func loadServeConfig(getenv func(string) string) (serveConfig, error) {
+	db, dbErr := loadDatabaseConfig(getenv)
+	cfg := serveConfig{databaseConfig: db}
+	var keyErr, previousErr error
+	if getenv("CREDENTIALS_KEY") == "" {
+		keyErr = errors.New("CREDENTIALS_KEY is required")
+	} else {
+		cfg.credentialsKey, keyErr = credentialsKey(getenv, "CREDENTIALS_KEY")
+	}
+	if getenv("CREDENTIALS_KEY_PREVIOUS") != "" {
+		cfg.credentialsKeyPrevious, previousErr = credentialsKey(getenv, "CREDENTIALS_KEY_PREVIOUS")
+	}
+	return cfg, errors.Join(dbErr, keyErr, previousErr)
+}
+
+// credentialsKey decodes the variable name, which must be 32 bytes in standard
+// base64; its error never echoes the value.
+func credentialsKey(getenv func(string) string, name string) ([]byte, error) {
+	key, err := base64.StdEncoding.DecodeString(getenv(name))
+	if err != nil || len(key) != 32 {
+		return nil, fmt.Errorf("%s must be 32 bytes in base64 (openssl rand -base64 32)", name)
+	}
+	return key, nil
 }
 
 // required reads a variable that must be set.
@@ -138,7 +177,7 @@ func loadLogLevel(getenv func(string) string) (slog.Level, error) {
 
 // serve runs the API on :8080 until ctx ends, then lets in-flight requests finish.
 func serve(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
-	cfg, err := loadDatabaseConfig(getenv)
+	cfg, err := loadServeConfig(getenv)
 	if code := boot("serve", args, stderr, err); code != 0 {
 		return code
 	}
@@ -150,6 +189,12 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 		return 1
 	}
 	defer pool.Close()
+	channels, err := postgres.NewChannels(pool, cfg.credentialsKey, cfg.credentialsKeyPrevious)
+	if err != nil {
+		logger.Error("api stopped", "error", err)
+		return 1
+	}
+	registry := notifiers(getenv)
 	// Timeouts bound a slow or idle client: the body is at most 1 MiB, so 30 s to read it is ample.
 	srv := &http.Server{
 		Addr: ":8080",
@@ -158,6 +203,8 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 			Projects:    application.NewProjects(postgres.NewProjects(pool)),
 			ProjectKeys: application.NewProjectKeys(postgres.NewKeys(pool), postgres.NewProjects(pool)),
 			AuditLog:    postgres.NewAuditLog(pool),
+			Channels:    application.NewChannels(channels, registry),
+			Notifiers:   registry,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
@@ -195,15 +242,72 @@ func work(ctx context.Context, args []string, getenv func(string) string, stdout
 	logger.Info("worker started", "version", version, "queue", cfg.queue)
 
 	consumer := rabbitmq.NewConsumer(cfg.brokerURL, cfg.queue)
-	dispatcher := application.NewDispatcher(map[string]ports.Notifier{
-		"resend": resend.NewNotifier(cfg.resendAPIKey, cfg.emailFrom),
-	})
-
-	if err := consumer.Consume(ctx, handleV1(logger, dispatcher)); err != nil {
+	// WithoutCancel: SIGTERM lets the send in flight finish, bounded by the adapter's timeout.
+	if err := consumer.Consume(ctx, handleV1(context.WithoutCancel(ctx), logger, v1Dispatcher(cfg, notifiers(getenv)))); err != nil {
 		logger.Error("worker stopped", "error", err)
 		return 1
 	}
 	logger.Info("worker stopped")
+	return 0
+}
+
+// notifiers is the Provider registry, keyed by Provider name, that serve and work use.
+// The fake exists only with FAKE_PROVIDER_ENABLED=true, exactly.
+func notifiers(getenv func(string) string) map[string]ports.Notifier {
+	registry := map[string]ports.Notifier{"resend": resend.NewNotifier()}
+	if getenv("FAKE_PROVIDER_ENABLED") == "true" {
+		registry["fake"] = fake.NewNotifier()
+	}
+	return registry
+}
+
+// v1Dispatcher routes the v1 payload's only channel, resend, with the
+// ChannelConfig built from RESEND_API_KEY and EMAIL_FROM, until direct-message.
+func v1Dispatcher(cfg workConfig, notifiers map[string]ports.Notifier) *application.Dispatcher {
+	return application.NewDispatcher(notifiers, map[string]domain.ChannelConfig{"resend": {
+		Settings:    map[string]any{"from": cfg.emailFrom},
+		Credentials: map[string]any{"api_key": cfg.resendAPIKey},
+	}})
+}
+
+// rotateCredentials re-encrypts, with CREDENTIALS_KEY, every Channel credential
+// it or CREDENTIALS_KEY_PREVIOUS opens. Outside the audit_log, like instance-key.
+func rotateCredentials(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
+	cfg, err := loadServeConfig(getenv)
+	if code := boot("rotate-credentials", args, stderr, err); code != 0 {
+		return code
+	}
+
+	logger := newLogger(stdout, cfg.logLevel)
+	pool, err := postgres.Open(ctx, cfg.databaseURL)
+	if err != nil {
+		logger.Error("rotate-credentials failed", "error", err)
+		return 1
+	}
+	defer pool.Close()
+	channels, err := postgres.NewChannels(pool, cfg.credentialsKey, cfg.credentialsKeyPrevious)
+	if err != nil {
+		logger.Error("rotate-credentials failed", "error", err)
+		return 1
+	}
+	rotated, unreadable, err := channels.RotateCredentials(ctx)
+	return reportRotation(logger, rotated, unreadable, err)
+}
+
+// reportRotation logs each Channel no key opens and the counts, never a
+// credential or a key; 1 when one was unreadable or the rotation failed.
+func reportRotation(logger *slog.Logger, rotated int, unreadable []postgres.ChannelRef, err error) int {
+	for _, ch := range unreadable {
+		logger.Error("credentials unreadable", "project", ch.Project, "channel", ch.Name)
+	}
+	if err != nil {
+		logger.Error("rotate-credentials failed", "rotated", rotated, "error", err)
+		return 1
+	}
+	logger.Info("rotate-credentials finished", "rotated", rotated, "unreadable", len(unreadable))
+	if len(unreadable) > 0 {
+		return 1
+	}
 	return 0
 }
 
@@ -281,7 +385,7 @@ func instanceKeyWith(ctx context.Context, args []string, keys *application.Insta
 
 // handleV1 delivers a v1 payload and logs each step without the message content,
 // which carries recipient addresses.
-func handleV1(logger *slog.Logger, dispatcher *application.Dispatcher) func([]byte) error {
+func handleV1(ctx context.Context, logger *slog.Logger, dispatcher *application.Dispatcher) func([]byte) error {
 	return func(body []byte) error {
 		var notification domain.Notification
 		if err := json.Unmarshal(body, &notification); err != nil {
@@ -289,7 +393,7 @@ func handleV1(logger *slog.Logger, dispatcher *application.Dispatcher) func([]by
 			return err
 		}
 		logger.Info("message received", "channel", notification.Channel)
-		if err := dispatcher.Dispatch(notification); err != nil {
+		if err := dispatcher.Dispatch(ctx, notification); err != nil {
 			logger.Warn("message refused", "channel", notification.Channel, "error", err)
 			return err
 		}

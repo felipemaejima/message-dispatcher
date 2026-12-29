@@ -1,6 +1,6 @@
 # Spec: channels
 
-Status: planejada
+Status: implementada (PR #104)
 
 Terceira das 12 specs do v2, depois de [`tenancy`](tenancy.md). Ela entrega as rotas de entrega de cada Project e o que o binário sabe sobre cada Provider:
 - o recurso **Channel**, com `settings`, `credentials` write-only e `rate_limit`;
@@ -66,12 +66,15 @@ Uma função de `internal/domain` confere `settings` e `credentials` contra a de
 - campo não declarado: `unknown`;
 - campo `required` ausente, ou `string` vazia: `required`;
 - valor de outro tipo JSON que o `kind` declarado: `kind`. Como todo `kind` é escalar, um objeto ou uma lista aninhados caem aqui.
+- `null` num campo declarado, ou `string` vazia num campo que não é `string`, é outro tipo JSON: `kind`, mesmo num campo opcional. Para não definir um campo opcional, omita-o.
+
+Cada campo gera no máximo um erro. Os erros saem na ordem da declaração, e os `unknown` depois, por nome.
 
 Omitir `settings` ou `credentials` equivale a `{}`, o que basta para um Provider sem campo obrigatório, como o `fake`.
 
 ### `ValidateChannel`: a validação semântica
 
-- Roda **só na API**, depois da checagem declarativa, na criação e em todo `PATCH` que mexa em `provider`, `settings` ou `credentials`. Recebe os objetos finais, depois da troca.
+- Roda **só na API**, depois da checagem declarativa, na criação e em todo `PATCH` que troque o `provider` ou mexa em `settings` ou `credentials`. Recebe os objetos finais, depois da troca.
 - Não chama a rede. O cadastro **não testa a credencial** contra o Provider: uma chave errada aparece como Delivery `failed` (`provider_rejected`). Um "testar Channel" fica como sugestão para a UI.
 - A mensagem do erro vai no `detail` do 422. Ela nunca ecoa o valor de uma credencial, e isso é regra para quem escreve o adapter de um Provider.
 
@@ -114,7 +117,7 @@ Um Provider de verdade em `internal/providers/notifiers/fake`, em processo e sem
 | `content` | os mesmos do Resend: `subject` (`line`, obrigatório), `html` (`html`, obrigatório), `text` (`text`, opcional) |
 
 - O conteúdo igual ao do Resend permite que um Template sirva aos dois e que o benchmark renderize o mesmo que um envio real.
-- `ValidateChannel` exige `latency_ms` e `jitter_ms` inteiros ≥ 0, e `error_rate` entre 0 e 1.
+- `ValidateChannel` exige `latency_ms` e `jitter_ms` inteiros de 0 a 60000 (um minuto), e `error_rate` entre 0 e 1. O teto mantém a espera do `Send` dentro de um `time.Duration` e de um tempo que um benchmark usa.
 - `Send` espera `latency_ms` ± um valor uniforme em `jitter_ms`, nunca abaixo de 0, e respeita o cancelamento do `ctx`. Com probabilidade `error_rate`, devolve um erro. A classificação desse erro como `transient` é de `direct-message`.
 - Não emite Delivery reports. A rota de webhook de `delivery-reports` responde 404 para um Channel dele.
 
@@ -136,21 +139,32 @@ Todas sob `/v1`, com as regras gerais de [`foundation`](foundation.md#api-regras
   - Um objeto enviado substitui o atual inteiro. Um campo omitido mantém o valor atual.
   - `rate_limit: null` define ilimitado.
   - Trocar o `provider` exige `settings` e `credentials` no mesmo pedido, senão 400.
-  - Quando o pedido mexe em `provider`, `settings` ou `credentials`, a checagem declarativa e o `ValidateChannel` rodam sobre o resultado, com as credenciais atuais decifradas se não vierem no pedido. Se nenhuma chave as decifrar, responde 422 com a regra `unreadable` no campo `credentials`, e mandar `credentials` novas resolve.
+  - Quando o pedido troca o `provider` ou mexe em `settings` ou `credentials`, a checagem declarativa e o `ValidateChannel` rodam sobre o resultado, com as credenciais atuais decifradas se não vierem no pedido. Se nenhuma chave as decifrar, responde 422 com a regra `unreadable` no campo `credentials`, e mandar `credentials` novas resolve.
   - Um `PATCH` sem nenhum campo responde 200 com o Channel, sem escrita e sem linha de auditoria.
-- **`DELETE`**: físico, e o `name` fica livre na hora. O histórico guarda o nome do Channel como texto e o Provider na Attempt, e o `audit_log` guarda o `before`. Nesta spec, apagar e repontar não têm condição: a recusa por Template em uso chega com `templates` (ver [Fora desta spec](#fora-desta-spec)).
+  - `null` num campo do `PATCH` conta como enviado, com o valor vazio, como na criação: `settings` e `credentials` viram `{}`, `rate_limit` volta a ilimitado, `provider` vira `""` (422 `unknown`) e `address_label` vira `""` (400 `pattern`).
+  - A troca de `provider` é pelo valor: só um `provider` diferente do guardado é troca. Um igual ao atual não exige nada nem dispara a validação, para que a UI reenvie o formulário inteiro sem as `credentials`, que são write-only. Numa troca, cada um de `settings` e `credentials` que falta sai no 400 com a regra `required` (`{"field": "settings", "rule": "required"}`), decidido depois de ler o Channel.
+  - A ordem é: `name` da rota fora da regra, 404 sem consultar o banco; o 400 do corpo (`address_label` e `rate_limit`); o 404 do Channel inexistente; o `PATCH` vazio; o 400 da troca de `provider` sem `settings` e `credentials`; e, se o pedido troca o `provider` ou mexe em `settings` ou `credentials`, `provider` fora do registro, `unreadable`, a checagem declarativa e o `ValidateChannel`. Como o 400 da troca vem depois da leitura, um corpo com os dois responde só o primeiro.
+  - `updated_at` muda em todo `PATCH` com campo, e `credentials_updated_at` só quando vêm `credentials`. O blob cifrado só é regravado quando vêm `credentials`: um `PATCH` sem elas mantém o blob como está, inclusive o ilegível, que outra chave ainda pode abrir.
+  - Dois `PATCH` simultâneos no mesmo Channel nunca gravam uma mistura que nenhuma validação viu. A escrita é condicional: `UPDATE … WHERE project, name AND updated_at =` o lido. Se outra escrita mudou ou apagou a linha desde a leitura, nada é gravado, nem a linha de auditoria, e o pedido refaz leitura → merge → validação → escrita sobre o estado novo, até gravar ou até o `ctx` do pedido acabar. Cada repetição quer dizer que outro escritor gravou. O resultado é o de quem gravou por último, sempre validado sobre a linha que substituiu. A repetição pode mudar a resposta: um 422 ou 400 decidido sobre o estado novo, ou 404 se o Channel foi apagado. Não há status de conflito.
+  - Para a guarda valer, o `updated_at` gravado é sempre maior que o lido: o relógio do processo truncado ao microssegundo (a precisão do `timestamptz`) ou, se não passar do lido, o lido + 1 µs, contra relógio atrasado de outra réplica. Por isso o `updated_at` de uma linha só cresce, e nenhuma escrita reproduz o valor que outra leu. Resta um caso: o Channel apagado e recriado entre a leitura e a escrita com o `created_at` no mesmo microssegundo do `updated_at` lido.
+- **`DELETE`**: físico, e o `name` fica livre na hora. A linha de auditoria leva o `before` e o `after` nulo. O histórico guarda o nome do Channel como texto e o Provider na Attempt, e o `audit_log` guarda o `before`. Nesta spec, apagar e repontar não têm condição: a recusa por Template em uso chega com `templates` (ver [Fora desta spec](#fora-desta-spec)).
 - **404**: Channel inexistente no Project da chave, inclusive quando o nome existe em outro Project.
-- **`GET /providers`**: `{"data": [{"name", "settings", "credentials", "content"}], "next_cursor": null}`, por `name` asc, com a lista de campos de cada Provider na ordem da declaração. Usa o formato de página de toda listagem, mas não pagina: são poucos itens, que vêm da memória do processo, e `limit`/`cursor` são ignorados.
+- **`GET /providers`**: `{"data": [{"name", "settings", "credentials", "content"}], "next_cursor": null}`, por `name` asc, com a lista de campos de cada Provider na ordem da declaração. Usa o formato de página de toda listagem, mas não pagina: são poucos itens, que vêm da memória do processo, e `limit`/`cursor` são ignorados. Uma lista sem campos (as `credentials` do `fake`) sai `[]`, nunca `null`.
 
 ### Status
 
 | Caso | Status | `type` |
 |---|---|---|
-| `name`, `address_label` ou `rate_limit` fora da regra; `PATCH` com `provider` sem `settings` e `credentials` | 400 | `validation` |
+| `name`, `address_label` ou `rate_limit` fora da regra; `PATCH` que troca o `provider` sem `settings` e `credentials` (regra `required`); `name` no `PATCH` (regra `unknown`) | 400 | `validation` |
 | nome já existe no Project | 409 | `already-exists` |
 | `provider` fora do registro; checagem declarativa; `ValidateChannel`; credenciais ilegíveis no `PATCH` | 422 | `invalid-configuration` |
 
 O 422 usa o mesmo `errors[]` de `foundation`, com o caminho JSON no `field` (`settings.from`, `credentials.api_key`, `provider`) e a regra (`unknown`, `required`, `kind`, `unreadable`). O erro do `ValidateChannel` leva a mensagem no `detail`, sem `errors[]`.
+
+- O 400 lista todos os campos fora da regra de uma vez (no `PATCH`, menos o `required` da troca de `provider`, que vem depois da leitura): `name` e `address_label` com a regra `pattern`, e `rate_limit` ≤ 0 com a regra `gt`. Ele vem antes de qualquer 422: o registro e a declaração do Provider só são conferidos num pedido sem 400.
+- `provider` ausente ou vazio é um nome fora do registro: 422 com a regra `unknown` no campo `provider`.
+- A ordem é 400, `provider` fora do registro, checagem declarativa, `ValidateChannel` e, por último, o 409 da gravação.
+- `GET /channels/{name}` com um `name` fora da regra responde 404 sem consultar o banco, e o `cursor` da listagem cuja chave não é um `name` válido responde 400 `validation`.
 
 ## Cifragem das credenciais
 
@@ -167,12 +181,14 @@ Como no [ADR 0006](../adr/0006-channel-credentials-encryption.md):
 
 Recifra com a chave atual toda credencial que a atual ou a anterior decifram. Precisa de `DATABASE_URL`, `CREDENTIALS_KEY` e, para ter efeito, `CREDENTIALS_KEY_PREVIOUS`.
 
-- Cada Channel é regravado num `UPDATE … WHERE` o blob ainda é o lido. Se um `PATCH` concorrente trocou as credenciais no meio, a linha é pulada, porque o `PATCH` já gravou com a chave atual.
+- Lê numa query só o `project`, o nome e o blob de todos os Channels, e regrava cada um no seu próprio `UPDATE … WHERE` o blob ainda é o lido, sem transação que os junte. Se um `PATCH` concorrente trocou as credenciais no meio, a linha é pulada, porque o `PATCH` já gravou com a chave atual. A linha pulada não entra em nenhuma das contagens.
+- O `UPDATE` troca só o blob: `credentials_updated_at` e `updated_at` ficam, porque as credenciais em claro são as mesmas.
+- Lê as mesmas variáveis do `serve` (`DATABASE_URL`, `CREDENTIALS_KEY`, `CREDENTIALS_KEY_PREVIOUS` e `LOG_LEVEL`), e a falta de uma sai com 1 listando todas, como no boot. Uma falha do banco no meio sai com 1 num log `error`; o que já foi regravado fica, e rodar de novo termina o resto.
 - Uma credencial que nenhuma das duas chaves decifra fica como está e sai num log `error` com o `project` e o Channel.
 - No fim, um log `info` com as contagens de recifradas e de ilegíveis. Sai com 0 se não houve ilegível, e com 1 se houve.
 - Pode rodar de novo sem dano: só troca o nonce.
 - **Fora do `audit_log`**, como o `instance-key`: é escrita de CLI, sem uma chave como ator.
-- **Como rodar**: em prod, `docker compose run --rm api rotate-credentials` (o serviço `api` já tem a imagem, o `DATABASE_URL` e a `CREDENTIALS_KEY`; o `migrate` não tem a chave). Em dev, o mesmo comando com os dois Compose.
+- **Como rodar**: em prod, `docker compose run --rm api rotate-credentials` (o serviço `api` já tem a imagem, o `DATABASE_URL` e a `CREDENTIALS_KEY`; o `migrate` não tem a chave). Em dev, o mesmo comando com os dois Compose, que o `make rotate-credentials` roda com os valores de dev do `Makefile`.
 - **Procedimento**, documentado no README: `CREDENTIALS_KEY_PREVIOUS` = a velha, `CREDENTIALS_KEY` = a nova, reiniciar `api` e `worker`, rodar `rotate-credentials`, remover `CREDENTIALS_KEY_PREVIOUS` e reiniciar de novo. A rotação é opcional. Trocar a chave sem esse procedimento invalida as credenciais antigas: cada Channel volta a valer com um `PATCH` de `credentials` novas.
 
 ## Cache de Channels do worker
@@ -185,6 +201,7 @@ Entregue nesta spec, em `internal/application`, com testes unitários sobre o fa
 - **Varredura**: num miss, se a última varredura tem mais de 30 s, as entradas expiradas saem do mapa. Assim o mapa guarda só o que foi pedido nos últimos 30 s, e nomes inventados não crescem a memória sem limite.
 - **Credencial ilegível**: cada carga que a encontra gera um log `error` com o `project` e o Channel, sem o segredo. É no máximo um por Channel, por réplica, a cada 30 s.
 - **Propagação**: uma troca de credencial, taxa, `address_label` ou Provider, ou uma exclusão, chega ao worker em até 30 s. O README diz isso.
+- **Contrato**: `ChannelCache.Channels(ctx, project, names)` devolve um mapa por nome só com os Channels configurados. Fora do mapa é não configurado, seja nome inexistente, credencial ilegível ou nome fora da regra. Um nome fora da regra de `name` (um NUL, que o Postgres nem guarda) não vai ao banco nem entra no mapa, como no `GET /channels/{name}`. Se a query falha, o erro volta e nada é guardado. O port ganha `ChannelsByName(ctx, project, names)`: uma query `name = ANY(...)`, em que nome ausente simplesmente não volta e o ilegível volta marcado.
 - Duas Publications que erram o cache ao mesmo tempo podem repetir a query. `// ponytail: miss concorrente repete a query; singleflight se o benchmark acusar.`
 - O mapa de token buckets por (`project`, `name`), ajustado no refresh por `SetLimit`/`SetBurst` sem ser recriado, é de `delivery-guarantees`.
 
@@ -205,13 +222,14 @@ Cada escrita de Channel grava a sua linha no `audit_log`, pelo mecanismo de `ten
 A `main` continua entregando o payload v1, como em [`foundation`](foundation.md#fluxo-v1-até-direct-message):
 - o adapter do Resend deixa de ler `RESEND_API_KEY` e `EMAIL_FROM`. O `work` as lê em `cmd/main.go` e monta a `domain.ChannelConfig` que o dispatcher do v1 passa ao `Send`;
 - o dispatcher do v1 continua conhecendo só `{"channel":"resend"}`. O `fake` não é roteável pelo v1;
+- o handler do v1 passa ao `Send` um `ctx` sem o cancelamento do sinal (`context.WithoutCancel`): um SIGTERM não aborta o envio em voo, que termina (ou estoura os 15 s do adapter) antes do ack ou nack, como o port `Consumer` promete;
 - `direct-message` remove esse caminho e as duas variáveis, como já previsto.
 
 ## Compose, `Makefile` e CI
 
-- **`compose.yml`**: o `api` recebe `CREDENTIALS_KEY: ${CREDENTIALS_KEY:?}` e `CREDENTIALS_KEY_PREVIOUS: ${CREDENTIALS_KEY_PREVIOUS:-}`. Sem a primeira, o Compose recusa subir, como sem as senhas. O `worker` só as recebe em `direct-message`, quando passa a ler Channels. O `FAKE_PROVIDER_ENABLED` fica desligado.
+- **`compose.yml`**: o `api` recebe `CREDENTIALS_KEY: ${CREDENTIALS_KEY:?}` e `CREDENTIALS_KEY_PREVIOUS: ${CREDENTIALS_KEY_PREVIOUS:-}`. Sem a primeira, o Compose recusa subir, como sem as senhas. O `worker` só as recebe em `direct-message`, quando passa a ler Channels. O `FAKE_PROVIDER_ENABLED` fica desligado: o `compose.yml` não o repassa, então no Compose de prod o `fake` não existe nem com a variável no `.env`.
 - **`compose.dev.yml`**: `FAKE_PROVIDER_ENABLED=true` em `api` e `worker`.
-- **`Makefile`**: exporta `CREDENTIALS_KEY` com um valor fixo de dev quando o `.env` não a define, como já faz com `POSTGRES_PASSWORD`. O valor fica num comentário que diz que é só de dev.
+- **`Makefile`**: exporta `CREDENTIALS_KEY` com um valor fixo de dev quando o `.env` não a define, como já faz com `POSTGRES_PASSWORD`. O valor fica num comentário que diz que é só de dev. O alvo `rotate-credentials` roda o subcomando pelos dois Compose, como o `instance-key`.
 - **Job `integration`**: o ambiente do `make up` já sobe com o `fake` ligado e com a chave de dev, sem segredo no CI. Os testes de integração do adapter Postgres de Channels rodam ali, com chaves geradas pelo próprio teste. A partir de `direct-message`, os testes ponta a ponta enviam pelo `fake`.
 
 ## OpenAPI e erros
@@ -263,14 +281,15 @@ Fora do v2: testar a credencial no cadastro, fallback para um Channel da instân
 - `serve` sem `CREDENTIALS_KEY`, ou com um valor que não decodifica em 32 bytes, não sobe e diz qual variável falta.
 - Os testes unitários provam, com os fakes em memória:
   - 403 para chave `publish` em `/v1/channels` e em `/v1/providers`;
-  - 400 em `name` ou `address_label` fora da regra, em `rate_limit` ≤ 0, em `name` no `PATCH` e em troca de `provider` sem `settings` e `credentials`;
+  - 400 em `name` ou `address_label` fora da regra, em `rate_limit` ≤ 0, em `name` no `PATCH` e em troca de `provider` sem `settings` e `credentials`, e 200 num `PATCH` com o `provider` atual sem eles;
   - 409 em nome repetido no Project, e o mesmo nome aceito em outro Project;
   - 422 com `errors[]` para campo desconhecido, obrigatório ausente e `kind` errado, para `provider` fora do registro e para `from` inválido no `ValidateChannel`;
   - `PATCH` que omite `settings` mantém o atual, e `rate_limit: null` volta a ilimitado;
+  - um `PATCH` cuja linha outro `PATCH` mudou entre a leitura e a escrita é validado de novo sobre a linha nova, e o `updated_at` gravado passa do lido mesmo com o relógio atrás dele;
   - 404 ao ler um Channel de outro Project;
   - o cache: uma query por miss para todos os nomes que faltam, nenhuma query dentro dos 30 s (inclusive para o nome inexistente), recarga depois do TTL, e credencial ilegível tratada como não configurada;
   - a cifragem: o blob decifra só com a mesma AAD, e a chave anterior decifra quando a atual falha;
   - o `fake`: `error_rate` 1 sempre devolve erro, 0 nunca, e o `ctx` cancelado interrompe a espera.
-- O teste de integração do adapter Postgres prova que a coluna `credentials` não contém o texto em claro, que o blob copiado para outro Channel não decifra, que a escrita e a sua linha de `audit_log` entram juntas ou não entram, e que o `rotate-credentials` pula a linha alterada no meio.
+- O teste de integração do adapter Postgres prova que a coluna `credentials` não contém o texto em claro, que o blob copiado para outro Channel não decifra, que a escrita e a sua linha de `audit_log` entram juntas ou não entram, que a alteração sobre um `updated_at` que não é mais o da linha não grava nada, e que o `rotate-credentials` pula a linha alterada no meio. Ele também prova o que a cifragem no adapter tira do alcance dos fakes: com a chave atual errada e a anterior certa, um `PATCH` só de `settings` decifra pela anterior; e, depois do `rotate-credentials` e sem a chave velha, um `PATCH` só de `settings` ainda decifra.
 - Uma mensagem v1 publicada pelo management continua sendo entregue pelo Resend.
 - `make ci` passa, inclusive o `sqlc generate` sem diff e o drift do OpenAPI com as rotas novas.
