@@ -153,6 +153,31 @@ for n in $(seq 1 "$RUNS"); do
   fi
 done
 
+median() { sort -n | awk '{a[NR] = $1} END {if (!NR) print "-"; else print NR % 2 ? a[(NR + 1) / 2] : (a[NR / 2] + a[NR / 2 + 1]) / 2}'; }
+table() { # o cabecalho nos args, as linhas de rows e a mediana das validas por coluna (sem os -)
+  { echo "$*"; cat "$dir/rows"; printf 'median -'
+    for c in $(seq 3 $#); do printf ' %s' "$(awk -v c="$c" '$2 == "yes" && $c != "-" {print $c}' "$dir/rows" | median)"; done; echo
+  } | awk '{for (i = 1; i <= NF; i++) printf(i < NF ? "%-12s " : "%s\n", $i)}'
+}
+if [ "$S" = s6 ]; then
+  {
+    cat "$dir/run-1/params.txt"; echo
+    table run valid sent_per_s attempts_per_s worker_ms postgres_ms
+    [ "$WARMUP $PLATEAU" = "480 600" ] || echo "aviso: WARMUP=$WARMUP PLATEAU=$PLATEAU encurtam o S6 (480 e 600)"
+  } | tee "$dir/summary.txt"
+  rm "$dir/rows"; exit
+fi
+if [ "$S" = s7 ]; then
+  {
+    cat "$dir/run-1/params.txt"; echo
+    table run valid sent drain_s sent_per_s messages_max worker_ms postgres_ms # a 9a coluna, accepted, fica fora
+    for f in "$dir"/run-*/minutes.txt; do
+      echo; echo "${f#"$dir"/}: minute sent_per_s messages_max"; cat "$f"; done
+    [ "$PLATEAU" = 600 ] || echo "aviso: PLATEAU=$PLATEAU encurta o S7 (600)"
+    awk '$3 != $9 * 100 {printf "aviso: a rodada %s tem %s Deliveries sent de %s Publications aceitas (202) x 100\n", $1, $3, $9}' "$dir/rows"
+  } | tee "$dir/summary.txt"
+  rm "$dir/rows"; exit
+fi
 if [ "$S" = s2 ]; then
   {
     cat "$dir/run-1/params.txt"; echo
@@ -164,36 +189,16 @@ if [ "$S" = s2 ]; then
   } | tee "$dir/summary.txt"
   rm "$dir/rows"; exit
 fi
-# A tabela das rodadas, com o cabecalho em $1, e a mediana de cada coluna nas validas (uma valida com - da -).
-table() {
-  awk -v h="$1" 'function row(a,   i, s) {for (i = 1; i <= nf; i++) s = s sprintf("%-14s ", a[i]); sub(/ +$/, "", s); print s}
-    BEGIN {CONVFMT = "%.12g"; nf = split(h, H); row(H)}
-    {for (i = 1; i <= nf; i++) R[i] = $i; row(R); if ($2 == "yes") {n++; for (i = 3; i <= nf; i++) V[n, i] = $i}}
-    END {M[1] = "median"; M[2] = ""
-      for (i = 3; i <= nf; i++) {
-        k = 0; M[i] = ""; for (j = 1; j <= n; j++) {if (V[j, i] == "-") M[i] = "-"; a[++k] = V[j, i] + 0}
-        if (!k) M[i] = "-"; if (M[i] == "-") continue
-        for (x = 2; x <= k; x++) for (y = x; y > 1 && a[y - 1] > a[y]; y--) {t = a[y]; a[y] = a[y - 1]; a[y - 1] = t}
-        M[i] = k % 2 ? a[(k + 1) / 2] : (a[k / 2] + a[k / 2 + 1]) / 2}
-      row(M)}' "$dir/rows"
-}
 {
   cat "$dir/run-1/params.txt"; echo
-  case $S in
-    s1|s5)
-      table "run valid sent drain_s sent_per_s"
-      awk '$4 < 120 {printf "aviso: a rodada %s drenou em %s s, menos de 2 min: aumente o PRELOAD\n", $1, $4}' "$dir/rows"
-      # per Deliveries por Publication; o que falta caiu na dead-letter (queue.csv) ou em rejected_publications.
-      awk -v p=$((PRELOAD * per)) '$3 != p {printf "aviso: a rodada %s tem %s Deliveries sent, esperava %s\n", $1, $3, p}' "$dir/rows" ;;
-    s6)
-      table "run valid sent_per_s attempts_per_s worker_ms postgres_ms"
-      [ "$WARMUP $PLATEAU" = "480 600" ] || echo "aviso: WARMUP=$WARMUP PLATEAU=$PLATEAU encurtam o S6 (480 e 600)" ;;
-    s7)
-      table "run valid sent drain_s sent_per_s messages_max worker_ms postgres_ms" # a 9a coluna, accepted, fica fora
-      for f in "$dir"/run-*/minutes.txt; do
-        echo; echo "${f#"$dir"/}: minute sent_per_s messages_max"; cat "$f"; done
-      [ "$PLATEAU" = 600 ] || echo "aviso: PLATEAU=$PLATEAU encurta o S7 (600)"
-      awk '$3 != $9 * 100 {printf "aviso: a rodada %s tem %s Deliveries sent de %s Publications aceitas (202) x 100\n", $1, $3, $9}' "$dir/rows" ;;
-  esac
+  printf '%-7s %-6s %-9s %-9s %s\n' run valid sent drain_s sent_per_s
+  while read -r n valid sent drain rate; do printf '%-7s %-6s %-9s %-9s %s\n' "$n" "$valid" "$sent" "$drain" "$rate"; done <"$dir/rows"
+  printf '%-7s %-6s %-9s %-9s %s\n' median "" \
+    "$(awk '$2 == "yes" {print $3}' "$dir/rows" | median)" \
+    "$(awk '$2 == "yes" {print $4}' "$dir/rows" | median)" \
+    "$(awk '$2 == "yes" {print $5}' "$dir/rows" | median)"
+  awk '$4 < 120 {printf "aviso: a rodada %s drenou em %s s, menos de 2 min: aumente o PRELOAD\n", $1, $4}' "$dir/rows"
+  # S1 e S5: per Deliveries por Publication; o que falta caiu na dead-letter (queue.csv) ou em rejected_publications.
+  awk -v p=$((PRELOAD * per)) '$3 != p {printf "aviso: a rodada %s tem %s Deliveries sent de %s esperadas\n", $1, $3, p}' "$dir/rows"
 } | tee "$dir/summary.txt"
 rm "$dir/rows"
