@@ -65,6 +65,7 @@ Uma fila, um objeto JSON, com os campos no nível de cima ([Contrato da fila v2]
 - **Tamanho**: até 1 MiB por Publication serializada. Acima disso, dead-letter `too_large`.
 - **Campo desconhecido**: ignorado na fila. Na API, responde 400 (`foundation`).
 - **Uma função só**: a validação estrutural fica em `internal/domain`, chamada pela API e pelo worker. Ela devolve todos os erros de uma vez, na forma `{field, rule}` de `foundation`.
+- **Regras dos erros**: `required` (campo ausente; Address vazio; Recipient sem `external_id` nem `addresses`), `type` (tipo JSON errado), `pattern` (`project`, chave de `content`, rótulo de Address), `uuid` (`id`), `rfc3339` (`occurred_at`), `min` e `max` (`content` vazio; `to` vazio ou acima de 1.000; `external_id` vazio ou acima de 255 caracteres), `control` (`external_id` com caractere de controle), `unique` (o segundo `external_id` repetido) e `external_id` (`save: true` sem `external_id`). O `field` é o caminho JSON (`to[3].addresses.email`). Na API, o `project` divergente da chave dá `{"field": "project", "rule": "eq"}`, junto com os demais.
 - **`occurred_at` em microssegundos**: é a precisão do `timestamptz`. O valor é truncado para microssegundos ao ler, na fila e na consulta, para que a chave de deduplicação e o `?occurred_at=` casem com o que o Postgres guarda.
 
 ### Interino até `recipients-groups`
@@ -86,7 +87,7 @@ O contrato inteiro do Recipient é aceito desde já, mas não há cadastro de Re
 
 Só Project key `publish` ou `admin`, com as regras gerais de [`foundation`](foundation.md#api-regras-gerais) e o middleware de [`tenancy`](tenancy.md#middleware-de-autenticação).
 
-- **Body**: a Direct message sem `version`, `id`, `occurred_at` e `type`. O `project` é opcional, e um valor diferente do da chave responde 400. `id`, `occurred_at`, `version` ou `type` no body respondem 400, como campo desconhecido.
+- **Body**: a Direct message sem `version`, `id`, `occurred_at` e `type`. Um campo desconhecido dentro de um Recipient também responde 400; o objeto de cada Channel em `content` é opaco, conferido só no worker. O `project` é opcional, e um valor diferente do da chave responde 400. `id`, `occurred_at`, `version` ou `type` no body respondem 400, como campo desconhecido.
 - **Carimbo**: a API põe `version: 2`, `type: "direct_message"`, o `project` da chave, um UUID v4 novo em `id` e `occurred_at` = agora em UTC, truncado para microssegundos. Depois valida com a função de `internal/domain` e publica exatamente esse objeto.
 - **Tamanho depois do carimbo**: se o objeto carimbado passar de 1 MiB, responde 413. Assim um body de quase 1 MiB não é aceito pela API e mandado para a dead-letter pelo worker.
 - **Sem pré-checagem de Channel**: a API não confere se os Channels existem nem o conteúdo. A configuração pode mudar entre aceitar e entregar, e isso é do worker.
@@ -187,7 +188,7 @@ Toda rejeição dos passos 1 a 3 passa antes pelo registro em `rejected_publicat
 | as demais | `sending` | uma nova, `sending` |
 
 7. **Primeira transação**: a linha de `publications` (`ON CONFLICT DO NOTHING`), as Deliveries do primeiro toque e as Attempts `sending`, numa transação só.
-8. **Envio**: uma goroutine por Channel (`errgroup`). Cada uma chama o `Send` das suas Deliveries em sequência.
+8. **Envio**: uma goroutine por Channel. Cada uma chama o `Send` das suas Deliveries em sequência. **Desvio**: o `sync.WaitGroup.Go` da stdlib no lugar do `errgroup`, porque as goroutines não devolvem erro (cada desfecho vai para a sua Attempt) e não há o que cancelar.
 9. **Segunda transação**: o desfecho de cada Attempt e o `status`/`reason` de cada Delivery.
 10. **Desfecho**: `ack`.
 
@@ -225,7 +226,7 @@ Send(ctx context.Context, channel domain.ChannelConfig, delivery domain.Outbound
 | `transient` | `transient` | `failed`, `attempts_exhausted` (interino) |
 | `rate_limited` | `rate_limited` | `failed`, `attempts_exhausted` (interino) |
 
-- **Resend**: 429 é `rate_limited`, os outros 4xx (inclusive 401/403 de chave errada) são `permanent`, e 5xx, erro de rede e timeout são `transient`. O id da Delivery vai no header `Idempotency-Key` do Resend, como camada extra contra a duplicata da reentrega.
+- **Resend**: 429 é `rate_limited`, os outros 4xx (inclusive 401/403 de chave errada) são `permanent`, e 5xx, erro de rede e timeout são `transient`. O id da Delivery vai no header `Idempotency-Key` do Resend, como camada extra contra a duplicata da reentrega. O adapter chama a API HTTP do Resend (`POST /emails`) com `net/http`, sem o SDK `resend-go`, que sai do `go.mod`: o SDK devolve os 4xx e 5xx como o mesmo erro de texto, sem o status. O `code` da Attempt é o `name` do erro do Resend.
 - **`fake`**: o erro sorteado por `error_rate` é `transient`. O id devolvido é um UUID novo.
 - **SIGTERM**: as chamadas ao Provider em andamento terminam dentro do timeout do adapter (15 s no Resend), num contexto que não herda o cancelamento do consumo. Nenhuma chamada nova começa, e a segunda transação grava o que houve.
 
@@ -341,7 +342,8 @@ O teste de integração do Resend continua enviando um e-mail real e passa a mon
 
 ## Compose e CI
 
-- **`compose.yml`**: o `worker` recebe `DATABASE_URL`, `CREDENTIALS_KEY: ${CREDENTIALS_KEY:?}`, `CREDENTIALS_KEY_PREVIOUS: ${CREDENTIALS_KEY_PREVIOUS:-}` e `HISTORY_RETENTION_DAYS: ${HISTORY_RETENTION_DAYS:-}` (vazia vale o padrão), e `api` e `worker` recebem `MESSAGES_QUEUE`.
+- **`compose.yml`**: o `worker` recebe `DATABASE_URL`, `CREDENTIALS_KEY: ${CREDENTIALS_KEY:?}`, `CREDENTIALS_KEY_PREVIOUS: ${CREDENTIALS_KEY_PREVIOUS:-}` e `HISTORY_RETENTION_DAYS: ${HISTORY_RETENTION_DAYS:-}` (vazia vale o padrão), e perde `RESEND_API_KEY` e `EMAIL_FROM`. `api` e `worker` recebem `MESSAGES_QUEUE`, e o `api` também `RABBITMQ_BROKER_URL`, com a mesma URL montada do `worker`, porque o `serve` passa a exigi-la. Os dois esperam o `rabbitmq` `healthy`, com `required: false` para que o RabbitMQ gerenciado (`--scale rabbitmq=0`) siga funcionando. O `rotate-credentials` não lê o broker.
+- **`Makefile`**: o `make test-integration` passa `API_URL=http://api:8080` ao teste ponta a ponta, a `api` do `make up` na rede do Compose.
 - **Job `integration`**: ganha o teste ponta a ponta. Ele cria uma Instance key pela mesma função do `instance-key create`, contra o `DATABASE_URL`, e segue pela API real: Project, Project key `admin`, Channel `fake`, `POST /v1/direct-messages` com dois Recipients (um com Address no rótulo do Channel, outro só com Address em outro rótulo) e espera até as Deliveries ficarem `sent` e `skipped`. Ganha também os testes do adapter Postgres do histórico e do adapter RabbitMQ (confirm, `mandatory`, dead-letter com o header).
 
 ## OpenAPI e erros

@@ -1,10 +1,21 @@
 {
-  "channel": "serviceName",
-  "message": {
-    "to": [
-      "email@domain.com"
-    ],
-    "subject": "Hello",
-    "body": "<h1>World!</h1>"
-  }
+  "version": 2,
+  "type": "direct_message",
+  "project": "acme",
+  "id": "0f8e2a4c-1b3d-4e5f-8a9b-0c1d2e3f4a5b",
+  "occurred_at": "2026-12-27T14:03:00.123456Z",
+  "content": {
+    "email": {
+      "subject": "Hello",
+      "html": "<h1>World!</h1>"
+    }
+  },
+  "to": [
+    {
+      "external_id": "u1",
+      "addresses": {
+        "email": "email@domain.com"
+      }
+    }
+  ]
 }

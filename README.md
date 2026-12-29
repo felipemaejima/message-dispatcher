@@ -5,24 +5,29 @@ Um **processador de filas extensível** escrito em Go para despachar mensagens p
 A ideia central do projeto é a **plugabilidade**: tanto o broker de filas quanto os serviços de disparo são implementações intercambiáveis. Novos brokers (Kafka, SQS, etc.) e novos serviços de disparo (WhatsApp, SMS, Slack, etc.) podem ser adicionados sem alterar o núcleo da aplicação.
 
 Atualmente implementados:
-- **Consumer (broker):** RabbitMQ
-- **Notifier (disparo):** Resend (e-mail)
+- **Broker (Publisher e Consumer):** RabbitMQ
+- **Notifier (Provider de disparo):** Resend (e-mail) e `fake` (sem rede, para dev e benchmark)
 
 ---
 
 ## Como funciona
 
 ```
-[ Provider: Consumer ]  →  [ Application ]  →  [ Provider: Notifier ]
-   (ex: RabbitMQ)            dispatcher.go        (ex: Resend, WhatsApp,
-                             roteia pelo            SMS, Slack...)
-                             campo "channel"
+[ sistema integrado ] --POST /v1/direct-messages--> [ api ] --publish (confirm)--> [ RabbitMQ: messages ]
+                      \----------- direto na fila (payload.json) ----------------/          |
+                                                                                           v
+[ histórico (Postgres) ] <--duas transações-- [ worker ] --Send--> [ Provider do Channel (Resend, fake) ]
 ```
 
-1. O consumer (provider) se conecta ao broker e fica aguardando mensagens
-2. Ao receber uma mensagem, repassa para o `dispatcher` na camada de aplicação
-3. O dispatcher lê o campo `channel` do payload e roteia para o notifier correspondente
-4. O notifier (provider) executa a entrega pelo serviço configurado
+1. O sistema integrado publica uma **Direct message**: pela API, com uma Project key
+   `publish` ou `admin`, ou direto na fila `MESSAGES_QUEUE`, no envelope v2.
+2. O `work` consome a fila, valida a Publication com a mesma função da API e confere o
+   Project e a janela de `occurred_at`. O que ele recusa vai para `<MESSAGES_QUEUE>.dead`.
+3. Cada Recipient × Channel de `content` é uma **Delivery**. O worker resolve os Channels do
+   Project (cache de 30 s), confere o conteúdo contra o Provider e grava as Deliveries e as
+   Attempts `sending` numa transação.
+4. Uma goroutine por Channel chama o `Send` do Provider, e a segunda transação grava o
+   desfecho de cada Attempt e de cada Delivery. Só então a mensagem leva `ack`.
 
 ---
 
@@ -49,32 +54,35 @@ message-dispatcher/
 │   ├── application/
 │   │   ├── channel_cache.go                # Cache de Channels do worker: 30 s por réplica, uma query por miss
 │   │   ├── channels.go                     # Cria, altera e apaga (com a linha de auditoria), lê e lista os Channels
-│   │   ├── dispatcher.go                   # Orquestra o roteamento das mensagens
+│   │   ├── direct_messages.go              # Handler da Direct message no worker: Deliveries, envio e histórico
 │   │   ├── instance_keys.go                # Cria, lista e revoga Instance keys
 │   │   ├── project_keys.go                 # Emite, lista e revoga Project keys (com a linha de auditoria)
 │   │   └── projects.go                     # Cria (com a linha de auditoria) e lista os Projects
 │   ├── domain/
 │   │   ├── audit.go                        # Entrada e item da auditoria, e o ator de uma escrita
 │   │   ├── channel.go                      # Channel e as regras de name e address_label
+│   │   ├── delivery.go                     # Id da Delivery (UUID v5), status, motivos, Attempt, desfecho e erro do Provider
 │   │   ├── field_errors.go                 # Erros de entrada por campo e a configuração que o Provider recusa
 │   │   ├── key.go                          # Formato, hash, prefix e escopo das chaves
-│   │   ├── notification.go                 # Entidade central do domínio
 │   │   ├── project.go                      # Project e a regra do slug
-│   │   └── provider.go                     # Campos que um Provider declara e a checagem declarativa
+│   │   ├── provider.go                     # Campos que um Provider declara, a checagem declarativa e a do conteúdo
+│   │   └── publication.go                  # Envelope v2, validação da Direct message e motivos de dead-letter
 │   ├── ports/
 │   │   ├── audit_log.go                    # Interface: leitura da auditoria
 │   │   ├── channels.go                     # Interface: persistência dos Channels
-│   │   ├── consumer.go                     # Interface: broker de filas
+│   │   ├── consumer.go                     # Interface: consumo da fila, com o desfecho por mensagem
+│   │   ├── history.go                      # Interface: gravação do histórico
 │   │   ├── keys.go                         # Interface: persistência das chaves
-│   │   ├── notifier.go                     # Interface: serviço de disparo
+│   │   ├── notifier.go                     # Interface: Provider de disparo
 │   │   ├── projects.go                     # Interface: persistência dos Projects
+│   │   ├── publisher.go                    # Interface: publicação na fila, com confirm
 │   │   └── portstest/                      # Fakes em memória dos ports, para os testes unitários
 │   └── providers/
 │       ├── http/                           # A API (Gin), subcomando serve
-│       ├── consumers/
+│       ├── brokers/
 │       │   └── rabbitmq/
-│       │       ├── consumer.go             # Implementação: RabbitMQ
-│       │       └── consumer_integration_test.go
+│       │       ├── broker.go               # Publisher e Consumer RabbitMQ, e a topologia (fila e .dead)
+│       │       └── broker_integration_test.go
 │       ├── notifiers/
 │       │   ├── fake/
 │       │   │   └── notifier.go             # Implementação: fake, sem rede (FAKE_PROVIDER_ENABLED)
@@ -86,13 +94,14 @@ message-dispatcher/
 │           ├── audit.go                    # Escrita + linha de audit_log numa transação; leitura da auditoria
 │           ├── channels.go                 # Implementação do port de Channels e a rotação das credenciais
 │           ├── credentials.go              # Cifragem AES-256-GCM das credenciais de Channel
+│           ├── history.go                  # Implementação do port do histórico e a criação das partições
 │           ├── keys.go                     # Pool (pgxpool) e implementação do port de chaves
 │           ├── projects.go                 # Implementação do port de Projects
 │           ├── migrations/                 # Migrations SQL embutidas no binário
 │           ├── queries/                    # Queries SQL que o sqlc lê
 │           └── db/                         # Código gerado pelo sqlc (commitado, não edite)
 ├── .env.example
-├── payload.json                            # Exemplo de payload para testes
+├── payload.json                            # Direct message v2 na forma da fila, para publicar direto
 ├── go.mod
 └── go.sum
 ```
@@ -102,8 +111,8 @@ message-dispatcher/
 | Camada | Responsabilidade |
 |---|---|
 | `domain` | Entidades e regras de negócio puras, sem dependências externas |
-| `ports` | Interfaces (contratos) que definem o que consumers e notifiers devem implementar |
-| `application` | Orquestra o fluxo: recebe a notificação e despacha para o notifier correto |
+| `ports` | Interfaces (contratos) que brokers, notifiers e a persistência implementam |
+| `application` | Orquestra os casos de uso: a gestão pela API e o handler da Direct message no worker |
 | `providers` | Implementações concretas dos ports (RabbitMQ, Resend, etc.) e a API HTTP |
 
 ---
@@ -113,8 +122,8 @@ message-dispatcher/
 | Tecnologia | Uso |
 |---|---|
 | [Go](https://golang.org) | Linguagem principal |
-| [RabbitMQ (amqp091-go)](https://github.com/rabbitmq/amqp091-go) | Consumer provider (implementação atual) |
-| [Resend](https://github.com/resend/resend-go) | Notifier provider de e-mail (implementação atual) |
+| [RabbitMQ (amqp091-go)](https://github.com/rabbitmq/amqp091-go) | Broker (Publisher e Consumer) |
+| [Resend](https://resend.com/docs/api-reference/emails/send-email) | Provider de e-mail, pela API HTTP com `net/http` |
 | [pgx](https://github.com/jackc/pgx), [goose](https://github.com/pressly/goose) e [sqlc](https://sqlc.dev) | Driver e pool do Postgres, migrations e queries tipadas |
 | [Gin](https://github.com/gin-gonic/gin) | API HTTP |
 
@@ -126,7 +135,7 @@ message-dispatcher/
 
 - [Docker](https://docs.docker.com/get-docker/) com Compose
 - `make` (`sudo apt install make`)
-- Conta no [Resend](https://resend.com) com domínio verificado
+- Para entregar e-mail de verdade, uma conta no [Resend](https://resend.com) com domínio verificado (o dev funciona com o Provider `fake`)
 
 Não é necessário ter Go instalado: o toolchain roda em container.
 
@@ -143,9 +152,10 @@ cd message-dispatcher
 cp .env.example .env
 ```
 
-Para entregar de verdade, preencha `RESEND_API_KEY` e `EMAIL_FROM`, sem aspas: o
-`--env-file` do Docker as manteria no valor. O resto já serve para o dev: o `make up`
-usa as senhas `app` e a imagem `dev` quando o `.env` as deixa vazias.
+O `.env` do exemplo já serve para o dev: o `make up` usa as senhas `app`, a imagem `dev` e a
+`CREDENTIALS_KEY` de dev quando o `.env` as deixa vazias. Valores vão sem aspas: o
+`--env-file` do Docker as manteria no valor. A credencial do Resend não vai no `.env`: cada
+Project a cadastra no seu Channel, pela API.
 
 ### 3. Suba o ambiente
 
@@ -157,16 +167,16 @@ O `make up` empilha `compose.yml` e `compose.dev.yml`, constrói a imagem do fon
 espera o Postgres e o RabbitMQ `healthy`, o `migrate` concluído e a `api` e o `worker` de pé.
 Mudou código, rode de novo: não há hot reload.
 
-O `work` declara a fila (quorum queue) ao subir e fica aguardando mensagens. Para
-publicar uma mensagem v1, use o management em http://localhost:15672 (`app` / `app`):
-**Queues and Streams** → `messages` → **Publish message**, com o conteúdo do
-`payload.json` (troque o `channel` por `resend`). `make logs` mostra o `worker`
-recebendo e entregando.
+O `serve` e o `work` declaram a topologia ao subir: a fila `MESSAGES_QUEUE` e a
+`<MESSAGES_QUEUE>.dead`, as duas quorum queues. O `work` cria antes as partições do histórico e
+fica aguardando mensagens. Para publicar, veja [Direct messages](#direct-messages). `make logs`
+mostra o `worker` consumindo.
 
 O binário tem um subcomando por papel (`dispatcher serve`, `dispatcher work`,
 `dispatcher migrate`, `dispatcher instance-key`, `dispatcher rotate-credentials`); sem subcomando, imprime o uso e sai com 2. A config vem só do ambiente: faltando variável
 obrigatória, o boot falha listando todas. O log sai em JSON no stdout (`slog`), sem o corpo da mensagem.
-No SIGTERM, o `work` termina a mensagem em andamento e sai.
+No SIGTERM, o `work` para de consumir, termina as chamadas ao Provider em andamento, grava o
+desfecho e sai dentro dos 30 s do Compose (ver [Direct messages](#direct-messages)).
 
 ### Instance key
 
@@ -341,11 +351,10 @@ entrega nada.
 **Propagação em até 30 s**: cada réplica do worker guarda em memória, por 30 s contados da
 leitura, cada Channel que uma Publication nomeia, inclusive o nome que o Project não tem.
 Uma troca de credencial, `rate_limit`, `address_label` ou Provider, ou uma exclusão, chega
-ao worker em até 30 s, sem reiniciá-lo. O worker passa a ler Channels com a spec
-`direct-message`; até lá, o v1 entrega só pelo Resend das variáveis de ambiente.
+ao worker em até 30 s, sem reiniciá-lo.
 
 As `credentials` ficam cifradas no banco (AES-256-GCM, [ADR 0006](docs/adr/0006-channel-credentials-encryption.md))
-com a `CREDENTIALS_KEY`, 32 bytes em base64 que o `serve` exige para subir:
+com a `CREDENTIALS_KEY`, 32 bytes em base64 que o `serve` e o `work` exigem para subir:
 
 ```bash
 openssl rand -base64 32   # vai no CREDENTIALS_KEY do .env do prod
@@ -379,6 +388,84 @@ troca o nonce. Lê as mesmas variáveis do `serve`.
 publicar direto na fila não passa pela API nem por chave, e o payload pode afirmar qualquer
 `project`. Guarde-a como a do Postgres.
 
+### Direct messages
+
+Uma **Direct message** é o mesmo conteúdo para uma lista de Recipients, por um ou mais
+Channels do Project. Com uma Project key `publish` ou `admin` (403 para a `manage`):
+
+```bash
+curl -H "Authorization: Bearer $project_key" -d '{
+  "content": {"email": {"subject": "Oi", "html": "<p>Olá</p>"}},
+  "to": [{"external_id": "u1", "addresses": {"email": "a@b.com"}}]}' localhost:8080/v1/direct-messages
+```
+
+A API carimba `version`, `type`, o `project` da chave, um `id` (UUID v4) e o `occurred_at`
+(agora, em microssegundos), valida com a mesma função do worker e publica na fila com
+publisher confirms. Responde 202 com `{id, occurred_at}` e
+`Location: /v1/publications/{id}?occurred_at=…`, a rota de consulta, que chega com a
+consulta do histórico (por enquanto, 404). O `project` no body é opcional, e outro que não o
+da chave responde 400 (`{"field": "project", "rule": "eq"}`); `id`, `occurred_at`, `version`
+e `type` no body respondem 400, como campo desconhecido. A validação lista todos os erros de
+uma vez, com o caminho JSON (`to[3].external_id`) e a regra (`required`, `type`, `pattern`,
+`min`, `max`, `control`, `unique`, `external_id` para um `save` sem `external_id`). Um objeto
+que passa de 1 MiB depois do carimbo responde 413. A API não confere os Channels nem o
+conteúdo: isso é do worker, porque a configuração pode mudar até a entrega. Se o broker cair,
+recusar ou não confirmar em 5 s, a resposta é 500 `internal`, e o resto da API segue de pé; a
+conexão reabre no publish seguinte. **Repetir um POST pode duplicar a Direct message**: o
+`Idempotency-Key` chega com a spec `delivery-guarantees`.
+
+**Direto na fila**: quem tem a credencial do broker publica o envelope do
+[`payload.json`](payload.json) em `MESSAGES_QUEUE` (troque `project`, o `id` e o `occurred_at`,
+que precisa estar na janela). Ninguém confere chave nem escopo ali.
+
+O worker trata cada Publication assim:
+
+1. valida o envelope; depois confere o Project (o encontrado fica em memória, porque Project
+   não é apagado) e a janela de `occurred_at`. Recusada, a mensagem vai para
+   `<MESSAGES_QUEUE>.dead` com o header `x-dispatcher-reason`, num log `warn` com o `reason` e,
+   quando vieram, `project` e `id`;
+2. para cada Recipient × Channel de `content`, uma **Delivery**, com id derivado (UUID v5) de
+   `project`, `id`, Recipient e Channel: republicar a mesma Publication (mesmo `project`, `id`
+   e `occurred_at`) acha as mesmas Deliveries, e as finais não são enviadas de novo;
+3. grava as Deliveries e as Attempts `sending` numa transação, chama o Provider (uma
+   goroutine por Channel, as Deliveries de cada Channel em sequência, com o id da Delivery
+   como `Idempotency-Key` do Resend) e grava o desfecho numa segunda transação.
+
+| `x-dispatcher-reason` | Quando |
+|---|---|
+| `malformed` | o corpo não é um objeto JSON |
+| `too_large` | acima de 1 MiB |
+| `unsupported_version` | `version` ausente ou diferente de 2 (uma mensagem v1, por exemplo) |
+| `unknown_type` | `type` ausente ou fora dos tratados |
+| `invalid` | a validação do envelope falhou |
+| `unknown_project` | o `project` não existe |
+| `out_of_window` | `occurred_at` fora de `agora − HISTORY_RETENTION_DAYS` até `agora + 7 dias` |
+
+| Delivery | Quando |
+|---|---|
+| `sent` | o Provider aceitou; a Attempt guarda o id da mensagem nele |
+| `failed` `channel_not_configured` | o Project não tem o Channel, ou as credenciais dele estão ilegíveis, ou o Provider saiu do registro |
+| `failed` `invalid_content` | o conteúdo do Channel tem campo que o Provider não declara, obrigatório ausente ou vazio, ou valor que não é string |
+| `skipped` `recipient_not_found` | o Recipient só tem `external_id`: o cadastro de Recipients chega com `recipients-groups` |
+| `skipped` `missing_address` | o Recipient não tem Address no rótulo do Channel (`address_label`) |
+| `failed` `provider_rejected` | erro permanente do Provider (no Resend, um 4xx fora o 429, inclusive chave errada) |
+| `failed` `attempts_exhausted` | erro transitório ou rate limit (no Resend, 429, 5xx, rede, timeout), ou 8 Attempts gastas: sem retry com atraso até `delivery-guarantees` |
+
+Um campo de uma linha (`subject`) chega ao Provider sem CR nem LF. Uma falha do Postgres
+devolve a mensagem à fila (log `error`), e ela volta na hora. O histórico guarda desfechos,
+nunca conteúdo: `publications`, `deliveries` (com o Address usado no envio), `attempts` (com o
+status HTTP, o código e a mensagem do Provider, até 1 KiB) e `rejected_publications`, cada
+uma particionada por dia UTC. O `work` cria, ao subir e antes de consumir, as partições de
+`hoje − HISTORY_RETENTION_DAYS` até `hoje + 7`, sob um advisory lock; se não conseguir, não
+sobe. Até chegar a consulta pela API, o histórico se lê no Postgres.
+
+No SIGTERM, ou se a conexão com o broker cair, o `work` para de consumir e não começa
+chamada nova ao Provider; as em andamento terminam (até os 15 s do Resend) e a segunda
+transação grava o que houve. A Publication com tudo final leva `ack`, e o resto volta à fila
+e é reenviado na reentrega, gastando uma Attempt. Com o broker perdido, o `work` sai com 1
+num log `error`, e o Compose o sobe de novo. Nem o Address, nem o `external_id`, nem o
+conteúdo, nem o erro do Provider entram em log.
+
 Quem contribui escreve o `docs/api/openapi.yaml` à mão, junto com a rota: um teste
 unitário falha quando uma rota não tem path no arquivo, ou um path não tem rota.
 
@@ -388,7 +475,7 @@ até vir `null`. O cursor vale só com os mesmos filtros: trocá-los responde 40
 
 Os dados ficam em volumes nomeados e sobrevivem ao `make down`. Para zerar o
 ambiente (por exemplo, quando uma spec nova muda os argumentos da fila e o `work`
-falha com `PRECONDITION_FAILED`):
+falha com `PRECONDITION_FAILED`, como num volume de antes da dead-letter da Direct message):
 
 ```bash
 docker compose -f compose.yml -f compose.dev.yml down -v
@@ -404,8 +491,8 @@ padrão:
   `pull` traga uma migration nova sem querer;
 - Postgres e management nunca são publicados no host;
 - cada serviço do dispatcher recebe só as variáveis que lê, declaradas no `compose.yml`:
-  as senhas da infra ficam no Postgres e no RabbitMQ, a `RESEND_API_KEY` só no `worker` e a
-  `CREDENTIALS_KEY` só na `api`;
+  as senhas da infra ficam no Postgres e no RabbitMQ, e a `CREDENTIALS_KEY` só na `api` e no
+  `worker`;
 - a API é publicada só em `API_BIND`, `127.0.0.1` por padrão, para o proxy reverso
   com TLS no mesmo host. Com o proxy em outra máquina, use `API_BIND=0.0.0.0`, por
   decisão de quem opera: a API fica aberta sem TLS para a rede;
@@ -463,7 +550,7 @@ O teste de integração do `migrate` cria e apaga um banco próprio no servidor 
 As queries ficam em `internal/providers/postgres/queries/`, e o sqlc gera o Go delas em
 `internal/providers/postgres/db/`, lendo o schema das migrations. Mudou query ou
 migration, rode `make sqlc` e commite o gerado: o `make ci` falha se ele estiver velho.
-O `serve`, o `instance-key` e o `rotate-credentials` abrem um `pgxpool` só por processo, a partir do `DATABASE_URL`.
+O `serve`, o `work`, o `instance-key` e o `rotate-credentials` abrem um `pgxpool` só por processo, a partir do `DATABASE_URL`.
 
 ### Comandos disponíveis
 
@@ -494,37 +581,37 @@ portas publicadas: dois `make up` ao mesmo tempo (worktrees paralelos) só preci
 
 ## Formato do Payload
 
-As mensagens publicadas na fila devem seguir o seguinte formato JSON:
+Uma fila, um objeto JSON: a **Publication** no envelope v2. A Direct message, como ela fica
+na fila (o `payload.json`):
 
 ```json
-{
-  "channel": "resend",
-  "message": {
-    "to": [
-      "destinatario@exemplo.com"
-    ],
-    "subject": "Assunto da mensagem",
-    "body": "<h1>Conteúdo HTML</h1>"
-  }
-}
+{"version": 2, "type": "direct_message", "project": "acme",
+ "id": "0f8e2a4c-1b3d-4e5f-8a9b-0c1d2e3f4a5b", "occurred_at": "2026-12-27T14:03:00.123456Z",
+ "content": {"email": {"subject": "Hello", "html": "<h1>World!</h1>"}},
+ "to": [{"external_id": "u1", "addresses": {"email": "email@domain.com"}}]}
 ```
 
-### Campos
+| Campo | Regra |
+|---|---|
+| `version` | `2`. Ausente ou outro valor: dead-letter `unsupported_version` |
+| `type` | `direct_message`. Outro valor (inclusive `event`, até a spec `flows`): dead-letter `unknown_type` |
+| `project` | slug de um Project existente |
+| `id` | UUID |
+| `occurred_at` | RFC 3339, truncado para microssegundos, dentro da janela `agora − HISTORY_RETENTION_DAYS` até `agora + 7 dias` |
+| `content` | por nome de Channel (`^[a-z0-9-]{1,64}$`), um objeto com o conteúdo que o Provider do Channel declara (`GET /v1/providers`); pelo menos 1 Channel |
+| `to` | de 1 a 1.000 Recipients |
 
-| Campo | Tipo | Descrição |
-|---|---|---|
-| `channel` | `string` | Nome do notifier de destino (ex: `resend`, `whatsapp`) |
-| `message.to` | `array<string>` | Lista de destinatários |
-| `message.subject` | `string` | Assunto (específico por notifier) |
-| `message.body` | `string` | Corpo da mensagem (suporta HTML) |
-
-O campo `channel` é o identificador que o dispatcher usa para rotear a mensagem ao notifier correto.
+Um **Recipient** tem `external_id` (até 255 caracteres, sem caractere de controle, único no
+`to`), `addresses` (por rótulo de Address, `^[a-z][a-z0-9_]{0,63}$`, uma string não vazia) ou
+os dois; `attributes` (objeto) e `save` (booleano, exige `external_id`) são validados e
+ignorados até a spec `recipients-groups`. A Publication vai até 1 MiB serializada. Na fila, um
+campo desconhecido é ignorado; na API, responde 400.
 
 ---
 
 ## Extensibilidade
 
-Para adicionar uma nova implementação, basta criar um novo provider respeitando o contrato definido nos `ports` e registrá-lo no dispatcher.
+Para adicionar uma nova implementação, basta criar um novo provider respeitando o contrato definido nos `ports` e ligá-lo no `cmd/main.go`.
 
 ### Novo notifier (serviço de disparo)
 
@@ -536,9 +623,9 @@ Crie uma pasta em `internal/providers/notifiers/<nome>/` implementando a interfa
 - Telegram
 - Push Notification
 
-### Novo consumer (broker de filas)
+### Novo broker de filas
 
-Crie uma pasta em `internal/providers/consumers/<nome>/` implementando a interface `ports/consumer.go`. Exemplos de consumers que podem ser adicionados:
+Crie uma pasta em `internal/providers/brokers/<nome>/` implementando as interfaces `ports/publisher.go` e `ports/consumer.go`. Exemplos de brokers que podem ser adicionados:
 
 - Apache Kafka
 - AWS SQS
@@ -558,15 +645,15 @@ Crie uma pasta em `internal/providers/consumers/<nome>/` implementando a interfa
 | `BROKER_PORT` | Porta do AMQP no host (padrão `5672`) |
 | `POSTGRES_PORT`, `RABBITMQ_MANAGEMENT_PORT` | Só no `make up`: portas do Postgres e do management no localhost (padrão `5432` e `15672`) |
 | `POSTGRES_PASSWORD`, `RABBITMQ_PASSWORD` | Senhas da infra, obrigatórias no `compose.yml`; o `make up` usa `app` |
-| `DATABASE_URL` | Montada pelo `compose.yml` (`postgres://app:<senha>@postgres:5432/app`), sem sobrescrita: o Postgres é sempre o interno. Não vai no `.env`. Obrigatória no `migrate`, no `serve`, no `instance-key` e no `rotate-credentials` fora do Compose |
-| `RABBITMQ_BROKER_URL` | Opcional: sobrescreve a URL do RabbitMQ que o `compose.yml` monta (`amqp://app:<senha>@rabbitmq:5672/`). Obrigatória no `work` fora do Compose |
-| `MESSAGES_QUEUE` | Nome da fila a ser consumida (padrão `messages`) |
+| `DATABASE_URL` | Montada pelo `compose.yml` (`postgres://app:<senha>@postgres:5432/app`), sem sobrescrita: o Postgres é sempre o interno. Não vai no `.env`. Obrigatória no `migrate`, no `serve`, no `work`, no `instance-key` e no `rotate-credentials` fora do Compose |
+| `RABBITMQ_BROKER_URL` | Opcional: sobrescreve a URL do RabbitMQ que o `compose.yml` monta (`amqp://app:<senha>@rabbitmq:5672/`). Obrigatória no `serve` e no `work` fora do Compose |
+| `MESSAGES_QUEUE` | Nome da fila em que o `serve` publica e que o `work` consome (padrão `messages`); a dead-letter é `<MESSAGES_QUEUE>.dead` |
+| `HISTORY_RETENTION_DAYS` | Dias de histórico, só no `work`: inteiro ≥ 1, padrão `30`; vazia vale o padrão, e um valor inválido faz o `work` não subir |
 | `LOG_LEVEL` | Nível do log: `debug`, `info`, `warn` ou `error` (padrão `info`) |
-| `CREDENTIALS_KEY` | Chave de cifragem das credenciais de Channel, 32 bytes em base64 (`openssl rand -base64 32`). Obrigatória no `serve`, no `rotate-credentials` e no `compose.yml`; o `make up` usa a de dev. Perdê-la invalida as credenciais gravadas |
+| `CREDENTIALS_KEY` | Chave de cifragem das credenciais de Channel, 32 bytes em base64 (`openssl rand -base64 32`). Obrigatória no `serve`, no `work`, no `rotate-credentials` e no `compose.yml`; o `make up` usa a de dev. Perdê-la invalida as credenciais gravadas |
 | `CREDENTIALS_KEY_PREVIOUS` | Opcional, só durante a rotação: a chave anterior, tentada quando a atual não decifra e recifrada pelo `rotate-credentials`. Vazia conta como ausente |
 | `FAKE_PROVIDER_ENABLED` | `true` (exatamente) liga o Provider `fake` no `serve` e no `work`; com outro valor ou ausente, ele não existe. Ligado no `compose.dev.yml`; o `compose.yml` não o repassa |
-| `RESEND_API_KEY` | Chave de API do Resend. Só do v1; sem ela o `work` sobe e o Resend recusa o envio |
-| `EMAIL_FROM` | Domínio verificado para envio de e-mails (ex: `email@seudominio.com`). Só do v1, opcional como a anterior |
+| `RESEND_API_KEY`, `RESEND_TEST_FROM`, `RESEND_TEST_TO` | Só do `make test-integration`: com a chave, o teste do Resend envia um e-mail real de `RESEND_TEST_FROM` para `RESEND_TEST_TO`; sem ela, pula. Nenhum subcomando as lê |
 
 ---
 
