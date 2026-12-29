@@ -52,7 +52,7 @@ message-dispatcher/
 │       └── problems.md                     # Os type dos erros (Problem Details)
 ├── internal/
 │   ├── application/
-│   │   ├── channel_cache.go                # Cache de Channels do worker: 30 s por réplica, uma query por miss
+│   │   ├── channel_cache.go                # Cache de Channels do worker: 30 s por réplica, uma query por miss, bucket e semáforo
 │   │   ├── channels.go                     # Cria, altera e apaga (com a linha de auditoria), lê e lista os Channels
 │   │   ├── direct_messages.go              # Handler da Direct message no worker: Deliveries, envio e histórico
 │   │   ├── instance_keys.go                # Cria, lista e revoga Instance keys
@@ -128,6 +128,7 @@ message-dispatcher/
 | [Resend](https://resend.com/docs/api-reference/emails/send-email) | Provider de e-mail, pela API HTTP com `net/http` |
 | [pgx](https://github.com/jackc/pgx), [goose](https://github.com/pressly/goose) e [sqlc](https://sqlc.dev) | Driver e pool do Postgres, migrations e queries tipadas |
 | [Gin](https://github.com/gin-gonic/gin) | API HTTP |
+| [x/time/rate](https://pkg.go.dev/golang.org/x/time/rate) | Token bucket do rate limit por Channel no worker |
 
 ---
 
@@ -508,6 +509,19 @@ reenviar publica de novo. A `.dead` recebe, além das recusas acima, a mensagem 
 `delivery-count` acima de 20 (o `delivery-limit`, com `x-death` `delivery_limit`): o retry
 conta no máximo 7, e o resto vem de quedas do worker com a mensagem em mãos, ou seja, um
 poison que derruba o worker repetidamente.
+
+**Rate limit.** O `rate_limit` de um Channel espaça os envios dele por igual (burst 1), **por
+réplica** do worker: N réplicas mandam até N × a taxa, então cadastre a taxa do Provider
+dividida pelo número de réplicas. Sem `rate_limit`, não há espera. Antes de gravar as Attempts,
+cada Delivery do Channel reserva a sua vez, na ordem do `to`; a que esperaria mais de 5 s e as
+seguintes do Channel ficam **adiadas**: não gastam Attempt, não ganham linha no histórico (a que
+já existia fica como estava) e a Publication volta à fila (log `warn` `deliveries deferred`, com
+`project` e `channel`). Como toda mensagem devolvida, ela espera pelo menos 2 min, então cada
+volta envia cerca de 5 s de taxa. A conta de uma Publication grande num Channel lento: a 2
+envios/s, 1.000 Recipients levam umas 90 voltas, mais de 3 h, contra uns 8 min no ritmo do
+bucket; numa fila com outras Publications, as voltas se intercalam e o bucket não fica ocioso.
+Cada réplica faz no máximo 100 chamadas simultâneas ao Provider de um mesmo Channel. A taxa
+nova de um `PATCH` chega ao bucket em até 30 s, sem zerá-lo.
 
 Um campo de uma linha (`subject`) chega ao Provider sem CR nem LF. Uma falha do Postgres
 **pausa o worker**: a mensagem volta à fila sem gastar Attempt, o `work` para de consumir,

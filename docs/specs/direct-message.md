@@ -188,10 +188,11 @@ Toda rejeição dos passos 1 a 3 passa antes pelo registro em `rejected_publicat
 | `sending` ou `retrying` achada na reentrega com o máximo de Attempts do Provider atual do Channel ou mais (8 por padrão, ver [Máximo de Attempts](delivery-guarantees.md#máximo-de-attempts)) | `failed`, `attempts_exhausted` | nenhuma |
 | as demais | `sending` | uma nova, `sending` |
 
-7. **Primeira transação**: a linha de `publications` (`ON CONFLICT DO NOTHING`), as Deliveries do primeiro toque e as Attempts `sending`, numa transação só.
-8. **Envio**: uma goroutine por Channel. Cada uma chama o `Send` das suas Deliveries em sequência. **Desvio**: o `sync.WaitGroup.Go` da stdlib no lugar do `errgroup`, porque as goroutines não devolvem erro (cada desfecho vai para a sua Attempt) e não há o que cancelar.
-9. **Segunda transação**: o desfecho de cada Attempt e o `status`/`reason` de cada Delivery.
-10. **Desfecho**: `ack`, ou `retry(attempt, n)` se alguma Delivery foi para `retrying`, pela [precedência](delivery-guarantees.md#port-consumer).
+7. **Reserva**, da [ordem de `delivery-guarantees`](delivery-guarantees.md#reserva-antes-da-primeira-transação): num Channel com `rate_limit`, as Deliveries que ganhariam Attempt reservam um token cada, na ordem do `to`. A que esperaria mais de 5 s e as seguintes do Channel ficam adiadas: não ganham Attempt nesta volta, a nova não ganha linha e a existente fica como está.
+8. **Primeira transação**: a linha de `publications` (`ON CONFLICT DO NOTHING`), as Deliveries do primeiro toque que não foram adiadas e as Attempts `sending`, numa transação só. Se ela falha, as reservas são canceladas, e o desfecho é `retry(postgres)`.
+9. **Envio**: uma goroutine por Channel. Cada uma chama o `Send` das suas Deliveries em sequência, cada um depois do horário da sua reserva e com uma vaga do [semáforo do Channel](delivery-guarantees.md#semáforo-por-channel). **Desvio**: o `sync.WaitGroup.Go` da stdlib no lugar do `errgroup`, porque as goroutines não devolvem erro (cada desfecho vai para a sua Attempt) e não há o que cancelar.
+10. **Segunda transação**: o desfecho de cada Attempt e o `status`/`reason` de cada Delivery.
+11. **Desfecho**: `ack`, `retry(attempt, n)` se alguma Delivery foi para `retrying`, ou `retry(rate_limit)` se nenhuma foi e alguma foi adiada, pela [precedência](delivery-guarantees.md#port-consumer).
 
 - Uma falha de Postgres em qualquer passo devolve `retry(postgres)`, que pausa o consumo até o Postgres responder (ver [Pausa por pane de Postgres](delivery-guarantees.md#pausa-por-pane-de-postgres)).
 - **O lote é a Publication**: duas transações por Publication, e o prefetch dá a concorrência entre elas. Commits concorrentes já se agrupam no flush do WAL. `// ponytail: uma transação por Publication; juntar Publications num commit se o S1 acusar o Postgres.`
@@ -386,7 +387,6 @@ Saem `RESEND_API_KEY` e `EMAIL_FROM`. As variáveis do teste do Resend (`RESEND_
 
 | O quê | Spec dona |
 |---|---|
-| Token bucket e semáforo por Channel, adiamento acima de 5 s | `delivery-guarantees` |
 | Métricas, `/health`, `healthcheck`, campos e níveis de log | `telemetry` |
 | Cadastro de Recipients, busca do `external_id` (`recipient_not_found`), precedência do Address inline e `save` | `recipients-groups` |
 | `type: event`, `POST /v1/events`, `flow_batch`, Flow runs, fila `bulk`, filtro `flow` e colunas de Flow e Template em `deliveries` | `flows` |

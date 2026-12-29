@@ -142,7 +142,9 @@ O adiamento não pode gastar Attempt, e `direct-message` grava a Attempt `sendin
 11. **Desfecho** pela [precedência](#port-consumer).
 
 - **Sempre há progresso**: a ordem do `to` adia a cauda, então cada volta envia ao menos a primeira Delivery do Channel, a não ser que outras Publications já tenham reservado os próximos 5 s do bucket.
-- O adiamento não gera linha no histórico. Ele aparece como `deferred` nas métricas de `telemetry` e num log `warn` com `project` e `channel`.
+- O adiamento não gera linha no histórico. Ele aparece como `deferred` nas métricas de `telemetry` e num log `warn` com `project` e `channel`, um por Channel adiado em cada volta.
+- **Cancelar da última para a primeira**: o `Cancel` do `x/time/rate` não devolve os tokens que outras reservas marcaram depois da cancelada. Por isso, quando a primeira transação falha, as reservas da Publication são canceladas na ordem inversa, e a volta seguinte acha o bucket como estava. Uma reserva de espera zero cancelada depois que o relógio andou não devolve o token.
+- **SIGTERM durante a espera**: a goroutine do Channel para de esperar o horário da reserva e não chama o `Send`, como em qualquer Delivery ainda não chamada. A reserva não é devolvida.
 - **Custo de uma Publication grande num Channel lento**: cada volta envia cerca de 5 s de taxa e espera pelo menos 2 min. A 2 envios/s, 1.000 Recipients levam umas 90 voltas, mais de 3 h, contra uns 8 min no ritmo do bucket. Numa fila com outras Publications, as voltas se intercalam e o bucket não fica ocioso. O README traz a conta. `// ponytail: teto de 5 s e atraso mínimo de 2 min; o S7 recalibra.`
 
 ### Semáforo por Channel
