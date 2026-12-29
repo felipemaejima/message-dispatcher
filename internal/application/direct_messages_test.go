@@ -685,6 +685,41 @@ func TestSystemPublishingToARateLimitedChannelHasTheTailBeyond5sDeferredWithoutR
 	})
 }
 
+func TestRecipientsOfARateLimitedChannelNeverGetSendsFasterThanItsRateWhenTheProviderAnswersSlowly(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorker()
+		w.rateLimited(1)
+		var mu sync.Mutex
+		var calls []time.Time
+		w.notifier.onSend = func(context.Context) {
+			mu.Lock()
+			calls = append(calls, time.Now())
+			first := len(calls) == 1
+			mu.Unlock()
+			if first {
+				time.Sleep(3 * time.Second) // the Provider takes 3 s to answer the first call
+			}
+		}
+		other := bytes.Replace(manyRecipients(t, 3), []byte(publicationUUID), []byte(uuid.New().String()), 1)
+
+		var wg sync.WaitGroup
+		for _, body := range [][]byte{manyRecipients(t, 3), other} {
+			wg.Go(func() { w.Handle(context.Background(), body) })
+		}
+		wg.Wait()
+
+		slices.SortFunc(calls, func(a, b time.Time) int { return a.Compare(b) })
+		for i := 1; i < len(calls); i++ {
+			if gap := calls[i].Sub(calls[i-1]); gap < time.Second {
+				t.Errorf("calls %d and %d %v apart, want at least 1s at 1 send a second: %v", i-1, i, gap, calls)
+			}
+		}
+		if len(calls) != 6 {
+			t.Errorf("%d calls, want the 6 Deliveries sent", len(calls))
+		}
+	})
+}
+
 func TestSystemPublishingWhilePostgresFailsTheFirstTransactionGetsTheChannelsTokensBackForTheNextRound(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorker()

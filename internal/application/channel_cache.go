@@ -36,12 +36,32 @@ type ChannelCache struct {
 type channelKey struct{ project, name string }
 
 // CachedChannel is a configured Channel with what paces its sends in this
-// replica, kept across reloads: Limiter, nil when rate_limit is null, and
-// Slots, a semaphore of channelSlots.
+// replica, kept across reloads: Limiter and pace, nil when rate_limit is null,
+// and Slots, a semaphore of channelSlots.
 type CachedChannel struct {
 	domain.Channel
 	Limiter *rate.Limiter
 	Slots   chan struct{}
+	pace    *pace
+}
+
+// pace is when a rate-limited Channel last called its Provider in this replica.
+type pace struct {
+	mu   sync.Mutex
+	last time.Time
+}
+
+// next books the Channel's next call at at, or 1/limit after the last one if
+// that is later, and returns it: read and advanced in one step, so two calls
+// never book the same instant.
+func (p *pace) next(at time.Time, limit rate.Limit) time.Time {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if earliest := p.last.Add(time.Duration(float64(time.Second) / float64(limit))); earliest.After(at) {
+		at = earliest
+	}
+	p.last = at
+	return at
 }
 
 // cachedChannel is a load of one name: configured false for a name the Project
@@ -102,13 +122,13 @@ func (c *ChannelCache) Channels(ctx context.Context, project string, names []str
 		if !e.configured {
 			continue
 		}
-		e.Limiter, e.Slots = c.entries[k].Limiter, c.entries[k].Slots
+		e.Limiter, e.Slots, e.pace = c.entries[k].Limiter, c.entries[k].Slots, c.entries[k].pace
 		switch {
 		case e.RateLimit == nil:
-			e.Limiter = nil
+			e.Limiter, e.pace = nil, nil
 		case e.Limiter == nil:
 			// ponytail: bucket por réplica; limitador global se o uso pedir.
-			e.Limiter = rate.NewLimiter(rate.Limit(*e.RateLimit), 1)
+			e.Limiter, e.pace = rate.NewLimiter(rate.Limit(*e.RateLimit), 1), &pace{}
 		default:
 			e.Limiter.SetLimit(rate.Limit(*e.RateLimit))
 		}

@@ -190,6 +190,14 @@ func (h *DirectMessages) Handle(ctx context.Context, body []byte) domain.Outcome
 				case <-ctx.Done():
 					return
 				}
+				if rt.channel.pace != nil { // a slow Send delays the next ones, of any Publication
+					select {
+					case <-time.After(time.Until(rt.channel.pace.next(time.Now(), rt.channel.Limiter.Limit()))):
+					case <-ctx.Done():
+						<-rt.channel.Slots
+						return
+					}
+				}
 				start := time.Now()
 				// The call in flight outlives the cancellation, bounded by the adapter's timeout.
 				providerID, err := rt.notifier.Send(db, config, s.outbound)
