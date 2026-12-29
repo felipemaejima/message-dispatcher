@@ -661,6 +661,24 @@ curl localhost:9090/health
 curl "$(docker compose -f compose.yml -f compose.dev.yml port worker 9090)/health"   # a porta do worker
 ```
 
+#### Métricas do histórico
+
+O adapter Postgres do histórico as conta depois do commit de cada gravação, e só o que mudou
+de fato: uma reentrega não conta duas vezes, um `failed` sobre uma Delivery já `sent` não conta
+e uma gravação que falha não conta nada. Assim elas batem com o histórico. Saem no `/metrics`
+do `worker`.
+
+| Métrica | Tipo | Rótulos | O quê |
+|---|---|---|---|
+| `dispatcher_deliveries_total` | counter | `project`, `channel`, `status`, `reason` | Deliveries que entraram em cada `status` (`retrying` → `sending` conta um `sending`; o reenvio de uma `sending` depois de um crash não conta). `reason` vazio quando não há |
+| `dispatcher_attempts_total` | counter | `project`, `channel`, `provider`, `result` | Attempts que saíram de `sending` para `succeeded`, `transient`, `rate_limited` ou `permanent` |
+| `dispatcher_attempt_duration_seconds` | histogram | `project`, `channel`, `provider` | duração dessas Attempts (buckets 0,05 s a 30 s) |
+| `dispatcher_delivery_latency_seconds` | histogram | `project`, `channel` | latência ponta a ponta na transição para `sent`: `started_at` + `duration_ms` da Attempt `succeeded` − `occurred_at` da Publication (buckets 0,1 s a 2 h) |
+| `dispatcher_history_batch_size` | histogram | (nenhum) | Deliveries por gravação (buckets 1 a 10000) |
+| `dispatcher_history_write_seconds` | histogram | (nenhum) | duração da transação de cada gravação |
+
+Os valores de `status`, `reason` e `result` são os do histórico, nunca o texto do Provider.
+
 ### Em produção
 
 O prod usa só o `compose.yml`, com a imagem publicada no GHCR. Ele é seguro por
@@ -690,7 +708,8 @@ Para atualizar, troque o `DISPATCHER_VERSION` e repita o último comando: o `mig
 roda antes da `api` e do `worker` novos subirem, e a API fica alguns segundos fora enquanto
 o container troca. As senhas entram nas URLs que o `compose.yml` monta,
 sem escape: use as hexadecimais. O Postgres é sempre o serviço `postgres` do
-`compose.yml`: Postgres gerenciado não é suportado. Para um RabbitMQ gerenciado, defina
+`compose.yml`: Postgres gerenciado não é suportado. A imagem dele precisa ser **Postgres 18**
+ou mais novo (as métricas do histórico usam o `RETURNING old.…, new.…` do 18). Para um RabbitMQ gerenciado, defina
 `RABBITMQ_BROKER_URL` no `.env`, o que sobrescreve a URL montada, e não suba o serviço
 local: `docker compose up -d --scale rabbitmq=0`. O `RABBITMQ_PASSWORD` continua
 obrigatório no `.env`, mas não é usado.

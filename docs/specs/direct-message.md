@@ -291,7 +291,7 @@ type History interface {
 - **UUIDs**: o `uuid.UUID` do pacote `uuid` da stdlib (Go 1.27), o mesmo `[16]byte` no core, nos ports e no adapter, sem dependência nova e sem tipo próprio. O v4 vem de `uuid.New()`. O v5 do [Id da Delivery](#identidade-da-delivery) não existe na stdlib (ela traz só v4 e v7): é uma função de `internal/domain` de poucas linhas sobre `crypto/sha1`, que devolve um `uuid.UUID` com os bits de versão e variante da RFC 9562. O adapter o converte para o `uuid` do Postgres, e nenhum tipo do `pgx` atravessa o port.
 - O `Record` grava as linhas de cada tabela numa instrução só, `INSERT … SELECT FROM unnest(…)` com `ON CONFLICT`, porque o `COPY` não aceita `ON CONFLICT`. O que o sqlc não expressa fica em `pgx` à mão no mesmo adapter, como `foundation` prevê.
 - A leitura da API usa um port à parte, só de leitura, com uma função por rota de [Consulta](#consulta-pela-api).
-- O adapter também é o lugar das métricas de histórico de `telemetry`, contadas depois do commit.
+- O adapter também é o lugar das métricas de histórico, contadas depois do commit: ver [Histórico](telemetry.md#histórico) em `telemetry`.
 
 ### Job de partições e retenção
 
