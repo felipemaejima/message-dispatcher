@@ -28,6 +28,7 @@ type Services struct {
 	AuditLog    ports.AuditLog
 	Channels    *application.Channels
 	Notifiers   map[string]ports.Notifier // the Provider registry, keyed by Provider name
+	Publisher   ports.Publisher           // the broker POST /v1/direct-messages publishes to
 }
 
 // New returns the API handler.
@@ -55,6 +56,7 @@ func router(logger *slog.Logger, s Services) *gin.Engine {
 	channels.PATCH("/:name", patchChannel(s.Channels))
 	channels.DELETE("/:name", deleteChannel(s.Channels))
 	v1.GET("/providers", authenticate(s.Keys), projectKeyCovering(domain.ScopeManage), listProviders(s.Notifiers))
+	v1.POST("/direct-messages", authenticate(s.Keys), projectKeyCovering(domain.ScopePublish), createDirectMessage(s.Publisher))
 	r.NoRoute(handle(func(*gin.Context) error { return newProblem(http.StatusNotFound, slugNotFound, "") }))
 	return r
 }

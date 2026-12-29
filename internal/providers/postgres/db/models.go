@@ -8,6 +8,20 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type Attempt struct {
+	DeliveryID        pgtype.UUID
+	OccurredAt        pgtype.Timestamptz
+	Number            int32
+	StartedAt         pgtype.Timestamptz
+	DurationMs        pgtype.Int8
+	Result            string
+	Provider          string
+	ProviderMessageID pgtype.Text
+	HttpStatus        pgtype.Int4
+	ProviderCode      pgtype.Text
+	Error             pgtype.Text
+}
+
 type AuditLog struct {
 	ID           int64
 	Project      string
@@ -34,6 +48,21 @@ type Channel struct {
 	UpdatedAt            pgtype.Timestamptz
 }
 
+type Delivery struct {
+	ID                  pgtype.UUID
+	OccurredAt          pgtype.Timestamptz
+	Project             string
+	PublicationID       pgtype.UUID
+	Channel             string
+	RecipientExternalID pgtype.Text
+	Address             pgtype.Text
+	Status              string
+	Reason              pgtype.Text
+	AttemptCount        int32
+	CreatedAt           pgtype.Timestamptz
+	UpdatedAt           pgtype.Timestamptz
+}
+
 type Key struct {
 	ID        pgtype.UUID
 	Project   pgtype.Text
@@ -47,4 +76,22 @@ type Key struct {
 type Project struct {
 	Slug      string
 	CreatedAt pgtype.Timestamptz
+}
+
+type Publication struct {
+	Project        string
+	ID             pgtype.UUID
+	OccurredAt     pgtype.Timestamptz
+	Type           string
+	RecipientCount int32
+	ReceivedAt     pgtype.Timestamptz
+}
+
+type RejectedPublication struct {
+	ID            int64
+	Project       string
+	ReceivedAt    pgtype.Timestamptz
+	PublicationID pgtype.UUID
+	Reason        string
+	Detail        []byte
 }

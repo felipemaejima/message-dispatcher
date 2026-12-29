@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -18,7 +19,6 @@ import (
 
 	"github.com/felipemaejima/message-dispatcher/internal/application"
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
-	"github.com/felipemaejima/message-dispatcher/internal/ports"
 	"github.com/felipemaejima/message-dispatcher/internal/ports/portstest"
 	httpapi "github.com/felipemaejima/message-dispatcher/internal/providers/http"
 	"github.com/felipemaejima/message-dispatcher/internal/providers/postgres"
@@ -47,14 +47,14 @@ func env(vars map[string]string) func(string) string {
 
 func TestOperatorBootingWithBadEnvSeesEveryProblemAtOnce(t *testing.T) {
 	for subcommand, wants := range map[string][]string{
-		"serve":              {"DATABASE_URL is required", "LOG_LEVEL", "CREDENTIALS_KEY is required"},
+		"serve":              {"DATABASE_URL is required", "LOG_LEVEL", "CREDENTIALS_KEY is required", "RABBITMQ_BROKER_URL is required"},
 		"rotate-credentials": {"DATABASE_URL is required", "LOG_LEVEL", "CREDENTIALS_KEY is required"},
-		"work":               {"RABBITMQ_BROKER_URL is required", "LOG_LEVEL"},
+		"work":               {"DATABASE_URL is required", "LOG_LEVEL", "CREDENTIALS_KEY is required", "RABBITMQ_BROKER_URL is required", "HISTORY_RETENTION_DAYS"},
 		"migrate":            {"DATABASE_URL is required", "LOG_LEVEL"},
 	} {
 		var stdout, stderr bytes.Buffer
 
-		code := run(context.Background(), []string{subcommand}, env(map[string]string{"LOG_LEVEL": "loud"}), &stdout, &stderr)
+		code := run(context.Background(), []string{subcommand}, env(map[string]string{"LOG_LEVEL": "loud", "HISTORY_RETENTION_DAYS": "0"}), &stdout, &stderr)
 
 		if code != 1 {
 			t.Errorf("%s: exit %d, want 1", subcommand, code)
@@ -64,6 +64,16 @@ func TestOperatorBootingWithBadEnvSeesEveryProblemAtOnce(t *testing.T) {
 				t.Errorf("%s: stderr %q does not mention %s", subcommand, stderr.String(), want)
 			}
 		}
+	}
+}
+
+func TestOperatorRotatingCredentialsNeedsNoBroker(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+
+	run(context.Background(), []string{"rotate-credentials"}, noEnv, &stdout, &stderr)
+
+	if strings.Contains(stderr.String(), "RABBITMQ_BROKER_URL") {
+		t.Errorf("stderr %q asks for the broker", stderr.String())
 	}
 }
 
@@ -83,13 +93,13 @@ func TestOperatorMigratingOrHandlingInstanceKeysNeedsNoCredentialsKey(t *testing
 const devKey = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
 
 func TestOperatorBootingServeGetsTheDecodedCredentialsKeysAndAnEmptyPreviousCountsAsAbsent(t *testing.T) {
-	cfg, err := loadServeConfig(env(map[string]string{"DATABASE_URL": "postgres://x", "CREDENTIALS_KEY": devKey, "CREDENTIALS_KEY_PREVIOUS": ""}))
+	cfg, err := loadCredentialsConfig(env(map[string]string{"DATABASE_URL": "postgres://x", "CREDENTIALS_KEY": devKey, "CREDENTIALS_KEY_PREVIOUS": ""}))
 
 	if err != nil || string(cfg.credentialsKey) != "0123456789abcdef0123456789abcdef" || cfg.credentialsKeyPrevious != nil {
 		t.Errorf("got key %q previous %q (%v), want the decoded key and no previous", cfg.credentialsKey, cfg.credentialsKeyPrevious, err)
 	}
 
-	cfg, err = loadServeConfig(env(map[string]string{"DATABASE_URL": "postgres://x", "CREDENTIALS_KEY": devKey, "CREDENTIALS_KEY_PREVIOUS": devKey}))
+	cfg, err = loadCredentialsConfig(env(map[string]string{"DATABASE_URL": "postgres://x", "CREDENTIALS_KEY": devKey, "CREDENTIALS_KEY_PREVIOUS": devKey}))
 
 	if err != nil || string(cfg.credentialsKeyPrevious) != "0123456789abcdef0123456789abcdef" {
 		t.Errorf("got previous %q (%v), want the decoded previous key", cfg.credentialsKeyPrevious, err)
@@ -115,137 +125,59 @@ func TestOperatorBootingServeWithAMalformedCredentialsKeyIsToldWhichWithoutTheVa
 	}
 }
 
-func TestOperatorBootingWorkWithoutResendOrOptionalsGetsDefaults(t *testing.T) {
-	cfg, err := loadWorkConfig(env(map[string]string{"RABBITMQ_BROKER_URL": "amqp://x"}))
+// workEnv is the least work boots with.
+var workEnv = map[string]string{"RABBITMQ_BROKER_URL": "amqp://x", "DATABASE_URL": "postgres://x", "CREDENTIALS_KEY": devKey}
+
+func TestOperatorBootingWorkWithoutOptionalsGetsDefaults(t *testing.T) {
+	cfg, err := loadWorkConfig(env(workEnv))
 
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if cfg.queue != "messages" || cfg.logLevel != slog.LevelInfo {
-		t.Errorf("got queue %q level %v, want messages info", cfg.queue, cfg.logLevel)
+	if cfg.queue != "messages" || cfg.logLevel != slog.LevelInfo || cfg.retentionDays != 30 || cfg.credentialsKeyPrevious != nil {
+		t.Errorf("got queue %q level %v retention %d, want messages info 30", cfg.queue, cfg.logLevel, cfg.retentionDays)
 	}
 }
 
 func TestOperatorBootingWorkGetsWhatTheEnvSays(t *testing.T) {
-	cfg, err := loadWorkConfig(env(map[string]string{
-		"RABBITMQ_BROKER_URL": "amqp://x",
-		"MESSAGES_QUEUE":      "q",
-		"LOG_LEVEL":           "debug",
-		"RESEND_API_KEY":      "key",
-		"EMAIL_FROM":          "from@x",
-	}))
+	vars := maps.Clone(workEnv)
+	maps.Copy(vars, map[string]string{"MESSAGES_QUEUE": "q", "LOG_LEVEL": "debug", "HISTORY_RETENTION_DAYS": "90", "CREDENTIALS_KEY_PREVIOUS": devKey})
+
+	cfg, err := loadWorkConfig(env(vars))
 
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	want := workConfig{brokerURL: "amqp://x", queue: "q", logLevel: slog.LevelDebug, resendAPIKey: "key", emailFrom: "from@x"}
-	if cfg != want {
-		t.Errorf("got %+v, want %+v", cfg, want)
+	if cfg.brokerURL != "amqp://x" || cfg.databaseURL != "postgres://x" || cfg.queue != "q" || cfg.logLevel != slog.LevelDebug ||
+		cfg.retentionDays != 90 || string(cfg.credentialsKey) != "0123456789abcdef0123456789abcdef" || cfg.credentialsKeyPrevious == nil {
+		t.Errorf("got %+v", cfg)
 	}
 }
 
-// fakeNotifier records what the v1 dispatcher hands to Send.
-type fakeNotifier struct {
-	err     error
-	channel domain.ChannelConfig
-	message domain.Message
-}
+func TestOperatorBootingWorkWithARetentionThatIsNotAPositiveIntegerIsRefused(t *testing.T) {
+	for _, days := range []string{"0", "-1", "1.5", "30d", " 30"} {
+		vars := maps.Clone(workEnv)
+		vars["HISTORY_RETENTION_DAYS"] = days
 
-func (f *fakeNotifier) Fields() domain.ProviderFields             { return domain.ProviderFields{} }
-func (f *fakeNotifier) ValidateChannel(_, _ map[string]any) error { return nil }
-func (f *fakeNotifier) Send(_ context.Context, channel domain.ChannelConfig, message domain.Message) error {
-	f.channel, f.message = channel, message
-	return f.err
-}
-
-const v1Payload = `{"channel":"resend","message":{"to":["alice@example.com"],"subject":"Secret subject","body":"<p>Secret body</p>"}}`
-
-var v1Env = workConfig{resendAPIKey: "re_secret", emailFrom: "noreply@acme.com"}
-
-func handleWith(t *testing.T, notifier *fakeNotifier, body string) (string, error) {
-	t.Helper()
-	var logs bytes.Buffer
-	logger := slog.New(slog.NewJSONHandler(&logs, nil))
-	dispatcher := v1Dispatcher(v1Env, map[string]ports.Notifier{"resend": notifier, "fake": notifier})
-
-	err := handleV1(context.Background(), logger, dispatcher)([]byte(body))
-
-	out := logs.String()
-	for _, secret := range []string{"alice@example.com", "Secret subject", "Secret body", "re_secret", "noreply@acme.com"} {
-		if strings.Contains(out, secret) {
-			t.Errorf("log leaks %q: %s", secret, out)
-		}
-	}
-	return out, err
-}
-
-func TestSystemPublishingAV1MessageHasItSentByResendWithTheChannelBuiltFromTheEnv(t *testing.T) {
-	notifier := &fakeNotifier{}
-
-	if _, err := handleWith(t, notifier, v1Payload); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	if notifier.channel.Settings["from"] != "noreply@acme.com" || notifier.channel.Credentials["api_key"] != "re_secret" {
-		t.Errorf("Send got channel %+v, want from and api_key from the env", notifier.channel)
-	}
-	if notifier.message.Subject != "Secret subject" || len(notifier.message.To) != 1 || notifier.message.To[0] != "alice@example.com" {
-		t.Errorf("Send got message %+v, want the published one", notifier.message)
-	}
-}
-
-func TestSystemPublishingAV1MessageToAProviderOtherThanResendHasItRefused(t *testing.T) {
-	notifier := &fakeNotifier{}
-
-	_, err := handleWith(t, notifier, `{"channel":"fake","message":{"to":["alice@example.com"]}}`)
-
-	if err == nil {
-		t.Fatal("want error so the message is nacked")
-	}
-	if notifier.message.To != nil {
-		t.Errorf("Send was called with %+v, want no send", notifier.message)
-	}
-}
-
-func TestOperatorSeesDeliveryLoggedWithChannelButNoAddressOrContent(t *testing.T) {
-	out, err := handleWith(t, &fakeNotifier{}, v1Payload)
-
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	for _, want := range []string{`"msg":"message received","channel":"resend"`, `"msg":"message delivered","channel":"resend"`} {
-		if !strings.Contains(out, want) {
-			t.Errorf("log %s lacks %s", out, want)
+		if _, err := loadWorkConfig(env(vars)); err == nil || !strings.Contains(err.Error(), "HISTORY_RETENTION_DAYS") {
+			t.Errorf("HISTORY_RETENTION_DAYS=%q: got %v, want boot failure naming it", days, err)
 		}
 	}
 }
 
-func TestOperatorSeesDeliveryRefusedByProviderLoggedWithChannelAndError(t *testing.T) {
-	out, err := handleWith(t, &fakeNotifier{err: errors.New("provider said no")}, v1Payload)
+func TestOperatorBootingServeReadsTheBrokerAndQueue(t *testing.T) {
+	cfg, err := loadServeConfig(env(map[string]string{"RABBITMQ_BROKER_URL": "amqp://x", "DATABASE_URL": "postgres://x", "CREDENTIALS_KEY": devKey}))
 
-	if err == nil {
-		t.Fatal("want error so the message is nacked")
-	}
-	want := `"msg":"message refused","channel":"resend","error":"provider said no"`
-	if !strings.Contains(out, want) {
-		t.Errorf("log %s lacks %s", out, want)
-	}
-}
-
-func TestOperatorSeesMalformedPublicationLoggedAsRefused(t *testing.T) {
-	out, err := handleWith(t, &fakeNotifier{}, `{"channel":`)
-
-	if err == nil {
-		t.Fatal("want error so the message is nacked")
-	}
-	if !strings.Contains(out, `"msg":"message refused"`) || !strings.Contains(out, `"error":`) {
-		t.Errorf("log %s lacks a refused line with error", out)
+	if err != nil || cfg.brokerURL != "amqp://x" || cfg.queue != "messages" {
+		t.Errorf("got %+v (%v), want the broker and the queue messages", cfg, err)
 	}
 }
 
 func TestOperatorBootingWorkWithLogLevelOutsideTheFourNamesIsRefused(t *testing.T) {
 	for _, lvl := range []string{"info+2", "WARN-4", "INFO"} {
-		_, err := loadWorkConfig(env(map[string]string{"RABBITMQ_BROKER_URL": "amqp://x", "LOG_LEVEL": lvl}))
+		vars := maps.Clone(workEnv)
+		vars["LOG_LEVEL"] = lvl
+		_, err := loadWorkConfig(env(vars))
 
 		if err == nil {
 			t.Errorf("LOG_LEVEL=%s accepted, want boot failure", lvl)

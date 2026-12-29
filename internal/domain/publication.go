@@ -18,6 +18,10 @@ const MaxPublicationSize = 1 << 20
 // MaxRecipients is the most Recipients a Direct message names in to.
 const MaxRecipients = 1000
 
+// DaysAhead is how far past now occurred_at may be: the days of history
+// partitions made ahead.
+const DaysAhead = 7
+
 // TypeDirectMessage is the type of a Direct message in the envelope.
 const TypeDirectMessage = "direct_message"
 

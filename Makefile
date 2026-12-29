@@ -55,11 +55,13 @@ test: ## Testes unitarios com o race detector (sem rede, sem e-mail real)
 	$(GO) test -short -race ./...
 
 # Na rede do Compose, com as URLs que o compose.yml monta, salvo se o .env as define.
+# API_URL leva o teste ponta a ponta a api do make up.
 # Sem .env (o CI), sem --env-file: o docker run recusaria o arquivo ausente.
 test-integration: ## Testes de integracao (exige 'make up'; com RESEND_API_KEY, envia e-mail real)
 	$(DOCKER_GO) --network $$($(COMPOSE) config | sed -n 's/^name: //p')_default $(addprefix --env-file ,$(wildcard .env)) \
 		-e DATABASE_URL='postgres://app:$(POSTGRES_PASSWORD)@postgres:5432/app' \
 		-e RABBITMQ_BROKER_URL='$(call env,RABBITMQ_BROKER_URL,amqp://app:$(RABBITMQ_PASSWORD)@rabbitmq:5672/)' \
+		-e API_URL=http://api:8080 \
 		golang:1.27 go test -count=1 ./...
 
 vet: ## Analise estatica
