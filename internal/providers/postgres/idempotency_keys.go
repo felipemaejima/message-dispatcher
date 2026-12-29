@@ -29,9 +29,10 @@ const (
 )
 
 // Take runs the spec's three steps, each its own statement: insert a new key,
-// lock a live one, or tell the reused from the in flight. A row gone between
-// the lock and the read (the job deleted it at 24 h) answers in flight: the
-// repetition inserts it anew.
+// lock a live one, or tell the reused from the in flight. A row gone before
+// the read (the job deleted it at 24 h) has no one publishing it: Take starts
+// over, once in practice, since the row that replaces it is new and the job
+// deletes only those over 24 h.
 func (s *IdempotencyKeys) Take(ctx context.Context, k ports.IdempotencyKey, now time.Time) (uuid.UUID, time.Time, bool, error) {
 	q := db.New(s.pool)
 	staleBefore, lockedUntil := timestamptz(now.Add(-idempotencyKeyTTL)), timestamptz(now.Add(idempotencyLock))
@@ -52,7 +53,7 @@ func (s *IdempotencyKeys) Take(ctx context.Context, k ports.IdempotencyKey, now 
 	fingerprint, err := q.IdempotencyKeyFingerprint(ctx, db.IdempotencyKeyFingerprintParams{Project: k.Project, Key: k.Key})
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		return uuid.UUID{}, time.Time{}, false, domain.ErrIdempotencyKeyInFlight
+		return s.Take(ctx, k, now)
 	case err != nil:
 		return uuid.UUID{}, time.Time{}, false, err
 	case !bytes.Equal(fingerprint, k.Fingerprint):
@@ -61,6 +62,8 @@ func (s *IdempotencyKeys) Take(ctx context.Context, k ports.IdempotencyKey, now 
 	return uuid.UUID{}, time.Time{}, false, domain.ErrIdempotencyKeyInFlight
 }
 
-func (s *IdempotencyKeys) Release(ctx context.Context, project, key string) error {
-	return db.New(s.pool).ReleaseIdempotencyKey(ctx, db.ReleaseIdempotencyKeyParams{Project: project, Key: key})
+// Release frees the lock only if locked_until is still the one Take wrote at takenAt.
+func (s *IdempotencyKeys) Release(ctx context.Context, project, key string, takenAt time.Time) error {
+	return db.New(s.pool).ReleaseIdempotencyKey(ctx, db.ReleaseIdempotencyKeyParams{Project: project, Key: key,
+		LockedUntil: timestamptz(takenAt.Add(idempotencyLock))})
 }

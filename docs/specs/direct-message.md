@@ -88,7 +88,7 @@ O contrato inteiro do Recipient é aceito desde já, mas não há cadastro de Re
 Só Project key `publish` ou `admin`, com as regras gerais de [`foundation`](foundation.md#api-regras-gerais) e o middleware de [`tenancy`](tenancy.md#middleware-de-autenticação).
 
 - **Body**: a Direct message sem `version`, `id`, `occurred_at` e `type`. Um campo desconhecido dentro de um Recipient também responde 400; o objeto de cada Channel em `content` é opaco, conferido só no worker. O `project` é opcional, e um valor diferente do da chave responde 400. `id`, `occurred_at`, `version` ou `type` no body respondem 400, como campo desconhecido.
-- **Carimbo**: a API põe `version: 2`, `type: "direct_message"`, o `project` da chave, um UUID v4 novo em `id` e `occurred_at` = agora em UTC, truncado para microssegundos. Depois valida com a função de `internal/domain` e publica exatamente esse objeto.
+- **Carimbo**: a API põe `version: 2`, `type: "direct_message"`, o `project` da chave, um UUID v4 novo em `id` e `occurred_at` = agora em UTC, truncado para microssegundos e escrito com largura fixa, sempre 6 casas de fração (`2026-12-27T14:03:00.120000Z`), para que um replay do [`Idempotency-Key`](delivery-guarantees.md#fluxo-na-api) pese o mesmo que o carimbo candidato. A resposta e o `Location` usam o RFC 3339 sem os zeros finais, o mesmo instante. Depois valida com a função de `internal/domain` e publica exatamente esse objeto.
 - **Tamanho depois do carimbo**: se o objeto carimbado passar de 1 MiB, responde 413. Assim um body de quase 1 MiB não é aceito pela API e mandado para a dead-letter pelo worker.
 - **Sem pré-checagem de Channel**: a API não confere se os Channels existem nem o conteúdo. A configuração pode mudar entre aceitar e entregar, e isso é do worker.
 - **Resposta**: `202 {"id", "occurred_at"}` com `Location: /v1/publications/{id}?occurred_at=…` (URL-escaped). O GET pode responder 404 até o worker consumir a Publication.
@@ -235,7 +235,8 @@ Send(ctx context.Context, channel domain.ChannelConfig, delivery domain.Outbound
 1. Para de consumir.
 2. Cada handler deixa de chamar o Provider, espera as chamadas em andamento e grava a segunda transação.
 3. A Publication em que toda Delivery ficou final recebe `ack`. O resto volta por `requeue`, que espera pelo menos 2 min, ou por `retry(attempt, n)` se alguma Delivery foi para `retrying`.
-4. O `work` sai dentro dos 30 s de `stop_grace_period`.
+4. Depois do último desfecho, o adapter espera **1 s** antes de fechar o channel, para o broker aplicar os últimos `nack` sem contá-los no `delivery-count` (ver a [Pausa](delivery-guarantees.md#pausa-por-pane-de-postgres), que faz o mesmo).
+5. O `work` sai dentro dos 30 s de `stop_grace_period`.
 
 As Deliveries que já tinham Attempt `sending` gravada e não chegaram a ser chamadas ficam em `sending` e são reenviadas na reentrega, gastando uma das Attempts. **Desvio**: o [Deploy](https://github.com/felipemaejima/message-dispatcher/issues/18#issuecomment-8123900185) diz que o que volta por nack não gasta Attempt. Aqui a Attempt foi gravada para a Publication inteira antes do envio, como pede o [ADR 0004](../adr/0004-application-owned-retry.md), e desfazê-la exigiria apagar linhas do histórico. O custo só aparece numa Publication com muitas Deliveries num Channel, interrompida no meio. `// ponytail: Attempt gravada para a Publication inteira antes do envio; gravar por trecho se o desligamento no meio de Publications grandes pesar.`
 
@@ -411,7 +412,7 @@ Fora do v2: guardar o conteúdo ou o payload, busca pelo valor do Address, reten
   - os desfechos do handler: `dead_letter` para cada motivo, `ack` sem escrita quando tudo é final, `retry(postgres)` numa falha de Postgres e numa falha do `Reject`, e a linha de `rejected_publications` só quando o Project existe;
   - o primeiro toque: `channel_not_configured`, `invalid_content` (campo desconhecido, obrigatório ausente, valor não string), `missing_address`, `recipient_not_found` para o Recipient só com `external_id`, e CR/LF removidos de um campo `line`;
   - a classificação: `permanent` vira `provider_rejected`, `transient` e `rate_limited` viram `retrying` com Attempts restantes e `attempts_exhausted` na última, e um erro qualquer conta como `transient`; no Resend, 409 é `transient` e um 2xx sem `id` é sucesso;
-  - a reentrega: Delivery final pulada, `sending` ou `retrying` abaixo do máximo de Attempts reenviada com a Attempt seguinte, `sending` com 8 vira `attempts_exhausted`;
+  - a reentrega: Delivery final pulada, `sending` ou `retrying` abaixo do máximo de Attempts reenviada com a Attempt seguinte, `sending` ou `retrying` com o máximo de Attempts do Provider atual do Channel (8 por padrão) vira `attempts_exhausted`;
   - a janela de `occurred_at` nos dois limites;
   - a consulta: 409 com `candidates` para `id` com dois `occurred_at`, 404 de outro Project, 403 para `publish` em `GET /v1/deliveries`, 400 sem `from`.
 - O teste de integração do adapter Postgres prova que a reentrega com a mesma chave não duplica linha, que um `Record` com `failed` não sobrescreve uma Delivery já `sent`, que as duas transações gravam a árvore inteira ou nada, que o job cria as partições da janela e o dia seguinte a ela e apaga só as anteriores, que ele desiste de criar e de apagar no `lock_timeout` e o tick seguinte conclui, e que um `occurred_at` sem partição faz o `Record` falhar sem gravar nada.

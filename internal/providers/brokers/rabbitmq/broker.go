@@ -60,7 +60,7 @@ func Dial(url, queue string, minDelay, maxDelay time.Duration, deliveryLimit int
 	if err != nil {
 		return nil, err
 	}
-	defer ch.Close() // requeues what was prefetched and not handed out
+	defer ch.Close()
 	if _, err := ch.QueueDeclare(queue+".dead", true, false, false, false, amqp.Table{"x-queue-type": "quorum"}); err != nil {
 		return nil, err
 	}
@@ -116,7 +116,7 @@ func (b *Broker) publish(ctx context.Context, queue string, body []byte, headers
 	if err != nil {
 		return err
 	}
-	defer ch.Close() // requeues what was prefetched and not handed out
+	defer ch.Close()
 	if err := ch.Confirm(false); err != nil {
 		return err
 	}
@@ -147,8 +147,9 @@ func (b *Broker) publish(ctx context.Context, queue string, body []byte, headers
 // cancels the consumer and waits for the handlers; when the connection drops,
 // the handlers get the same cancellation, the broker requeues the unacked, and
 // Consume returns an error once they finish. A retry(postgres) pauses: the
-// consumer is cancelled as on ctx's end, and Consume returns
-// ports.ErrConsumerPaused, unless ctx ended or the connection dropped too.
+// consumer is cancelled, the handlers in flight finish uncancelled, and Consume
+// returns ports.ErrConsumerPaused, unless ctx ended or the connection dropped
+// too, even while they finish.
 // ponytail: work sai e o restart reconecta; reconectar no adapter se o restart pesar.
 func (b *Broker) Consume(ctx context.Context, handler func(ctx context.Context, body []byte) domain.Outcome) error {
 	conn, err := b.connection()
@@ -186,7 +187,7 @@ loop:
 			ch.Cancel(tag, false)
 			break loop
 		case err := <-closed:
-			lost = errors.Join(errors.New("rabbitmq: connection lost"), err)
+			lost = connectionLost(err)
 			break loop
 		case <-pause:
 			ch.Cancel(tag, false)
@@ -209,8 +210,22 @@ loop:
 			})
 		}
 	}
-	stop()
-	wg.Wait()
+	if lost != nil {
+		stop()
+	}
+	// On a pause the handlers are not cancelled: one that recorded sending still calls the Provider.
+	finished := make(chan struct{})
+	go func() { wg.Wait(); close(finished) }()
+	if lost != nil {
+		closed = nil // closed, once it delivered, only reads nil
+	}
+	select {
+	case <-finished:
+	case err := <-closed: // a drop while they finish cancels them as one during the loop does
+		lost = connectionLost(err)
+		stop()
+		<-finished
+	}
 	if lost == nil {
 		// The broker may not have applied the last settlements yet, and the channel's close
 		// would return those messages counted in the delivery-count.
@@ -220,6 +235,15 @@ loop:
 	// Read after the wait: a handler may return retry(postgres) after the loop broke.
 	if lost == nil && ctx.Err() == nil && paused.Load() {
 		return ports.ErrConsumerPaused
+	}
+	return lost
+}
+
+// connectionLost is the error of a dropped connection; err is nil on a graceful close.
+func connectionLost(err *amqp.Error) error {
+	lost := errors.New("rabbitmq: connection lost")
+	if err != nil { // a nil *amqp.Error in errors.Join would panic once formatted
+		return errors.Join(lost, err)
 	}
 	return lost
 }

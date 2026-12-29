@@ -20,6 +20,7 @@ const channelTTL = 30 * time.Second
 
 // channelSlots is how many Provider calls of one Channel run at once in a
 // replica: the prefetch, until benchmark calibrates it.
+// ponytail: 100, igual ao prefetch, não trava nada; a calibração de benchmark (S1 e S5) acerta o valor.
 const channelSlots = 100
 
 // ChannelCache resolves the Channels a Publication names for the worker, per
@@ -36,12 +37,32 @@ type ChannelCache struct {
 type channelKey struct{ project, name string }
 
 // CachedChannel is a configured Channel with what paces its sends in this
-// replica, kept across reloads: Limiter, nil when rate_limit is null, and
-// Slots, a semaphore of channelSlots.
+// replica, kept across reloads: Limiter and pace, nil when rate_limit is null,
+// and Slots, a semaphore of channelSlots.
 type CachedChannel struct {
 	domain.Channel
 	Limiter *rate.Limiter
 	Slots   chan struct{}
+	pace    *pace
+}
+
+// pace is when a rate-limited Channel last called its Provider in this replica.
+type pace struct {
+	mu   sync.Mutex
+	last time.Time
+}
+
+// next books the Channel's next call at at, or 1/limit after the last one if
+// that is later, and returns it: read and advanced in one step, so two calls
+// never book the same instant.
+func (p *pace) next(at time.Time, limit rate.Limit) time.Time {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if earliest := p.last.Add(time.Duration(float64(time.Second) / float64(limit))); earliest.After(at) {
+		at = earliest
+	}
+	p.last = at
+	return at
 }
 
 // cachedChannel is a load of one name: configured false for a name the Project
@@ -64,6 +85,7 @@ func NewChannelCache(channels ports.Channels, logger *slog.Logger) *ChannelCache
 func (c *ChannelCache) Channels(ctx context.Context, project string, names []string) (map[string]CachedChannel, error) {
 	out := map[string]CachedChannel{}
 	var missing []string
+	expired := map[string]CachedChannel{} // what paces the expired ones, should another call sweep them during the query
 	c.mu.Lock()
 	now := time.Now()
 	for _, name := range slices.Compact(slices.Sorted(slices.Values(names))) {
@@ -72,6 +94,7 @@ func (c *ChannelCache) Channels(ctx context.Context, project string, names []str
 		case !domain.ValidChannelName(name): // not even stored (a NUL): no query, no entry
 		case !ok || now.Sub(e.loadedAt) >= channelTTL:
 			missing = append(missing, name)
+			expired[name] = e.CachedChannel
 		case e.configured:
 			out[name] = e.CachedChannel
 		}
@@ -102,13 +125,18 @@ func (c *ChannelCache) Channels(ctx context.Context, project string, names []str
 		if !e.configured {
 			continue
 		}
-		e.Limiter, e.Slots = c.entries[k].Limiter, c.entries[k].Slots
+		prev, ok := c.entries[k]
+		if !ok {
+			// ponytail: uma terceira chamada que perdeu a entrada já varrida cria um limiter novo; varredura que poupe o limiter em uso se o benchmark acusar.
+			prev.CachedChannel = expired[k.name]
+		}
+		e.Limiter, e.Slots, e.pace = prev.Limiter, prev.Slots, prev.pace
 		switch {
 		case e.RateLimit == nil:
-			e.Limiter = nil
+			e.Limiter, e.pace = nil, nil
 		case e.Limiter == nil:
 			// ponytail: bucket por réplica; limitador global se o uso pedir.
-			e.Limiter = rate.NewLimiter(rate.Limit(*e.RateLimit), 1)
+			e.Limiter, e.pace = rate.NewLimiter(rate.Limit(*e.RateLimit), 1), &pace{}
 		default:
 			e.Limiter.SetLimit(rate.Limit(*e.RateLimit))
 		}

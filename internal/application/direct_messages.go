@@ -175,6 +175,13 @@ func (h *DirectMessages) Handle(ctx context.Context, body []byte) domain.Outcome
 		rt := routes[name]
 		config := domain.ChannelConfig{Settings: rt.channel.Settings, Credentials: rt.channel.Credentials}
 		wg.Go(func() {
+			defer func() { // stopped (SIGTERM, broker lost): the tokens of the sends not made go back
+				for _, s := range slices.Backward(list) { // the last first, as when the first transaction fails
+					if !s.done && s.reservation != nil {
+						s.reservation.Cancel()
+					}
+				}
+			}()
 			for _, s := range list {
 				if s.reservation != nil {
 					select {
@@ -189,6 +196,14 @@ func (h *DirectMessages) Handle(ctx context.Context, body []byte) domain.Outcome
 				case rt.channel.Slots <- struct{}{}:
 				case <-ctx.Done():
 					return
+				}
+				if rt.channel.pace != nil { // a slow Send delays the next ones, of any Publication
+					select {
+					case <-time.After(time.Until(rt.channel.pace.next(time.Now(), rt.channel.Limiter.Limit()))):
+					case <-ctx.Done():
+						<-rt.channel.Slots
+						return
+					}
 				}
 				start := time.Now()
 				// The call in flight outlives the cancellation, bounded by the adapter's timeout.

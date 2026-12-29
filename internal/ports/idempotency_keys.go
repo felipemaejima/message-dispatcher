@@ -25,6 +25,7 @@ type IdempotencyKeys interface {
 	// and replayed true. Otherwise domain.ErrIdempotencyKeyReused for another
 	// fingerprint, domain.ErrIdempotencyKeyInFlight for a lock held.
 	Take(ctx context.Context, k IdempotencyKey, now time.Time) (id uuid.UUID, occurredAt time.Time, replayed bool, err error)
-	// Release frees the lock of key in project.
-	Release(ctx context.Context, project, key string) error
+	// Release frees the lock of key in project that Take took at takenAt, the
+	// now given to Take: a lock another request took since stays.
+	Release(ctx context.Context, project, key string, takenAt time.Time) error
 }

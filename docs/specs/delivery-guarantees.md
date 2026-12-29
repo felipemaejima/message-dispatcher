@@ -113,7 +113,7 @@ A tabela de [Classificação do `Send`](direct-message.md#classificação-do-sen
 
 Qualquer falha de Postgres no handler (o `Deliveries`, o `Record`, o `Reject`, a checagem do Project ou o miss do cache de Channels) devolve `retry(postgres)`, que substitui o `requeue` imediato de `direct-message`:
 1. O adapter devolve a mensagem por `nack` e cancela o consumo (`basic.cancel`). Como o `nack` não conta, a pane não gasta Attempt nem `delivery-limit`. Depois do último desfecho, o adapter espera **1 s** antes de fechar o channel, na pausa e no SIGTERM: fechar logo depois de muitos `nack` faz o broker devolver os que ele ainda não aplicou com incremento do `delivery-count` (conferido na 4.3 com o prefetch inteiro devolvido de uma vez, a partir do 33º; 20 ms já bastavam). `// ponytail: espera fixa, sem confirmação do broker; trocar por uma barreira se o RabbitMQ der uma.`
-2. Os handlers em andamento terminam. Os que ainda chamam o Provider seguem como no SIGTERM, e a segunda transação deles também falha e devolve `retry(postgres)`.
+2. Os handlers em andamento terminam normalmente, sem cancelamento: a pausa só cancela o consumo, e não corta o contexto deles. Os que já gravaram `sending` chamam o Provider, e não perdem uma Attempt sem chamá-lo. Se o Postgres segue fora, a segunda transação deles devolve `retry(postgres)` de todo jeito. O contexto dos handlers só é cancelado no fim do `ctx` (SIGTERM) ou na queda da conexão, inclusive uma queda durante a espera da pausa.
 3. Quando o último desfecho é aplicado, `Consume` retorna `ports.ErrConsumerPaused`, um erro sentinela ao lado do port. Se o `ctx` também acabou (SIGTERM), ele retorna nil; se a conexão também caiu, o erro da conexão, e o `work` sai com 1 como em `direct-message`. Um `retry(postgres)` que chega depois de o consumo parar por outro motivo também conta, porque o adapter decide depois de esperar os handlers.
 4. O `work` loga `error` uma vez, sonda o Postgres com `pool.Ping` a cada **5 s**, cada sonda com prazo de 5 s, e, quando ele responde, loga `info` e chama `Consume` de novo.
 
@@ -127,7 +127,7 @@ Qualquer falha de Postgres no handler (o `Deliveries`, o `Record`, o `Reject`, a
 
 - Um `rate.Limiter` de `golang.org/x/time/rate` (dependência nova, decidida em [Garantias de entrega](https://github.com/felipemaejima/message-dispatcher/issues/13#issuecomment-8108066529)) por (`project`, `name`) do Channel, **por réplica**, com a taxa do `rate_limit` do Channel e **burst 1**. O burst 1 espaça os envios por igual e nunca passa da taxa em nenhuma janela.
 - `rate_limit` nulo é ilimitado: sem limiter, sem espera.
-- O limiter vive na entrada do cache de Channels de [`channels`](channels.md#cache-de-channels-do-worker). Na recarga, uma taxa nova é aplicada com `SetLimit` no limiter existente, sem recriá-lo. Uma entrada varrida leva o limiter junto, e a próxima carga começa com o bucket cheio.
+- O limiter vive na entrada do cache de Channels de [`channels`](channels.md#cache-de-channels-do-worker), com o horário do último envio do Channel na réplica (ver [Envio](#reserva-antes-da-primeira-transação)). Na recarga, uma taxa nova é aplicada com `SetLimit` no limiter existente, sem recriá-lo. A recarga que acha a entrada varrida por outra chamada durante a sua query reaproveita o limiter, o último envio e o semáforo que ela viu antes da query. Uma entrada varrida antes de alguém a pedir leva o limiter junto, e a próxima carga começa com o bucket cheio. `// ponytail: uma terceira chamada que perdeu a entrada já varrida cria um limiter novo, ao lado do antigo ainda em uso; varredura que poupe o limiter em uso se o benchmark acusar.`
 - **Teto**: N réplicas dão N × a taxa. O README diz isso, e quem cadastra divide a taxa do Provider pelo número de réplicas. `// ponytail: bucket por réplica; limitador global se o uso pedir.`
 
 ### Reserva antes da primeira transação
@@ -137,20 +137,20 @@ O adiamento não pode gastar Attempt, e `direct-message` grava a Attempt `sendin
 6. **Primeiro toque**, como em `direct-message`, com o máximo de Attempts [acima](#máximo-de-attempts).
 7. **Reserva** (novo): para cada Channel com limiter, as Deliveries que ganhariam Attempt, na ordem do `to`, reservam um token cada (`Reserve`). Se a espera de uma reserva passa de **5 s**, ela é cancelada (`Cancel`) e essa Delivery e as seguintes do Channel ficam **adiadas**: não ganham Attempt nesta volta. Uma Delivery nova adiada não ganha linha. Uma já existente fica como está.
 8. **Primeira transação**, só com as Deliveries que não foram adiadas. Se ela falha, as reservas são canceladas, e o desfecho é `retry(postgres)`.
-9. **Envio**: a goroutine de cada Channel espera o horário de cada reserva antes de chamar o `Send`.
+9. **Envio**: a goroutine de cada Channel espera o horário de cada reserva, toma o [semáforo](#semáforo-por-channel) e espera o último envio do Channel na réplica mais 1/taxa antes de chamar o `Send`. Ler e avançar o último envio é um passo só, sob mutex. Assim um `Send` lento atrasa os seguintes, mesmo os de outra Publication, e eles nunca saem colados. A espera real pode então passar dos 5 s do teto, que vale só para a reserva.
 10. **Segunda transação**, como em `direct-message`.
 11. **Desfecho** pela [precedência](#port-consumer).
 
 - **Sempre há progresso**: a ordem do `to` adia a cauda, então cada volta envia ao menos a primeira Delivery do Channel, a não ser que outras Publications já tenham reservado os próximos 5 s do bucket.
 - O adiamento não gera linha no histórico. Ele aparece como `deferred` nas métricas de `telemetry` e num log `warn` com `project` e `channel`, um por Channel adiado em cada volta.
-- **Cancelar da última para a primeira**: o `Cancel` do `x/time/rate` não devolve os tokens que outras reservas marcaram depois da cancelada. Por isso, quando a primeira transação falha, as reservas da Publication são canceladas na ordem inversa, e a volta seguinte acha o bucket como estava. Uma reserva de espera zero cancelada depois que o relógio andou não devolve o token.
-- **SIGTERM durante a espera**: a goroutine do Channel para de esperar o horário da reserva e não chama o `Send`, como em qualquer Delivery ainda não chamada. A reserva não é devolvida.
+- **Cancelar da última para a primeira**: o `Cancel` do `x/time/rate` não devolve os tokens que outras reservas marcaram depois da cancelada. Por isso, quando a primeira transação falha, as reservas da Publication são canceladas na ordem inversa, e a volta seguinte acha o bucket como estava, menos o token de uma reserva cujo horário já passou: o `Cancel` não devolve esse token. É o caso da primeira reserva quando ela era de espera zero e o relógio andou até a falha; a volta seguinte espera então um intervalo a mais.
+- **SIGTERM durante a espera**: a goroutine do Channel para de esperar e não chama o `Send`, como em qualquer Delivery ainda não chamada. As reservas dos envios que não acontecem são canceladas da última para a primeira, como na falha da primeira transação.
 - **Custo de uma Publication grande num Channel lento**: cada volta envia cerca de 5 s de taxa e espera pelo menos 2 min. A 2 envios/s, 1.000 Recipients levam umas 90 voltas, mais de 3 h, contra uns 8 min no ritmo do bucket. Numa fila com outras Publications, as voltas se intercalam e o bucket não fica ocioso. O README traz a conta. `// ponytail: teto de 5 s e atraso mínimo de 2 min; o S7 recalibra.`
 
 ### Semáforo por Channel
 
 - Um semáforo por (`project`, `name`) do Channel, **por réplica**, para que N Publications simultâneas não abram N conexões no mesmo Channel. A goroutine do Channel o toma antes de cada `Send` e o solta logo depois. A espera nele não conta para o teto de 5 s do bucket.
-- O tamanho é uma constante, **100** para começar, igual ao prefetch. O gate do benchmark (fake a 100 ms, 1.000 Deliveries/s, 1 Channel) precisa de umas 100 chamadas simultâneas no mesmo Channel, e um valor menor o derrubaria. O valor vencedor sai da calibração de `benchmark` (S1 e S5).
+- O tamanho é uma constante, **100** para começar, igual ao prefetch (`// ponytail:` no código, com esse teto). O gate do benchmark (fake a 100 ms, 1.000 Deliveries/s, 1 Channel) precisa de umas 100 chamadas simultâneas no mesmo Channel, e um valor menor o derrubaria. O valor vencedor sai da calibração de `benchmark` (S1 e S5).
 - Vive na entrada do cache de Channels, ao lado do limiter, e some com ela na varredura.
 - Num tamanho igual ao prefetch, ele não trava nada, porque cada Publication tem uma goroutine por Channel que chama o `Send` em sequência. Ele passa a valer quando a calibração o puser abaixo do prefetch.
 
@@ -186,11 +186,11 @@ PK (`project`, `key`) e índice em `created_at`. O body não é guardado: o repl
 Depois da autenticação, da validação do body (400) e do carimbo candidato com o teste de 1 MiB (413), como em [`direct-message`](direct-message.md#api-post-v1direct-messages):
 1. **Chave nova**: um `INSERT` com o carimbo candidato e `locked_until` = agora + 30 s. Um `ON CONFLICT` substitui a linha só se ela tem mais de 24 h. Inseriu: publica o objeto carimbado.
 2. **Chave viva**: um `UPDATE` toma a trava (`locked_until` = agora + 30 s) se a impressão digital é igual e a trava está livre ou vencida, e devolve o `id` e o `occurred_at` guardados. Tomou: remonta o objeto com eles e publica de novo.
-3. **Não tomou**: impressão digital diferente responde 422; igual, com a trava tomada, responde 409. Se a linha sumiu entre o `UPDATE` e a leitura que separa os dois casos (o job a apagou na virada das 24 h), responde 409: a repetição entra pelo passo 1.
-4. **Depois do publish**, com sucesso ou não, a trava é solta (`locked_until` nulo), num contexto que sobrevive ao cliente que desistiu. Se soltar falha, a resposta não muda, o erro vai para a linha de log do request, e a trava vence sozinha em 30 s.
+3. **Não tomou**: impressão digital diferente responde 422; igual, com a trava tomada, responde 409. Se a linha sumiu entre o `INSERT` e a leitura que separa os dois casos (o job a apagou na virada das 24 h), ninguém está publicando: o fluxo volta ao passo 1. A volta termina, porque a linha que entra no lugar é nova e o job só apaga as de mais de 24 h.
+4. **Depois do publish**, com sucesso ou não, a trava é solta (`locked_until` nulo) só se o `locked_until` ainda é o que esta requisição gravou: uma requisição que demorou mais de 30 s não solta a trava que outra retomou depois de vencida. A soltura roda num contexto que sobrevive ao cliente que desistiu. Se soltar falha, a resposta não muda, o erro vai para a linha de log do request, e a trava vence sozinha em 30 s.
 
 - O "agora" das 24 h e dos 30 s é o relógio do processo, passado ao port, como no job de partições.
-- O objeto do replay, remontado com o carimbo guardado, é byte a byte o que o original publicou. O teste de 1 MiB do replay, porém, roda no carimbo candidato dele, antes da tomada, e o `occurred_at` candidato pode ter mais dígitos que o guardado: um body a menos de 7 bytes do limite pode responder 413 no replay. Aceito.
+- O objeto do replay, remontado com o carimbo guardado, é byte a byte o que o original publicou. O teste de 1 MiB roda no carimbo candidato, antes da tomada, e o `occurred_at` publicado tem largura fixa (6 casas de fração, ver o [Carimbo](direct-message.md#api-post-v1direct-messages)): o candidato pesa o mesmo que qualquer replay do mesmo body, então um body aceito nunca responde 413 no replay.
 - `Idempotent-Replayed: true` só sai no 202: um replay cujo publish falha responde 500 sem ele.
 
 | Caso | Status | `type` |
@@ -213,7 +213,7 @@ Depois da autenticação, da validação do body (400) e do carimbo candidato co
 
 ### Port e limpeza
 
-- Port em `internal/ports`, implementado em `internal/providers/postgres/`, com o fake em memória dos testes unitários como segunda implementação. Ele toma a chave (passos 1 a 3, devolvendo o carimbo, se é replay, ou um dos dois erros de `internal/domain`) e solta a trava.
+- Port em `internal/ports`, implementado em `internal/providers/postgres/`, com o fake em memória dos testes unitários como segunda implementação. Ele toma a chave (passos 1 a 3, devolvendo o carimbo, se é replay, ou um dos dois erros de `internal/domain`) e solta a trava, recebendo o mesmo "agora" da tomada: o adapter recalcula dele o `locked_until` que gravou e só solta se ele ainda está na linha.
 - O job de partições e retenção de [`direct-message`](direct-message.md#job-de-partições-e-retenção), que roda a cada hora sob advisory lock, apaga também as linhas com mais de 24 h, num `DELETE` só, e põe a contagem na linha de log do tick (`idempotency_keys_deleted` em `partitions maintained`, que passa a sair também quando só ela é positiva). O `DELETE` vem depois das partições, para que uma falha nele não impeça a criação delas. Uma linha vive no máximo cerca de 25 h. `// ponytail: DELETE único por tick; em lotes se o S8 acusar.`
 - O `Idempotency-Key` não entra no `audit_log`, porque a publicação não é escrita de cadastro.
 
@@ -288,8 +288,8 @@ Fora do v2: limitador global entre réplicas, reprocessar a dead-letter pela API
   - a classificação: `transient` e `rate_limited` com Attempts restantes viram `retrying`, e na última viram `attempts_exhausted`;
   - o desfecho: `retry(attempt, n)` com o maior número de Attempt da volta, a precedência entre os casos, e `ack` quando tudo fica final;
   - o máximo do Provider: um `MaxAttempts` 3 termina a Delivery na terceira Attempt, um Channel repontado para ele termina na volta a Delivery que já passou de 3, e o registro recusa `MaxAttempts` 9 e -1;
-  - a reserva: com `rate_limit`, a cauda além de 5 s fica adiada sem linha nem Attempt, a Delivery `retrying` adiada fica como está, a primeira transação que falha cancela as reservas, e o Channel sem `rate_limit` nunca espera;
-  - a recarga do cache aplica uma taxa nova no limiter existente, e o semáforo limita as chamadas simultâneas a um Channel ao seu tamanho;
+  - a reserva: com `rate_limit`, a cauda além de 5 s fica adiada sem linha nem Attempt, a Delivery `retrying` adiada fica como está, a primeira transação que falha e o SIGTERM durante a espera cancelam as reservas, um `Send` lento não faz os seguintes saírem abaixo de 1/taxa, nem os de outra Publication, e o Channel sem `rate_limit` nunca espera;
+  - a recarga do cache aplica uma taxa nova no limiter existente e o mantém quando outra chamada varre a entrada durante a query, e o semáforo limita as chamadas simultâneas a um Channel ao seu tamanho;
   - a pausa: toda falha de Postgres no handler, inclusive a do `Reject`, devolve `retry(postgres)`;
   - o `Idempotency-Key`: o header fora da regra dá 400, as aspas do draft são removidas, a mesma chave em outro Project é outra chave, e o replay publica o mesmo objeto;
   - o adapter RabbitMQ, com um canal falso: `retry(attempt, n)` vira `reject` com `n` > `x-delivery-count` e `nack` com `n` ≤ `x-delivery-count`.
@@ -297,6 +297,6 @@ Fora do v2: limitador global entre réplicas, reprocessar a dead-letter pela API
   - o `reject` volta depois do `min_delay` com `x-delivery-count` 1;
   - o `nack` de uma mensagem nova volta depois do `min_delay`, sem incrementar o `x-delivery-count`;
   - com um `delivery-limit` baixo, a mensagem que passa dele cai na `.dead`;
-  - `retry(postgres)` faz o `Consume` retornar `ports.ErrConsumerPaused` depois de aplicar os desfechos em andamento, e a mensagem volta à fila.
-- O teste de integração do adapter Postgres de `Idempotency-Key` prova que duas tomadas simultâneas da mesma chave dão uma vitória e um em voo, que a trava vencida é retomada, que a linha com mais de 24 h é substituída, e que o job apaga só as linhas com mais de 24 h.
+  - `retry(postgres)` faz o `Consume` retornar `ports.ErrConsumerPaused` depois de aplicar os desfechos em andamento, sem cancelar os handlers, e a mensagem volta à fila.
+- O teste de integração do adapter Postgres de `Idempotency-Key` prova que duas tomadas simultâneas da mesma chave dão uma vitória e um em voo, que a trava vencida é retomada e que o `Release` da requisição que perdeu a trava não solta a da que a retomou, que a linha apagada no meio da tomada volta ao passo 1, que a linha com mais de 24 h é substituída, e que o job apaga só as linhas com mais de 24 h.
 - `make ci` passa, inclusive o drift do OpenAPI.

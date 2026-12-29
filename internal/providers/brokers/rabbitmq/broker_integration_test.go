@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -176,14 +177,14 @@ func TestWorkerStoppingFinishesTheMessagesInFlightAndLeavesTheRestQueued(t *test
 	}
 }
 
-func TestWorkerHittingAPostgresFailurePausesAfterTheMessagesInFlightAndResumesWhenCalledAgain(t *testing.T) {
+func TestWorkerHittingAPostgresFailurePausesAfterTheMessagesInFlightFinishUncancelledAndResumesWhenCalledAgain(t *testing.T) {
 	b, ch, queue := brokerOn(t, DeliveryLimit)
 	for range 3 {
 		if err := b.Publish(context.Background(), []byte(`{}`)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	var handled, failing atomic.Int32
+	var handled, failing, cancelled atomic.Int32
 	started := make(chan struct{}, 3)
 	release := make(chan struct{})
 	done := make(chan error, 1)
@@ -195,7 +196,12 @@ func TestWorkerHittingAPostgresFailurePausesAfterTheMessagesInFlightAndResumesWh
 				<-release
 				return domain.RetryPostgres
 			}
-			<-hctx.Done() // the pause stops the others as a SIGTERM would
+			<-release
+			select { // the others, which may have recorded sending, go on calling the Provider
+			case <-hctx.Done():
+				cancelled.Add(1)
+			case <-time.After(500 * time.Millisecond):
+			}
 			return domain.Ack
 		})
 	}()
@@ -217,8 +223,8 @@ func TestWorkerHittingAPostgresFailurePausesAfterTheMessagesInFlightAndResumesWh
 	case <-time.After(5 * time.Second):
 		t.Fatal("Consume não pausou")
 	}
-	if handled.Load() != 3 {
-		t.Errorf("handler terminou %d vezes, quer 3", handled.Load())
+	if handled.Load() != 3 || cancelled.Load() != 0 {
+		t.Errorf("handler terminou %d vezes, %d cancelados, quer 3 sem cancelamento", handled.Load(), cancelled.Load())
 	}
 	d := getBack(t, ch, queue)
 	if n, ok := d.Headers["x-delivery-count"]; ok && n != int64(0) {
@@ -230,6 +236,47 @@ func TestWorkerHittingAPostgresFailurePausesAfterTheMessagesInFlightAndResumesWh
 		t.Fatal(err)
 	}
 	handleOnce(t, b, domain.Ack)
+}
+
+func TestWorkerLosingTheBrokerWhileAPauseWaitsForItsHandlersCancelsThemAndReturnsTheLoss(t *testing.T) {
+	b, _, _ := brokerOn(t, DeliveryLimit)
+	for range 2 {
+		if err := b.Publish(context.Background(), []byte(`{}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var failing atomic.Int32
+	inFlight, paused := make(chan struct{}), make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- b.Consume(context.Background(), func(hctx context.Context, body []byte) domain.Outcome {
+			if failing.Add(1) == 1 {
+				<-inFlight
+				defer close(paused)
+				return domain.RetryPostgres
+			}
+			close(inFlight)
+			<-hctx.Done() // only the lost connection stops it
+			return domain.Requeue
+		})
+	}()
+	select {
+	case <-paused:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timeout aguardando as mensagens")
+	}
+	time.Sleep(200 * time.Millisecond) // the pause cancels the consumer
+
+	b.Close()
+
+	select {
+	case err := <-done:
+		if err == nil || errors.Is(err, ports.ErrConsumerPaused) || !strings.Contains(err.Error(), "connection lost") {
+			t.Fatalf("Consume devolveu %v, quer a perda da conexão", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Consume não voltou: o handler não foi cancelado")
+	}
 }
 
 func TestWorkerPausingWithAFullPrefetchReturnsEveryMessageUncounted(t *testing.T) {
@@ -250,8 +297,8 @@ func TestWorkerPausingWithAFullPrefetchReturnsEveryMessageUncounted(t *testing.T
 				<-release
 				return domain.RetryPostgres
 			}
-			<-hctx.Done()
-			return domain.Requeue
+			<-release // the others' second transaction fails too
+			return domain.RetryPostgres
 		})
 	}()
 	for range prefetch {

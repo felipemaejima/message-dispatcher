@@ -403,7 +403,7 @@ curl -H "Authorization: Bearer $project_key" -d '{
 ```
 
 A API carimba `version`, `type`, o `project` da chave, um `id` (UUID v4) e o `occurred_at`
-(agora, em microssegundos), valida com a mesma função do worker e publica na fila com
+(agora, em microssegundos, sempre com 6 casas de fração na fila), valida com a mesma função do worker e publica na fila com
 publisher confirms. Responde 202 com `{id, occurred_at}` e
 `Location: /v1/publications/{id}?occurred_at=…`, a rota de consulta (veja
 [Consulta do histórico](#consulta-do-histórico)). O `project` no body é opcional, e outro que não o
@@ -525,8 +525,9 @@ nova de um `PATCH` chega ao bucket em até 30 s, sem zerá-lo.
 
 Um campo de uma linha (`subject`) chega ao Provider sem CR nem LF. Uma falha do Postgres
 **pausa o worker**: a mensagem volta à fila sem gastar Attempt, o `work` para de consumir,
-deixa os handlers em andamento terminarem como no SIGTERM e loga `error` (`consumer paused`)
-uma vez. Ele sonda o Postgres a cada 5 s e, quando responde, loga `info` (`consumer resumed`)
+deixa os handlers em andamento terminarem normalmente, sem cancelá-los (os que já gravaram
+`sending` chamam o Provider), espera 1 s antes de fechar o channel e loga `error`
+(`consumer paused`) uma vez. Ele sonda o Postgres a cada 5 s e, quando responde, loga `info` (`consumer resumed`)
 e volta a consumir sozinho. Um SIGTERM durante a pausa sai na hora. O que voltou à fila na pane,
 como toda mensagem devolvida, espera pelo menos 2 min. O histórico guarda desfechos,
 nunca conteúdo: `publications`, `deliveries` (com o Address usado no envio), `attempts` (com o
@@ -595,7 +596,9 @@ não há busca pelo valor do Address. Sem `from`, com `from`/`to` fora do RFC 33
 
 No SIGTERM, ou se a conexão com o broker cair, o `work` para de consumir e não começa
 chamada nova ao Provider; as em andamento terminam (até os 15 s do Resend) e a segunda
-transação grava o que houve. A Publication com tudo final leva `ack`, e o resto volta à fila,
+transação grava o que houve. No SIGTERM, depois do último desfecho, ele espera 1 s antes de
+fechar o channel, para o broker aplicar os últimos `nack` sem contá-los no `delivery-count`.
+A Publication com tudo final leva `ack`, e o resto volta à fila,
 espera pelo menos 2 min e é reenviado na reentrega, gastando uma Attempt. Num deploy ou numa
 pane de Postgres, o que cada `work` tinha em mãos atrasa assim pelo menos 2 min. Com o broker perdido, o `work` sai com 1
 num log `error`, e o Compose o sobe de novo. Nem o Address, nem o `external_id`, nem o

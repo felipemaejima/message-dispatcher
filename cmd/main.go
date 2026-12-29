@@ -200,8 +200,8 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 	}
 
 	logger := newLogger(stdout, cfg.logLevel)
-	registry := notifiers(getenv)
-	if err := checkProviders(registry); err != nil {
+	registry, err := notifiers(getenv)
+	if err != nil {
 		logger.Error("api stopped", "error", err)
 		return 1
 	}
@@ -270,8 +270,8 @@ func work(ctx context.Context, args []string, getenv func(string) string, stdout
 	}
 
 	logger := newLogger(stdout, cfg.logLevel)
-	registry := notifiers(getenv)
-	if err := checkProviders(registry); err != nil {
+	registry, err := notifiers(getenv)
+	if err != nil {
 		logger.Error("worker stopped", "error", err)
 		return 1
 	}
@@ -374,13 +374,14 @@ func reportPartitions(logger *slog.Logger, created, dropped, deleted int, err er
 }
 
 // notifiers is the Provider registry, keyed by Provider name, that serve and work use.
-// The fake exists only with FAKE_PROVIDER_ENABLED=true, exactly.
-func notifiers(getenv func(string) string) map[string]ports.Notifier {
+// The fake exists only with FAKE_PROVIDER_ENABLED=true, exactly. A Provider
+// checkProviders refuses is an error, and the process does not start.
+func notifiers(getenv func(string) string) (map[string]ports.Notifier, error) {
 	registry := map[string]ports.Notifier{"resend": resend.NewNotifier()}
 	if getenv("FAKE_PROVIDER_ENABLED") == "true" {
 		registry["fake"] = fake.NewNotifier()
 	}
-	return registry
+	return registry, checkProviders(registry)
 }
 
 // checkProviders refuses a registry with a Provider that declares MaxAttempts

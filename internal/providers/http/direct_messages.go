@@ -20,6 +20,11 @@ import (
 // publishTimeout bounds the broker's confirm.
 const publishTimeout = 5 * time.Second
 
+// occurredAtLayout is the published occurred_at, in UTC to the microsecond with
+// a fixed width: a candidate stamp weighs what any replay of the same body does,
+// so the 1 MiB test on it holds for the replay.
+const occurredAtLayout = "2006-01-02T15:04:05.000000Z07:00"
+
 // recipientBody is a Recipient as the API takes it: its values go unread to the
 // domain's validation, but an unknown field is the 400 of foundation.
 type recipientBody struct {
@@ -69,10 +74,10 @@ func createDirectMessage(publisher ports.Publisher, idempotencyKeys ports.Idempo
 				Type       string          `json:"type"`
 				Project    string          `json:"project"`
 				ID         uuid.UUID       `json:"id"`
-				OccurredAt time.Time       `json:"occurred_at"`
+				OccurredAt string          `json:"occurred_at"`
 				Content    json.RawMessage `json:"content,omitempty"`
 				To         []recipientBody `json:"to"`
-			}{2, domain.TypeDirectMessage, k.Project, id, occurredAt, body.Content, body.To})
+			}{2, domain.TypeDirectMessage, k.Project, id, occurredAt.UTC().Format(occurredAtLayout), body.Content, body.To})
 			if err != nil {
 				return nil, domain.DirectMessage{}, err
 			}
@@ -99,8 +104,9 @@ func createDirectMessage(publisher ports.Publisher, idempotencyKeys ports.Idempo
 			fingerprint := sha256.Sum256(append([]byte(domain.TypeDirectMessage+"\x00"), raw...))
 			var id uuid.UUID
 			var occurredAt time.Time
+			takenAt := time.Now()
 			id, occurredAt, replayed, err = idempotencyKeys.Take(c.Request.Context(), ports.IdempotencyKey{Project: k.Project, Key: key,
-				Fingerprint: fingerprint[:], ID: m.ID, OccurredAt: m.OccurredAt}, time.Now())
+				Fingerprint: fingerprint[:], ID: m.ID, OccurredAt: m.OccurredAt}, takenAt)
 			if err != nil {
 				return err
 			}
@@ -108,7 +114,7 @@ func createDirectMessage(publisher ports.Publisher, idempotencyKeys ports.Idempo
 			defer func() {
 				ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), publishTimeout)
 				defer cancel()
-				if err := idempotencyKeys.Release(ctx, k.Project, key); err != nil {
+				if err := idempotencyKeys.Release(ctx, k.Project, key, takenAt); err != nil {
 					_ = c.Error(err)
 				}
 			}()

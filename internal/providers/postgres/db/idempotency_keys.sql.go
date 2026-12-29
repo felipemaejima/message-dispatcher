@@ -104,15 +104,18 @@ func (q *Queries) LockIdempotencyKey(ctx context.Context, arg LockIdempotencyKey
 }
 
 const releaseIdempotencyKey = `-- name: ReleaseIdempotencyKey :exec
-UPDATE idempotency_keys SET locked_until = NULL WHERE project = $1 AND key = $2
+UPDATE idempotency_keys SET locked_until = NULL
+WHERE project = $1 AND key = $2 AND locked_until = $3
 `
 
 type ReleaseIdempotencyKeyParams struct {
-	Project string
-	Key     string
+	Project     string
+	Key         string
+	LockedUntil pgtype.Timestamptz
 }
 
+// Only the lock this request wrote: one a later request retook after it expired stays.
 func (q *Queries) ReleaseIdempotencyKey(ctx context.Context, arg ReleaseIdempotencyKeyParams) error {
-	_, err := q.db.Exec(ctx, releaseIdempotencyKey, arg.Project, arg.Key)
+	_, err := q.db.Exec(ctx, releaseIdempotencyKey, arg.Project, arg.Key, arg.LockedUntil)
 	return err
 }

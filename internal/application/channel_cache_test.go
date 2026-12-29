@@ -21,11 +21,16 @@ import (
 type countedChannels struct {
 	*portstest.Channels
 	queries [][]string
-	fail    error // the next query fails with it
+	fail    error  // the next query fails with it
+	during  func() // runs once inside the next query
 }
 
 func (c *countedChannels) ChannelsByName(ctx context.Context, project string, names []string) ([]domain.Channel, error) {
 	c.queries = append(c.queries, slices.Sorted(slices.Values(names)))
+	if during := c.during; during != nil {
+		c.during = nil
+		during()
+	}
 	if err := c.fail; err != nil {
 		c.fail = nil
 		return nil, err
@@ -207,6 +212,26 @@ func TestWorkerReloadingAChannelAppliesItsNewRateToTheBucketItAlreadyHas(t *test
 		}
 		if len(store.queries) != 2 {
 			t.Errorf("queries %v, want the reload to have queried", store.queries)
+		}
+	})
+}
+
+func TestWorkerReloadingAChannelWhileAnotherLookupSweepsItKeepsTheBucketItHad(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := acmeChannels()
+		slow := 0.01
+		store.Stored[0].RateLimit = &slow
+		cache := NewChannelCache(store, discardLogger())
+		before, _ := cache.Channels(context.Background(), "acme", []string{"email"})
+		before["email"].Limiter.Reserve() // a send spends the only token
+
+		time.Sleep(31 * time.Second)
+		store.during = func() { resolve(t, cache, "acme", "sms") } // its miss sweeps the expired email
+		after, _ := cache.Channels(context.Background(), "acme", []string{"email"})
+
+		if l := after["email"].Limiter; l != before["email"].Limiter || after["email"].Slots != before["email"].Slots {
+			t.Errorf("email's limiter %p and slots %p, want the same %p and %p: a fresh bucket would allow an extra send",
+				l, after["email"].Slots, before["email"].Limiter, before["email"].Slots)
 		}
 	})
 }
