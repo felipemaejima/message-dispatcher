@@ -146,7 +146,7 @@ type Consumer interface {
 | `dead_letter(reason)` | publica o corpo em `<MESSAGES_QUEUE>.dead` com o header `x-dispatcher-reason`, espera o confirm e dá `basic.ack` na original |
 
 - **Por que republicar**: o [dead-lettering do broker](https://www.rabbitmq.com/docs/dlx) (`basic.reject` sem requeue) só acrescenta os seus próprios headers (`x-death`, `x-first-death-reason`). Para o motivo viajar com a mensagem, o mecanismo escolhido é o adapter publicar na `.dead` e só depois confirmar a original. Se o publish falhar, a original volta por `basic.nack` com requeue.
-- **Concorrência**: o adapter roda até `prefetch` handlers ao mesmo tempo, uma goroutine por mensagem, com `basic.qos` igual. O `prefetch` é uma constante, **100** para começar, calibrada no cenário S1 de [`benchmark`](https://github.com/felipemaejima/message-dispatcher/issues/17#issuecomment-8123390791). O ack é por mensagem, sem `multiple`.
+- **Concorrência**: o adapter roda até `prefetch` handlers ao mesmo tempo, uma goroutine por mensagem, com `basic.qos` igual. O `prefetch` é uma constante, **400**, calibrada no S1 pela [calibração do `prefetch`](benchmark.md#calibração-do-prefetch-e-do-semáforo) ([registro](../benchmarks/2026-12-29-s1-prefetch.md)). O ack é por mensagem, sem `multiple`.
 - **`requeue` ficou só para a sobra do SIGTERM**: a pane de Postgres devolve `retry(postgres)`.
 - **SIGTERM**: o `ctx` cancelado faz o adapter cancelar o consumo (`basic.cancel`) e esperar os handlers em andamento. O `Consume` retorna quando o último desfecho foi aplicado.
 
@@ -195,7 +195,7 @@ Toda rejeição dos passos 1 a 3 passa antes pelo registro em `rejected_publicat
 11. **Desfecho**: `ack`, `retry(attempt, n)` se alguma Delivery foi para `retrying`, ou `retry(rate_limit)` se nenhuma foi e alguma foi adiada, pela [precedência](delivery-guarantees.md#port-consumer).
 
 - Uma falha de Postgres em qualquer passo devolve `retry(postgres)`, que pausa o consumo até o Postgres responder (ver [Pausa por pane de Postgres](delivery-guarantees.md#pausa-por-pane-de-postgres)).
-- **O lote é a Publication**: duas transações por Publication, e o prefetch dá a concorrência entre elas. Commits concorrentes já se agrupam no flush do WAL. `// ponytail: uma transação por Publication; juntar Publications num commit se o S1 acusar o Postgres.`
+- **O lote é a Publication**: duas transações por Publication, e o prefetch dá a concorrência entre elas. Commits concorrentes já se agrupam no flush do WAL. `// ponytail: uma transação por Publication; juntar Publications num commit se o S1 acusar o Postgres.` O [S1 e o S2](benchmark.md#constantes-e-atalhos-que-o-benchmark-decide) decidem.
 - **Duas réplicas com a mesma Publication** (uma republicação concorrente) podem enviar em dobro. É a janela aceita pela [pesquisa](https://github.com/felipemaejima/message-dispatcher/blob/research/historico-postgres-alto-volume/docs/research/historico-postgres-alto-volume.md), e a chave de idempotência do Provider é a camada extra.
 
 ### Checagem do conteúdo
