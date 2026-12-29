@@ -58,6 +58,9 @@ func router(logger *slog.Logger, s Services) *gin.Engine {
 	channels.DELETE("/:name", deleteChannel(s.Channels))
 	v1.GET("/providers", authenticate(s.Keys), projectKeyCovering(domain.ScopeManage), listProviders(s.Notifiers))
 	v1.POST("/direct-messages", authenticate(s.Keys), projectKeyCovering(domain.ScopePublish), createDirectMessage(s.Publisher))
+	v1.GET("/publications/:id", authenticate(s.Keys), projectKeyCovering(domain.ScopePublish, domain.ScopeManage), getPublication(s.HistoryReader))
+	v1.GET("/publications/:id/deliveries", authenticate(s.Keys), projectKeyCovering(domain.ScopePublish, domain.ScopeManage), listPublicationDeliveries(s.HistoryReader))
+	v1.GET("/deliveries/:id", authenticate(s.Keys), projectKeyCovering(domain.ScopePublish, domain.ScopeManage), getDelivery(s.HistoryReader))
 	v1.GET("/rejected-publications", authenticate(s.Keys), projectKeyCovering(domain.ScopePublish, domain.ScopeManage),
 		listRejectedPublications(s.HistoryReader))
 	r.NoRoute(handle(func(*gin.Context) error { return newProblem(http.StatusNotFound, slugNotFound, "") }))

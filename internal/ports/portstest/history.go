@@ -20,8 +20,11 @@ type History struct {
 	Stored       map[uuid.UUID]domain.DeliveryRecord // by Delivery id
 	Attempts     map[AttemptKey]domain.AttemptRecord
 	Rejected     []domain.RejectedPublication
-	Writes       int
-	Err          error
+	// ReadDeliveries are the Deliveries the API reads, with their Attempts.
+	// Record does not fill it: Stored, by id alone, cannot hold one id at two occurred_at.
+	ReadDeliveries []StoredDelivery
+	Writes         int
+	Err            error
 }
 
 // AttemptKey is an Attempt's key: its Delivery and number.

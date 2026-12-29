@@ -2,6 +2,7 @@ package ports
 
 import (
 	"context"
+	"slices"
 	"time"
 	"uuid"
 
@@ -22,11 +23,21 @@ type History interface {
 }
 
 // HistoryReader reads the history for the API, always within one Project: one
-// function per route.
+// function per route. In the reads by id, an occurredAt narrows the lookup to
+// its partition, and nil looks the id up in all of them: ErrNotFound when the id
+// is not stored (in the Project, at occurredAt), AmbiguousID when, without
+// occurredAt, it is stored at more than one.
 type HistoryReader interface {
 	// RejectedPublications returns up to limit rejections of filter, newest
 	// first by (received_at, id), starting after filter.After.
 	RejectedPublications(ctx context.Context, filter RejectedFilter, limit int) ([]domain.RejectedPublication, error)
+	// Publication returns the Publication id with its Deliveries counted.
+	Publication(ctx context.Context, project string, id uuid.UUID, occurredAt *time.Time) (domain.PublicationSummary, error)
+	// PublicationDeliveries returns up to limit Deliveries of the Publication id,
+	// by id, after the id after; the not found and the ambiguous are the Publication's.
+	PublicationDeliveries(ctx context.Context, project string, id uuid.UUID, occurredAt *time.Time, after uuid.UUID, limit int) ([]domain.Delivery, error)
+	// Delivery returns the Delivery id with its Attempts.
+	Delivery(ctx context.Context, project string, id uuid.UUID, occurredAt *time.Time) (domain.Delivery, error)
 }
 
 // RejectedFilter picks the rejections of Project with From <= received_at < To.
@@ -40,4 +51,27 @@ type RejectedFilter struct {
 type RejectedPosition struct {
 	ReceivedAt time.Time `json:"received_at"`
 	ID         int64     `json:"id"`
+}
+
+// AmbiguousID: the id is stored at more than one occurred_at, its Candidates.
+type AmbiguousID struct{ Candidates []time.Time }
+
+func (e AmbiguousID) Error() string { return "id stored at more than one occurred_at" }
+
+// OnlyOne is the only row of found: ErrNotFound without any, AmbiguousID with
+// more, the occurred_at of each sorted as the candidates.
+func OnlyOne[T any](found []T, occurredAt func(T) time.Time) (T, error) {
+	var zero T
+	switch len(found) {
+	case 0:
+		return zero, ErrNotFound
+	case 1:
+		return found[0], nil
+	}
+	e := AmbiguousID{}
+	for _, f := range found {
+		e.Candidates = append(e.Candidates, occurredAt(f))
+	}
+	slices.SortFunc(e.Candidates, time.Time.Compare)
+	return zero, e
 }
