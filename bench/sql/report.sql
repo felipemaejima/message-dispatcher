@@ -80,7 +80,7 @@ ORDER BY relname;
 
 \if :{?per_minute}
 -- S7: Attempts succeeded por minuto UTC de conclusao, no formato do queue.csv ate o minuto: minute=<minuto> <n>.
-SELECT 'minute=' || to_char(done_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI') || ' ' || count(*)
-FROM done GROUP BY 1 ORDER BY 1
+SELECT 'minute=' || m || ' ' || count(*)
+FROM (SELECT to_char(done_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI') AS m FROM done) d GROUP BY m ORDER BY m
 \g (format=unaligned tuples_only=on)
 \endif
