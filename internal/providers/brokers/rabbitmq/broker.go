@@ -97,6 +97,14 @@ func (b *Broker) connection() (*amqp.Connection, error) {
 	return conn, nil
 }
 
+// Ping is serve's /health check of the broker, outside the Publisher port: nil
+// with the connection open, otherwise it reopens it as a publish would. The
+// dial ignores ctx (it has its own 10 s); /health bounds the wait.
+func (b *Broker) Ping(context.Context) error {
+	_, err := b.connection()
+	return err
+}
+
 // Publish puts body on the queue, persistent, and waits for the broker's
 // confirm: an error if there is no route, the confirm is negative or ctx ends.
 // A dropped connection is reopened first.

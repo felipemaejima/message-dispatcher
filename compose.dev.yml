@@ -1,4 +1,4 @@
-# Overlay de dev: imagem do fonte, Postgres e management no localhost, Provider fake ligado.
+# Overlay de dev: imagem do fonte, Postgres, management e telemetria no localhost, Provider fake ligado.
 # As senhas app/app e o DISPATCHER_VERSION dev vem do Makefile.
 services:
   postgres:
@@ -13,7 +13,11 @@ services:
     build: .
     environment:
       FAKE_PROVIDER_ENABLED: "true"
+    ports:
+      - "127.0.0.1:9090:9090" # telemetria -> http://localhost:9090/metrics
   worker:
     build: .
     environment:
       FAKE_PROVIDER_ENABLED: "true"
+    ports:
+      - "127.0.0.1::9090" # porta efemera, para o --scale worker=N: docker compose port worker 9090

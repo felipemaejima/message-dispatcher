@@ -518,3 +518,54 @@ func TestOperatorStoppingAPausedWorkerHasItExitAtOnce(t *testing.T) {
 		t.Fatal("the paused worker did not exit on SIGTERM")
 	}
 }
+
+func TestOperatorBootingWithATelemetryAddressListenRefusesSeesTheProcessNotStart(t *testing.T) {
+	for _, subcommand := range []string{"serve", "work"} {
+		vars := maps.Clone(workEnv)
+		vars["TELEMETRY_ADDR"] = "9090" // no colon: net.Listen refuses it, before the database or the broker
+		var stdout, stderr bytes.Buffer
+
+		code := run(context.Background(), []string{subcommand}, env(vars), &stdout, &stderr)
+
+		if code != 1 || !strings.Contains(stdout.String(), "missing port in address") {
+			t.Errorf("%s: exit %d, stdout %q, want 1 with the listen error", subcommand, code, stdout.String())
+		}
+	}
+}
+
+// healthOn is the env of a healthcheck aimed at a telemetry port answering status to /health.
+func healthOn(t *testing.T, status int) func(string) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/health" {
+			http.NotFound(w, r)
+			return
+		}
+		w.WriteHeader(status)
+	}))
+	t.Cleanup(srv.Close)
+	_, port, _ := strings.Cut(srv.Listener.Addr().String(), ":")
+	return env(map[string]string{"TELEMETRY_ADDR": ":" + port})
+}
+
+func TestComposeProbingAContainerGets0OnlyWhenItsHealthAnswers200(t *testing.T) {
+	noListener := httptest.NewServer(http.NotFoundHandler())
+	_, freed, _ := strings.Cut(noListener.Listener.Addr().String(), ":")
+	noListener.Close()
+	for name, tc := range map[string]struct {
+		getenv func(string) string
+		want   int
+	}{
+		"200":         {healthOn(t, http.StatusOK), 0},
+		"503":         {healthOn(t, http.StatusServiceUnavailable), 1},
+		"no listener": {env(map[string]string{"TELEMETRY_ADDR": "127.0.0.1:" + freed}), 1},
+	} {
+		var stdout, stderr bytes.Buffer
+
+		code := run(context.Background(), []string{"healthcheck"}, tc.getenv, &stdout, &stderr)
+
+		if code != tc.want || stdout.Len()+stderr.Len() != 0 {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q, want %d and nothing printed", name, code, stdout.String(), stderr.String(), tc.want)
+		}
+	}
+}

@@ -80,6 +80,7 @@ message-dispatcher/
 │   │   └── portstest/                      # Fakes em memória dos ports, para os testes unitários
 │   └── providers/
 │       ├── http/                           # A API (Gin), subcomando serve
+│       ├── telemetry/                      # Porta interna de serve e work: /metrics e /health
 │       ├── brokers/
 │       │   └── rabbitmq/
 │       │       ├── broker.go               # Publisher e Consumer RabbitMQ, e a topologia (fila e .dead)
@@ -129,6 +130,7 @@ message-dispatcher/
 | [pgx](https://github.com/jackc/pgx), [goose](https://github.com/pressly/goose) e [sqlc](https://sqlc.dev) | Driver e pool do Postgres, migrations e queries tipadas |
 | [Gin](https://github.com/gin-gonic/gin) | API HTTP |
 | [x/time/rate](https://pkg.go.dev/golang.org/x/time/rate) | Token bucket do rate limit por Channel no worker |
+| [Prometheus (client_golang)](https://github.com/prometheus/client_golang) | `/metrics` da porta de telemetria |
 
 ---
 
@@ -136,7 +138,7 @@ message-dispatcher/
 
 ### Pré-requisitos
 
-- [Docker](https://docs.docker.com/get-docker/) com Compose
+- [Docker](https://docs.docker.com/get-docker/) com Compose, Docker Engine 25 ou mais novo (o `start_interval` dos healthchecks)
 - `make` (`sudo apt install make`)
 - Para entregar e-mail de verdade, uma conta no [Resend](https://resend.com) com domínio verificado (o dev funciona com o Provider `fake`)
 
@@ -167,7 +169,7 @@ make up
 ```
 
 O `make up` empilha `compose.yml` e `compose.dev.yml`, constrói a imagem do fonte e
-espera o Postgres e o RabbitMQ `healthy`, o `migrate` concluído e a `api` e o `worker` de pé.
+espera o Postgres, o RabbitMQ, a `api` e o `worker` `healthy` e o `migrate` concluído (ver [Telemetria](#telemetria)).
 Mudou código, rode de novo: não há hot reload.
 
 O `serve` e o `work` declaram a topologia ao subir: a fila `MESSAGES_QUEUE` e a
@@ -176,7 +178,7 @@ fica aguardando mensagens. Para publicar, veja [Direct messages](#direct-message
 mostra o `worker` consumindo.
 
 O binário tem um subcomando por papel (`dispatcher serve`, `dispatcher work`,
-`dispatcher migrate`, `dispatcher instance-key`, `dispatcher rotate-credentials`); sem subcomando, imprime o uso e sai com 2. A config vem só do ambiente: faltando variável
+`dispatcher migrate`, `dispatcher instance-key`, `dispatcher rotate-credentials`, `dispatcher healthcheck`); sem subcomando, imprime o uso e sai com 2. A config vem só do ambiente: faltando variável
 obrigatória, o boot falha listando todas. O log sai em JSON no stdout (`slog`), sem o corpo da mensagem.
 No SIGTERM, o `work` para de consumir, termina as chamadas ao Provider em andamento, grava o
 desfecho e sai dentro dos 30 s do Compose (ver [Direct messages](#direct-messages)).
@@ -620,6 +622,45 @@ falha com `PRECONDITION_FAILED`, como num volume de antes do delayed retry e do
 docker compose -f compose.yml -f compose.dev.yml down -v
 ```
 
+### Telemetria
+
+O `serve` e o `work` abrem, além da API, uma porta interna em `TELEMETRY_ADDR` (padrão
+`:9090`), sem autenticação, com só duas rotas: `GET /metrics` e `GET /health`. Ela abre antes
+de tudo no boot e fecha por último, e um endereço que o `net.Listen` recusa faz o processo não
+subir. Os subcomandos one-shot (`migrate`, `instance-key`, `rotate-credentials` e `healthcheck`)
+não a abrem. Não é rota da API: na porta 8080, `/metrics` e `/health` respondem 404.
+
+- **`/metrics`**: formato Prometheus (pull), com os collectors de runtime Go e de processo e
+  `dispatcher_build_info{version="<versão do binário>"} 1`.
+- **`/health`**: readiness, com as checagens abaixo, em sequência, cada uma com 1 s de
+  timeout. Responde `200 {"status":"ok"}` ou `503 {"status":"unavailable","failing":["postgres"]}`,
+  com os nomes das que falham nessa ordem e sem o texto do erro (a causa vai no log da própria falha).
+
+| Processo | Checagem | Nome em `failing` |
+|---|---|---|
+| `serve` | ping no Postgres | `postgres` |
+| `serve` | conexão de publish com o broker; caída, o health tenta reabri-la | `broker` |
+| `work` | ping no Postgres | `postgres` |
+| `work` | consumer ativo: desligado no job de partições do boot, na pausa por pane de Postgres e depois do SIGTERM | `consumer` |
+
+O `dispatcher healthcheck` faz `GET http://127.0.0.1:<porta do TELEMETRY_ADDR>/health`, com 3 s
+de timeout, e sai com 0 no 200 e com 1 em qualquer outro caso, sem imprimir nada. Só lê o
+`TELEMETRY_ADDR`. É o `healthcheck` de `api` e `worker` no `compose.yml`, em forma exec
+(`interval` 10 s, `timeout` 5 s, `retries` 3, `start_period` 30 s, `start_interval` 2 s), e o
+`up --wait` espera os dois `healthy`. O `start_interval` exige **Docker Engine 25** ou mais novo.
+O Compose não reinicia um container `unhealthy`: o estado só informa.
+
+O `compose.yml` nunca publica a porta: um Prometheus entra na rede do Compose e raspa
+`api:9090` e cada `worker`. Em dev, o `compose.dev.yml` publica a do `api` em
+`127.0.0.1:9090` e a do `worker` numa porta efêmera do localhost, para não quebrar o
+`--scale worker=N`:
+
+```bash
+curl localhost:9090/metrics
+curl localhost:9090/health
+curl "$(docker compose -f compose.yml -f compose.dev.yml port worker 9090)/health"   # a porta do worker
+```
+
 ### Em produção
 
 O prod usa só o `compose.yml`, com a imagem publicada no GHCR. Ele é seguro por
@@ -628,7 +669,7 @@ padrão:
 - não há senha padrão: o Compose recusa subir sem `POSTGRES_PASSWORD`,
   `RABBITMQ_PASSWORD`, `CREDENTIALS_KEY` e `DISPATCHER_VERSION`, que fixa a versão e impede que um
   `pull` traga uma migration nova sem querer;
-- Postgres e management nunca são publicados no host;
+- Postgres, management e a porta de telemetria nunca são publicados no host;
 - cada serviço do dispatcher recebe só as variáveis que lê, declaradas no `compose.yml`:
   as senhas da infra ficam no Postgres e no RabbitMQ, e a `CREDENTIALS_KEY` só na `api` e no
   `worker`;
@@ -714,7 +755,8 @@ O Go do `Makefile` roda em container `golang:1.27`, fora da rede do host. Só o
 `make test-integration` entra na rede do Compose, com o `.env` (se existir) e as
 URLs que o `compose.yml` monta (ou as do `.env`, se definidas). Ele não usa as
 portas publicadas: dois `make up` ao mesmo tempo (worktrees paralelos) só precisam de
-`API_PORT`, `BROKER_PORT`, `POSTGRES_PORT` e `RABBITMQ_MANAGEMENT_PORT` diferentes em cada um.
+`API_PORT`, `BROKER_PORT`, `POSTGRES_PORT` e `RABBITMQ_MANAGEMENT_PORT` diferentes em cada um,
+e só um deles por vez publica a telemetria do `api`, fixa em `127.0.0.1:9090`.
 
 ---
 
@@ -788,6 +830,7 @@ Crie uma pasta em `internal/providers/brokers/<nome>/` implementando as interfac
 | `RABBITMQ_BROKER_URL` | Opcional: sobrescreve a URL do RabbitMQ que o `compose.yml` monta (`amqp://app:<senha>@rabbitmq:5672/`). Obrigatória no `serve` e no `work` fora do Compose |
 | `MESSAGES_QUEUE` | Nome da fila em que o `serve` publica e que o `work` consome (padrão `messages`); a dead-letter é `<MESSAGES_QUEUE>.dead` |
 | `HISTORY_RETENTION_DAYS` | Dias de histórico, só no `work`: inteiro ≥ 1, padrão `30`; vazia vale o padrão, e um valor inválido faz o `work` não subir. O `work` apaga a cada hora o que passou dela; disco em [Direct messages](#direct-messages) |
+| `TELEMETRY_ADDR` | Endereço da porta interna de `/metrics` e `/health` no `serve` e no `work` (padrão `:9090`). O `compose.yml` nunca a publica; o `healthcheck` lê só ela |
 | `LOG_LEVEL` | Nível do log: `debug`, `info`, `warn` ou `error` (padrão `info`) |
 | `CREDENTIALS_KEY` | Chave de cifragem das credenciais de Channel, 32 bytes em base64 (`openssl rand -base64 32`). Obrigatória no `serve`, no `work`, no `rotate-credentials` e no `compose.yml`; o `make up` usa a de dev. Perdê-la invalida as credenciais gravadas |
 | `CREDENTIALS_KEY_PREVIOUS` | Opcional, só durante a rotação: a chave anterior, tentada quando a atual não decifra e recifrada pelo `rotate-credentials`. Vazia conta como ausente |
