@@ -69,7 +69,7 @@ O `make bench` empilha `-f compose.yml -f compose.dev.yml -f bench/compose.bench
 make bench S=s2 WORKERS=1 WORKER_CPUS=2 WORKER_MEMORY=1g RATE=1000 RUNS=3
 ```
 
-Um alvo só, que chama `bench/run.sh`. `S` é obrigatório. Os demais têm os padrões do perfil de referência ou do cenário ([Cenários](#cenários)): `WORKERS`, `WORKER_CPUS`, `WORKER_MEMORY`, `RUNS` (3), `RATE` (Deliveries/s, nos cenários de chegada), `PRELOAD` (Publications, nos de drenagem) e `PAYLOAD` (`1k`, `64k` ou `1m`). Sem `S`, ou com um valor desconhecido, imprime os cenários e sai com 2.
+Um alvo só, que chama `bench/run.sh`. `S` é obrigatório. Os demais têm os padrões do perfil de referência ou do cenário ([Cenários](#cenários)): `WORKERS`, `WORKER_CPUS`, `WORKER_MEMORY`, `RUNS` (3), `RATE` (Deliveries/s, nos cenários de chegada), `PRELOAD` (Publications, nos de drenagem) e `PAYLOAD` (`1k`, `64k` ou `1m`). No S2, `RATE` tem padrão 1.000, e `WARMUP` e `PLATEAU` encurtam um smoke ([S2](#s2-o-gate)). Sem `S`, ou com um valor desconhecido, imprime os cenários e sai com 2.
 
 ### Uma rodada
 
@@ -108,7 +108,7 @@ Roda por `docker compose exec -T postgres psql -X -U app -d app -v project=bench
 
 ### Resultados
 
-- **Brutos** em `bench/results/<aaaammddThhmmssZ>-<cenário>/run-<n>/`, fora do git (`.gitignore`): `params.txt` (commit, sujo ou não, parâmetros, os valores de `prefetch` e semáforo, e `docker info` com CPUs, memória, sistema e kernel), o summary do k6 em JSON (`handleSummary`), `stats.csv`, `queue.csv`, `limits.txt` (o `docker inspect`) e a saída do `report.sql`. O `summary.txt` fica na pasta do cenário.
+- **Brutos** em `bench/results/<aaaammddThhmmssZ>-<cenário>/run-<n>/`, fora do git (`.gitignore`): `params.txt` (commit, sujo ou não, parâmetros, os valores de `prefetch` e semáforo, e `docker info` com CPUs, memória, sistema e kernel), o summary do k6 em JSON (`handleSummary`), no S2 o `k6.txt`, `stats.csv`, `queue.csv`, `limits.txt` (o `docker inspect`) e a saída do `report.sql`. O `summary.txt` fica na pasta do cenário.
 - **Registro**: `docs/benchmarks/<aaaa-mm-dd>-<cenário>.md`, só para a rodada que muda ou confirma uma decisão, à mão a partir do `summary.txt`. Leva o hardware (o modelo da CPU, escrito à mão, e o `docker info`), o commit, os parâmetros, a tabela de números, as rodadas inválidas e a leitura: qual regra o número aciona e o que muda. O primeiro resultado de cada ticket sempre gera um registro, porque é ele que confirma ou muda a constante.
 - **Cenário de relatório sem regra própria**: o registro traz os números e a leitura. Mudar uma constante ou um atalho com base neles exige uma issue com o registro.
 
@@ -138,7 +138,10 @@ O S1 no Redis é o S1 com o broker trocado, como relatório comparativo.
 ### S2: o gate
 
 - `bench/k6/s2.js`: dois scenarios do k6, `warmup` (2 min) e `plateau` (10 min, `startTime` 2 min), os dois `constant-arrival-rate` a `RATE` Publications/s, cada uma com 1 Recipient × 1 Channel, sem `Idempotency-Key`.
-- Os thresholds do k6 valem só no `plateau`: `dropped_iterations{scenario:plateau}` com `count==0` e `http_req_duration{scenario:plateau,expected_response:true}` com `p(99)<100`. Um threshold violado não interrompe a rodada: o script segue e coleta tudo.
+- Os thresholds do k6 valem só no `plateau`: `dropped_iterations{scenario:plateau}` com `count==0` e `http_req_duration{scenario:plateau,expected_response:true}` com `p(99)<100`. Um threshold violado não interrompe a rodada: o script segue e coleta tudo. O k6 sai com 99 quando um threshold falha, e o `run.sh` aceita esse código (outro código aborta).
+- O `content` tem o tamanho de `PAYLOAD`, como na pré-carga. Cada scenario pré-aloca `RATE`/4 VUs (no mínimo 100), o bastante para 250 ms de requisições em voo, e vai até `RATE` VUs. O k6 perde a iteração enquanto inicia um VU além dos pré-alocados (visto no 2.4.0), então uma API que segura mais de 250 ms de chegada já aparece em `dropped_iterations`. Cada VU custa uns 0,5 MiB no `1k`; uma API que leva mais de 1 s por requisição já reprova o gate, e mais VUs só disputariam a memória do host.
+- `WARMUP` e `PLATEAU`, em segundos (padrão 120 e 600), só encurtam um smoke: o gate vale nos padrões, e o `summary.txt` avisa quando são outros. Com amostras a cada 10 s, um patamar abaixo de uns 40 s fica sem amostra da fila, e o critério da fila reprova.
+- Depois da chegada, o script espera a fila esvaziar, como no S1: a latência das Attempts do patamar só fecha quando todas concluem.
 - Fora do gate, a mesma rodada a 50%, 70% e 90% do teto do S1 (`RATE`) dá a curva de latência, como relatório.
 
 ### Critério do gate
@@ -154,7 +157,8 @@ O S2 roda a 1.000 Deliveries/s numa réplica no perfil de referência. Aprova se
 | API | k6 | p99 do `202` < 100 ms |
 
 - A vazão tem 1% de tolerância porque a contagem por janela corta Attempts nas bordas. A fila estável pega um déficit pequeno: 1% a menos acumula 6.000 mensagens em 10 min.
-- O `summary.txt` traz o veredito de cada critério, por rodada e na mediana.
+- O `summary.txt` traz o veredito de cada critério, por rodada e na mediana. As colunas: `run`, `valid`, `sent` (Deliveries `sent`), `sent_per_s` (a vazão de chegada no patamar), `ready_max` (o maior `messages_ready` da fila nas amostras do patamar, o mesmo intervalo do `report.sql`), `dropped` (o `dropped_iterations` do `plateau`), `p99_ms` (ponta a ponta) e `api_p99_ms` (o p99 do `http_req_duration` do `plateau`, nas respostas esperadas). Depois, um `pass` ou `fail` por critério (`throughput`, `queue`, `open_model`, `e2e`, `api`), e a linha `gate:` com o veredito das medianas e os critérios que reprovam. Valor ausente (sem amostra, sem dado) sai `-` e reprova o critério. A mediana de cada coluna é a das rodadas válidas (uma válida sem o valor faz a mediana da coluna sair `-`), e o veredito da mediana se tira dela. Com menos de 3 rodadas válidas, um aviso lembra que o gate vale na mediana de 3. Um aviso sai quando `sent` difere das Publications que a API aceitou com `202`.
+- O k6 grava, além do summary em JSON, as três leituras do gate em `k6.txt` (`dropped`, `api_p99_ms`, `accepted`), para o script não depender de `jq`. O `report.sql` devolve o patamar em `plateau_from` e `plateau_to` (UTC, `aaaa-mm-ddThh:mm:ssZ`), que filtram o `queue.csv`.
 - O limiar aperta se a folga se mostrar frouxa.
 
 ### Calibração do `prefetch` e do semáforo

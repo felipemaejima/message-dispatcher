@@ -3,7 +3,7 @@ import http from 'k6/http';
 import { check } from 'k6';
 import { randomBytes } from 'k6/crypto';
 import encoding from 'k6/encoding';
-import { setupBench } from './lib.js';
+import { payloadHTML, setupBench } from './lib.js';
 
 export { handleSummary } from './lib.js';
 
@@ -14,10 +14,7 @@ export const options = {
   thresholds: { checks: ['rate==1'] },
 };
 
-// No 1m, o html ocupa o que cabe em 1 MiB menos 4 KiB. Montado uma vez, no init.
-const size = { '1k': 1024, '64k': 65536, '1m': 1048576 - 4096 }[__ENV.PAYLOAD];
-if (!size) throw new Error(`PAYLOAD ${__ENV.PAYLOAD}: use 1k, 64k ou 1m`);
-const html = 'x'.repeat(size);
+const html = payloadHTML(); // uma vez, no init
 
 const url = 'http://rabbitmq:15672/api/exchanges/%2F/amq.default/publish';
 const headers = {
