@@ -96,7 +96,7 @@ message-dispatcher/
 │           ├── channels.go                 # Implementação do port de Channels e a rotação das credenciais
 │           ├── credentials.go              # Cifragem AES-256-GCM das credenciais de Channel
 │           ├── history.go                  # Implementação do port do histórico e a criação das partições
-│           ├── history_reader.go           # Leituras do histórico por id (Publication, Deliveries, Delivery)
+│           ├── history_reader.go           # Leituras do histórico: por id e a listagem por período
 │           ├── keys.go                     # Pool (pgxpool) e implementação do port de chaves
 │           ├── projects.go                 # Implementação do port de Projects
 │           ├── migrations/                 # Migrations SQL embutidas no binário
@@ -501,10 +501,24 @@ curl -H "Authorization: Bearer $project_key" "localhost:8080/v1/deliveries/$deli
 
 **O histórico é eventual**: o `GET` responde 404 até o worker consumir a Publication, e
 também para um `id` inexistente, que não é UUID ou de outro Project. O `occurred_at` é
-opcional (o `occurred_at` da Publication, em RFC 3339 e URL-escaped) e leva a busca direto à
-partição do dia. Sem ele, um `id` publicado de novo na fila com outro `occurred_at` responde
+opcional (o `occurred_at` da Publication, em RFC 3339 e URL-escaped, truncado para
+microssegundos) e leva a busca direto à partição do dia. Sem ele, um `id` publicado de novo na fila com outro `occurred_at` responde
 409 `ambiguous-id`, com os `occurred_at` em `candidates`, para repetir com um deles. O id da
 Delivery deriva do `id` da Publication, então vale o mesmo para `GET /v1/deliveries/{id}`.
+
+Quem gere o Project (chave `manage` ou `admin`; a `publish` recebe 403) varre o histórico
+por período, sobre o `occurred_at` da Publication:
+
+```bash
+curl -H "Authorization: Bearer $project_key" "localhost:8080/v1/deliveries?from=2026-12-27T00:00:00Z&status=failed&channel=email"
+```
+
+`GET /v1/deliveries` devolve a página das Deliveries, por (`occurred_at`, `id`) desc, com o
+item de `GET /v1/publications/{id}/deliveries`. `from` é obrigatório e `to` vale agora por
+padrão (`from` ≤ `occurred_at` < `to`, em RFC 3339). Os filtros `status`, `reason`,
+`channel`, `recipient` (o `external_id`) e `publication` (o id) se combinam por igualdade;
+não há busca pelo valor do Address. Sem `from`, com `from`/`to` fora do RFC 3339, um
+`publication` que não é UUID ou um filtro com NUL: 400 `validation`.
 
 No SIGTERM, ou se a conexão com o broker cair, o `work` para de consumir e não começa
 chamada nova ao Provider; as em andamento terminam (até os 15 s do Resend) e a segunda

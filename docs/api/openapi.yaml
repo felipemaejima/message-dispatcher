@@ -684,6 +684,79 @@ paths:
           $ref: "#/components/responses/Problem"
         "409":
           $ref: "#/components/responses/Problem"
+  /deliveries:
+    get:
+      summary: Lista as Deliveries do Project da chave num periodo, da mais nova para a mais antiga
+      description: |
+        So Project key manage ou admin: publish le pelo id, mas nao varre o historico. O
+        Project e sempre o da chave. Ordem por (occurred_at, id) desc, sobre o occurred_at da
+        Publication. O intervalo e from <= occurred_at < to. Os filtros sao por igualdade,
+        combinados, dentro de (Project, periodo); um valor que nada guarda da pagina vazia. Nao
+        ha busca pelo valor do Address. Item sem as Attempts: leia GET /deliveries/{id}. from
+        ausente, from/to fora do RFC 3339, publication que nao e UUID ou filtro com o caractere
+        NUL: 400 validation. O historico e eventual: a Delivery aparece depois que o worker
+        consome a Publication.
+      security:
+        - bearer: []
+      parameters:
+        - name: from
+          in: query
+          required: true
+          description: Inicio do intervalo, inclusivo
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          description: Fim do intervalo, exclusivo; padrao agora
+          schema:
+            type: string
+            format: date-time
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/DeliveryStatus"
+        - name: reason
+          in: query
+          description: O reason da Delivery failed ou skipped
+          schema:
+            type: string
+        - name: channel
+          in: query
+          description: O nome do Channel
+          schema:
+            type: string
+        - name: recipient
+          in: query
+          description: O external_id do Recipient
+          schema:
+            type: string
+        - name: publication
+          in: query
+          description: O id da Publication
+          schema:
+            type: string
+            format: uuid
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/cursor"
+      responses:
+        "200":
+          description: Pagina das Deliveries
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - properties:
+                      data:
+                        items:
+                          $ref: "#/components/schemas/Delivery"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
   /deliveries/{id}:
     get:
       summary: Le uma Delivery do Project da chave, com as Attempts
@@ -763,7 +836,8 @@ components:
       name: occurred_at
       in: query
       description: |
-        O occurred_at da Publication, em RFC 3339; fora do formato, 400 validation. Opcional:
+        O occurred_at da Publication, em RFC 3339, truncado para microssegundos, a precisao
+        que o historico guarda; fora do formato, 400 validation. Opcional:
         com ele, a busca vai direto a particao do dia; sem ele, um id com mais de um
         occurred_at no Project responde 409 ambiguous-id, com os candidates.
       schema:

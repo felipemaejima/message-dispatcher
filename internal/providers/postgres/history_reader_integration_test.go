@@ -152,3 +152,75 @@ func TestIntegratedSystemReadsADeliveryWithItsAttemptsOnlyInItsProject(t *testin
 		t.Errorf("de outro Project: erro %v, quer ErrNotFound", err)
 	}
 }
+
+// published is a Publication of project at occurredAt with one Delivery per
+// Recipient externalID, by channel, in status (reason when skipped or failed).
+func published(project string, occurredAt time.Time, channel string, status domain.DeliveryStatus, reason domain.DeliveryReason, externalIDs ...string) domain.HistoryBatch {
+	pub := uuid.New()
+	b := domain.HistoryBatch{Publication: &domain.PublicationRecord{Project: project, ID: pub, OccurredAt: occurredAt, Type: "direct_message",
+		RecipientCount: len(externalIDs), ReceivedAt: occurredAt}}
+	for _, e := range externalIDs {
+		b.Deliveries = append(b.Deliveries, domain.DeliveryRecord{ID: domain.DeliveryID(project, pub, "", "e:"+e, channel), OccurredAt: occurredAt,
+			Project: project, PublicationID: pub, Channel: channel, RecipientExternalID: e, Status: status, Reason: reason, At: occurredAt})
+	}
+	return b
+}
+
+func TestWhoManagesTheProjectScansTheDeliveriesOfThePeriodFilteredAndPageByPage(t *testing.T) {
+	history, _ := historyOn(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	tie := published("acme", now, "email", domain.StatusSkipped, domain.MissingAddress, "u1", "u2") // same occurred_at
+	tie.Deliveries[0].Status, tie.Deliveries[0].Reason = domain.StatusSent, ""
+	later := published("acme", now.Add(time.Second), "sms", domain.StatusFailed, "provider_rejected", "u1")
+	recorded(t, history, tie, later,
+		published("acme", now.Add(-time.Hour), "email", domain.StatusSent, "", "u1"),  // before the period
+		published("acme", now.Add(time.Minute), "email", domain.StatusSent, "", "u1"), // at to: excluded
+		published("globex", now, "email", domain.StatusSent, "", "u1"))
+	sent, skipped, failed := tie.Deliveries[0].ID, tie.Deliveries[1].ID, later.Deliveries[0].ID
+	both := []uuid.UUID{sent, skipped}
+	slices.SortFunc(both, func(x, y uuid.UUID) int { return y.Compare(x) })
+	period := ports.DeliveryFilter{Project: "acme", From: now.Add(-time.Minute), To: now.Add(time.Minute)}
+	period.After = ports.DeliveryPosition{OccurredAt: period.To, ID: uuid.Max()}
+	list := func(f ports.DeliveryFilter, limit int) []uuid.UUID {
+		t.Helper()
+		got, err := history.ListDeliveries(ctx, f, limit)
+		if err != nil {
+			t.Fatalf("erro listando %+v: %v", f, err)
+		}
+		ids := []uuid.UUID{}
+		for _, d := range got {
+			ids = append(ids, d.ID)
+		}
+		return ids
+	}
+
+	if got, want := list(period, 10), []uuid.UUID{failed, both[0], both[1]}; !slices.Equal(got, want) {
+		t.Errorf("o período: %v, quer %v", got, want)
+	}
+	first := list(period, 2)
+	next := period
+	next.After = ports.DeliveryPosition{OccurredAt: now, ID: first[1]} // the cursor splits the tie
+	if got := append(first, list(next, 2)...); !slices.Equal(got, []uuid.UUID{failed, both[0], both[1]}) {
+		t.Errorf("de 2 em 2: %v, quer %v", got, []uuid.UUID{failed, both[0], both[1]})
+	}
+	pub := tie.Publication.ID
+	for name, c := range map[string]struct {
+		edit func(*ports.DeliveryFilter)
+		want []uuid.UUID
+	}{
+		"status":         {func(f *ports.DeliveryFilter) { f.Status = domain.StatusSkipped }, []uuid.UUID{skipped}},
+		"reason":         {func(f *ports.DeliveryFilter) { f.Reason = "provider_rejected" }, []uuid.UUID{failed}},
+		"channel":        {func(f *ports.DeliveryFilter) { f.Channel = "sms" }, []uuid.UUID{failed}},
+		"recipient":      {func(f *ports.DeliveryFilter) { f.Recipient = "u1" }, []uuid.UUID{failed, sent}},
+		"publication":    {func(f *ports.DeliveryFilter) { f.Publication = &pub }, both},
+		"status+channel": {func(f *ports.DeliveryFilter) { f.Status, f.Channel = domain.StatusSent, "email" }, []uuid.UUID{sent}},
+		"nada guardado":  {func(f *ports.DeliveryFilter) { f.Channel = "push" }, []uuid.UUID{}},
+	} {
+		f := period
+		c.edit(&f)
+		if got := list(f, 10); !slices.Equal(got, c.want) {
+			t.Errorf("%s: %v, quer %v", name, got, c.want)
+		}
+	}
+}
