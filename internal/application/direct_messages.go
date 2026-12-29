@@ -35,13 +35,14 @@ func NewDirectMessages(history ports.History, projects ports.Projects, channels 
 		retention: time.Duration(retentionDays) * 24 * time.Hour, logger: logger, known: map[string]bool{}}
 }
 
-// route is how a Channel named in content delivers: its Provider and content,
-// or the reason all its Deliveries fail.
+// route is how a Channel named in content delivers: its Provider, the most
+// Attempts it allows and the content, or the reason all its Deliveries fail.
 type route struct {
-	channel  domain.Channel
-	notifier ports.Notifier
-	content  map[string]string
-	refused  domain.DeliveryReason
+	channel     domain.Channel
+	notifier    ports.Notifier
+	maxAttempts int
+	content     map[string]string
+	refused     domain.DeliveryReason
 }
 
 // send is a Delivery left in sending by the first transaction: its row, its
@@ -117,7 +118,7 @@ func (h *DirectMessages) Handle(ctx context.Context, body []byte) domain.Outcome
 				d.Status, d.Reason = domain.StatusSkipped, domain.RecipientNotFound
 			case !hasAddress:
 				d.Status, d.Reason = domain.StatusSkipped, domain.MissingAddress
-			case state.AttemptCount >= domain.MaxAttempts:
+			case state.AttemptCount >= rt.maxAttempts:
 				d.Status, d.Reason = domain.StatusFailed, domain.AttemptsExhausted
 			default:
 				d.Status, d.Address = domain.StatusSending, address
@@ -134,6 +135,7 @@ func (h *DirectMessages) Handle(ctx context.Context, body []byte) domain.Outcome
 	if err := h.history.Record(db, first); err != nil {
 		return h.failed(m, err)
 	}
+	h.logExhausted(m, first.Deliveries)
 	if len(sends) == 0 {
 		return domain.Ack
 	}
@@ -151,7 +153,7 @@ func (h *DirectMessages) Handle(ctx context.Context, body []byte) domain.Outcome
 				// The call in flight outlives the cancellation, bounded by the adapter's timeout.
 				providerID, err := rt.notifier.Send(db, config, s.outbound)
 				s.attempt.Duration = time.Since(start)
-				outcome(s, providerID, err)
+				outcome(s, rt.maxAttempts, providerID, err)
 			}
 		})
 	}
@@ -159,11 +161,11 @@ func (h *DirectMessages) Handle(ctx context.Context, body []byte) domain.Outcome
 
 	// ponytail: Attempt gravada para a Publication inteira antes do envio; gravar por trecho se o desligamento no meio de Publications grandes pesar.
 	var second domain.HistoryBatch
-	unsent := false
+	out := domain.Ack
 	for _, list := range sends {
 		for _, s := range list {
 			if !s.done {
-				unsent = true
+				out = domain.Prevail(out, domain.Requeue)
 				continue
 			}
 			second.Deliveries = append(second.Deliveries, s.delivery)
@@ -175,16 +177,36 @@ func (h *DirectMessages) Handle(ctx context.Context, body []byte) domain.Outcome
 			return h.failed(m, err)
 		}
 	}
-	if unsent {
-		return domain.Requeue
+	h.logExhausted(m, second.Deliveries)
+	for _, d := range second.Deliveries {
+		if d.Status == domain.StatusRetrying {
+			out = domain.Prevail(out, domain.RetryAttempt(d.AttemptCount))
+			h.logger.Info("delivery retrying", deliveryAttrs(m, d)...)
+		}
 	}
-	return domain.Ack
+	return out
+}
+
+// logExhausted warns of each recorded Delivery that ran out of Attempts.
+func (h *DirectMessages) logExhausted(m domain.DirectMessage, recorded []domain.DeliveryRecord) {
+	for _, d := range recorded {
+		if d.Reason == domain.AttemptsExhausted {
+			h.logger.Warn("delivery failed", append(deliveryAttrs(m, d), "reason", d.Reason)...)
+		}
+	}
+}
+
+// deliveryAttrs is the project and id of m and d's id, Channel and Attempt
+// count, as log attributes: never the Recipient.
+func deliveryAttrs(m domain.DirectMessage, d domain.DeliveryRecord) []any {
+	return append(logAttrs(m), "delivery_id", d.ID.String(), "channel", d.Channel, "attempt", d.AttemptCount)
 }
 
 // outcome applies a Send's result to its Attempt and Delivery: any error not a
-// *domain.ProviderError counts as transient, and until delivery-guarantees a
-// transient or rate_limited Attempt ends the Delivery attempts_exhausted.
-func outcome(s *send, providerID string, err error) {
+// *domain.ProviderError counts as transient, and a transient or rate_limited
+// Attempt leaves the Delivery retrying, or failed attempts_exhausted on the
+// last of maxAttempts.
+func outcome(s *send, maxAttempts int, providerID string, err error) {
 	s.done = true
 	s.delivery.At = now()
 	if err == nil {
@@ -195,9 +217,13 @@ func outcome(s *send, providerID string, err error) {
 	perr := &domain.ProviderError{Class: domain.ClassTransient, Message: err.Error()}
 	errors.As(err, &perr)
 	s.attempt.Result, s.attempt.HTTPStatus, s.attempt.ProviderCode, s.attempt.Error = domain.AttemptResult(perr.Class), perr.HTTPStatus, perr.Code, perr.Message
-	s.delivery.Status, s.delivery.Reason = domain.StatusFailed, domain.AttemptsExhausted
-	if perr.Class == domain.ClassPermanent {
-		s.delivery.Reason = domain.ProviderRejected
+	switch {
+	case perr.Class == domain.ClassPermanent:
+		s.delivery.Status, s.delivery.Reason = domain.StatusFailed, domain.ProviderRejected
+	case s.delivery.AttemptCount >= maxAttempts:
+		s.delivery.Status, s.delivery.Reason = domain.StatusFailed, domain.AttemptsExhausted
+	default:
+		s.delivery.Status = domain.StatusRetrying
 	}
 }
 
@@ -216,12 +242,17 @@ func (h *DirectMessages) routes(ctx context.Context, m domain.DirectMessage, nam
 			routes[name] = route{refused: domain.ChannelNotConfigured}
 			continue
 		}
-		content, ok := notifier.Fields().CheckContent(m.Content[name])
+		fields := notifier.Fields()
+		content, ok := fields.CheckContent(m.Content[name])
 		if !ok {
 			routes[name] = route{channel: ch, refused: domain.InvalidContent}
 			continue
 		}
-		routes[name] = route{channel: ch, notifier: notifier, content: content}
+		rt := route{channel: ch, notifier: notifier, maxAttempts: fields.MaxAttempts, content: content}
+		if rt.maxAttempts == 0 {
+			rt.maxAttempts = domain.MaxAttempts
+		}
+		routes[name] = rt
 	}
 	return routes, nil
 }

@@ -144,7 +144,8 @@ func RetryAttempt(n int) Outcome { return Outcome{Kind: OutcomeRetry, Cause: Cau
 
 func DeadLetter(reason Reason) Outcome { return Outcome{Kind: OutcomeDeadLetter, Reason: reason} }
 
-// strength orders the outcomes a round can mix; a dead-letter never mixes.
+// strength orders the outcomes a round can mix; a dead-letter is decided
+// before any Delivery, so it never mixes.
 func (o Outcome) strength() int {
 	switch {
 	case o == RetryPostgres:

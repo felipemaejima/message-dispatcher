@@ -20,6 +20,7 @@ import (
 
 	"github.com/felipemaejima/message-dispatcher/internal/application"
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
+	"github.com/felipemaejima/message-dispatcher/internal/ports"
 	"github.com/felipemaejima/message-dispatcher/internal/ports/portstest"
 	httpapi "github.com/felipemaejima/message-dispatcher/internal/providers/http"
 	"github.com/felipemaejima/message-dispatcher/internal/providers/postgres"
@@ -431,5 +432,32 @@ func TestOperatorWithFakeProviderEnabledTrueHasTheFakeProvider(t *testing.T) {
 
 	if !slices.Equal(got, []string{"fake", "resend"}) {
 		t.Errorf("providers %v, want [fake resend]", got)
+	}
+}
+
+// allowing is a Provider that declares only the most Attempts it allows.
+type allowing int
+
+func (a allowing) Fields() domain.ProviderFields           { return domain.ProviderFields{MaxAttempts: int(a)} }
+func (allowing) ValidateChannel(_, _ map[string]any) error { return nil }
+func (allowing) Send(context.Context, domain.ChannelConfig, domain.OutboundDelivery) (string, error) {
+	return "", nil
+}
+
+func TestOperatorBootingWithAProviderAllowingAttemptsOutOf0To8IsRefused(t *testing.T) {
+	for _, n := range []int{9, -1} {
+		err := checkProviders(map[string]ports.Notifier{"resend": allowing(0), "slow": allowing(n)})
+
+		if err == nil || !strings.Contains(err.Error(), "slow") {
+			t.Errorf("MaxAttempts %d: error %v, want one naming the Provider", n, err)
+		}
+	}
+	for _, n := range []int{0, 1, 8} {
+		if err := checkProviders(map[string]ports.Notifier{"slow": allowing(n)}); err != nil {
+			t.Errorf("MaxAttempts %d: error %v, want nil", n, err)
+		}
+	}
+	if err := checkProviders(notifiers(env(map[string]string{"FAKE_PROVIDER_ENABLED": "true"}))); err != nil {
+		t.Errorf("resend and fake: error %v, want nil", err)
 	}
 }
