@@ -45,6 +45,16 @@ expect "um passo alem do limite e o dado ausente reprovam" \
 median pass pass fail fail fail
 gate: reprovado (open_model e2e api)'
 
+expect "uma rodada valida sem o dado tira o criterio da mediana" \
+'1 yes 600000 995 10 0 400 9 600000
+2 yes 600000 995 10 0 - 9 600000
+3 yes 600000 995 10 0 450 9 600000' \
+'1 pass pass pass pass pass
+2 pass pass pass fail pass
+3 pass pass pass pass pass
+median pass pass pass fail pass
+gate: reprovado (e2e)'
+
 expect "sem rodada valida, a mediana reprova tudo" \
 '1 no 0 - - - - - 0' \
 '1 fail fail fail fail fail

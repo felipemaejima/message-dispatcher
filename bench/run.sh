@@ -107,7 +107,7 @@ for n in $(seq 1 "$RUNS"); do
   echo "-- fim" >>"$out/limits.txt"; workers >>"$out/limits.txt"
   valid=yes; awk '/^-- fim/ {f = 1; next} f && ($4 != "false" || $5 != 0) {bad = 1} END {exit bad}' "$out/limits.txt" || valid=no
   plateau=(); if [ "$S" = s2 ]; then plateau=(-v warmup="$WARMUP" -v duration="$PLATEAU"); fi
-  "${C[@]}" exec -T postgres psql -X -U app -d app -v project=bench "${plateau[@]}" <bench/sql/report.sql >"$out/report.txt"
+  "${C[@]}" exec -T postgres psql -X -U app -d app -v project=bench ${plateau[@]+"${plateau[@]}"} <bench/sql/report.sql >"$out/report.txt"
   v() { sed -n "s/^$1=//p" "$out/report.txt"; }
   if [ "$S" = s1 ]; then
     echo "$n $valid $(v sent) $(v drain_s) $(v sent_per_s)" >>"$dir/rows"
@@ -128,6 +128,7 @@ if [ "$S" = s2 ]; then
     awk -v rate="$RATE" -f bench/gate.awk "$dir/rows"
     [ "$WARMUP $PLATEAU" = "120 600" ] ||
       echo "aviso: WARMUP=$WARMUP PLATEAU=$PLATEAU encurtam o S2; o gate so vale com 120 e 600"
+    awk '$2 == "yes" {n++} END {if (n < 3) printf "aviso: %d rodada(s) valida(s); o gate vale na mediana de 3\n", n}' "$dir/rows"
     awk '$3 != $9 {printf "aviso: a rodada %s tem %s Deliveries sent de %s Publications aceitas (202)\n", $1, $3, $9}' "$dir/rows"
   } | tee "$dir/summary.txt"
   rm "$dir/rows"; exit

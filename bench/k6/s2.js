@@ -11,10 +11,12 @@ if (!(rate > 0) || !(warmup >= 0) || !(plateau > 0)) {
   throw new Error(`RATE ${__ENV.RATE}, WARMUP ${__ENV.WARMUP}, PLATEAU ${__ENV.PLATEAU}: use numeros positivos`);
 }
 
-// Ate RATE VUs: uma API que leva mais de 1 s por requisicao ja reprova o gate.
+// O k6 perde a iteracao enquanto inicia um VU alem dos pre-alocados: RATE/4 cobrem 250 ms de requisicoes em voo
+// (uns 0,5 MiB por VU). Ate RATE VUs: uma API que leva mais de 1 s por requisicao ja reprova o gate.
+const vus = Math.max(100, Math.ceil(rate / 4));
 const arrival = (start, duration) => ({
   executor: 'constant-arrival-rate', rate, timeUnit: '1s', startTime: `${start}s`, duration: `${duration}s`,
-  preAllocatedVUs: 100, maxVUs: Math.max(100, rate),
+  preAllocatedVUs: vus, maxVUs: Math.max(vus, rate),
 });
 
 // Os thresholds valem so no plateau e nao interrompem a rodada (sem abortOnFail).

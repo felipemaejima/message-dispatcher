@@ -13,8 +13,8 @@ function verdict(c, x) { # criterio c (coluna do rows) sobre o valor x; ausente 
   return x < 100 ? "pass" : "fail"                      # API: p99 do 202 < 100 ms
 }
 
-function median(c,   n, i, j, t, a) { # das rodadas validas com valor na coluna c
-  for (i = 1; i <= rows; i++) if (valid[i] && v[i, c] != "-") a[++n] = v[i, c] + 0
+function median(c,   n, i, j, t, a) { # das rodadas validas; uma valida sem o valor da -
+  for (i = 1; i <= rows; i++) if (valid[i]) { if (v[i, c] == "-") return "-"; a[++n] = v[i, c] + 0 }
   if (!n) return "-"
   for (i = 2; i <= n; i++) for (j = i; j > 1 && a[j - 1] > a[j]; j--) { t = a[j]; a[j] = a[j - 1]; a[j - 1] = t }
   return n % 2 ? a[(n + 1) / 2] : (a[n / 2] + a[n / 2 + 1]) / 2
