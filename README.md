@@ -867,25 +867,30 @@ make bench S=s1                                  # 3 rodadas do S1 no perfil de 
 make bench S=s1 RUNS=1 PRELOAD=5000              # um smoke curto
 make bench S=s2                                  # o gate: 3 rodadas a 1.000/s, 2 min de aquecimento e 10 min de patamar
 make bench S=s2 RUNS=1 RATE=150 WARMUP=20 PLATEAU=60   # um smoke curto do S2 (não vale como gate)
+make bench S=s1 INDEXES=pk                       # o S1 sem os três índices secundários de deliveries (o custo deles)
+make bench S=s8 RATE=900                         # o Postgres sob carga longa, a 90% do teto do S1 (uns 85 min por rodada)
+make bench S=s9                                  # as contagens de GET /v1/publications/{id} com 2M Deliveries
 ```
 
 | Parâmetro | Padrão | O quê |
 |---|---|---|
-| `S` | obrigatório | o cenário: `s1` (Direct message, drenagem) ou `s2` (Direct message, chegada pela API: o gate). Sem `S`, ou com um desconhecido, lista os cenários e sai com 2 |
+| `S` | obrigatório | o cenário: `s1` (Direct message, drenagem), `s2` (Direct message, chegada pela API: o gate), `s8` (o Postgres sob carga longa) ou `s9` (as contagens de uma Publication de 2M Deliveries). Sem `S`, ou com um desconhecido, lista os cenários e sai com 2 |
 | `WORKERS` | 1 | réplicas do `worker` |
 | `WORKER_CPUS` | 2 | vCPUs de cada réplica (`cpus`) |
 | `WORKER_MEMORY` | `1g` | memória de cada réplica (`mem_limit`) |
 | `RUNS` | 3 | rodadas, cada uma do zero; vale a mediana das válidas |
 | `PRELOAD` | 300.000 × `WORKERS` (2.000 × `WORKERS` no `1m`) | Publications pré-carregadas, nos cenários de drenagem |
 | `PAYLOAD` | `1k` | o tamanho do `content`: `1k`, `64k` ou `1m` |
-| `RATE` | 1.000 no S2 | Deliveries/s, nos cenários de chegada (a partir do S2) |
-| `WARMUP` / `PLATEAU` | 120 / 600 | segundos de aquecimento e de patamar do S2; outros valores só encurtam um smoke, e o `summary.txt` avisa |
+| `RATE` | 1.000 no S2; obrigatório no S8 | Deliveries/s, nos cenários de chegada (a partir do S2). No S8, 90% do teto do S1, e a semente tem `RATE` × 86.400 chaves |
+| `WARMUP` / `PLATEAU` | 120 / 600 (3.900 de patamar no S8) | segundos de aquecimento e de patamar do S2 e do S8; outros valores só encurtam um smoke, e o `summary.txt` avisa |
+| `INDEXES` | `all` | `pk` apaga os três índices secundários de `deliveries` depois do `migrate`, para medir o custo deles na inserção (no S1) |
 
 - **Projeto à parte**: o bench sobe `compose.yml`, `compose.dev.yml` e `bench/compose.bench.yml` com `-p dispatcher-bench`, com rede e volumes próprios, e não publica nenhuma porta. Ele roda com ou sem o `make up` no ar e nunca toca os dados dele; ao sair, derruba o próprio projeto com `down -v`. O build regrava a imagem `ghcr.io/felipemaejima/message-dispatcher:dev`, a mesma do `make up`. Exige **Docker Compose 2.24** ou mais novo (o `!reset` do overlay).
 - **Carga no host**: o bench ocupa a máquina por dezenas de minutos, e outra carga no host distorce a medida.
-- **Uma rodada**: sobe o projeto do zero com o `worker` em 0, cria a Instance key, monta o Project `bench` pela API, pré-carrega a fila pelo k6 (`grafana/k6:2.4.0`, pelo endpoint de publish do management), sobe as réplicas, confere os limites delas (um `cpus` ou `mem_limit` diferente do pedido aborta) e amostra `docker stats` e a fila a cada 10 s até ela esvaziar. No S2, as réplicas sobem junto com o projeto, o k6 publica Direct messages em `POST /v1/direct-messages` a `RATE`/s (aquecimento e patamar, `constant-arrival-rate`) e o script espera a fila esvaziar; um threshold do k6 violado não interrompe a rodada. Um `worker` com OOM ou restart marca a rodada como inválida. O `bench/sql/report.sql` calcula a vazão pelo histórico.
-- **Brutos** em `bench/results/<aaaammddThhmmssZ>-<cenário>/` (fora do git): o `summary.txt`, com a tabela por rodada e a mediana, e por rodada `params.txt`, `k6-summary.json` (no S2, também o `k6.txt`), `stats.csv`, `queue.csv`, `limits.txt` e `report.txt`. O S1 avisa quando a drenagem dura menos de 2 min: aumente o `PRELOAD`.
+- **Uma rodada**: sobe o projeto do zero com o `worker` em 0, cria a Instance key, monta o Project `bench` pela API, pré-carrega a fila pelo k6 (`grafana/k6:2.4.0`, pelo endpoint de publish do management), sobe as réplicas, confere os limites delas (um `cpus` ou `mem_limit` diferente do pedido aborta) e amostra `docker stats` e a fila a cada 10 s até ela esvaziar. No S2, as réplicas sobem junto com o projeto, o k6 publica Direct messages em `POST /v1/direct-messages` a `RATE`/s (aquecimento e patamar, `constant-arrival-rate`) e o script espera a fila esvaziar; um threshold do k6 violado não interrompe a rodada. No S8, depois do boot do `worker`, o `bench/sql/s8-seed.sql` semeia `RATE` × 86.400 chaves de idempotência vencidas (um Project `bench-seed` próprio), e o k6 faz o S2 com um `Idempotency-Key` novo em cada `POST` até o primeiro tick do job horário (uma hora depois do boot) cair no patamar; o script espera o `DELETE` das chaves terminar antes do relatório, e aborta se a semente empurrar o patamar para depois do tick. No S9, o `bench/sql/s9-seed.sql` semeia uma Publication do Project `bench` com 2M Deliveries, o script liga o `auto_explain` e o k6 faz 20 `GET /v1/publications/{id}` em sequência. Um `worker` com OOM ou restart marca a rodada como inválida. O `bench/sql/report.sql` calcula a vazão pelo histórico.
+- **Brutos** em `bench/results/<aaaammddThhmmssZ>-<cenário>/` (fora do git): o `summary.txt`, com a tabela por rodada e a mediana, e por rodada `params.txt`, `k6-summary.json` (no S2, S8 e S9, também o `k6.txt`), `stats.csv`, `queue.csv`, `limits.txt` e `report.txt` (no S8, com as medidas do `bench/sql/s8-report.sql`). O S8 e o S9 gravam também `seed.txt` (a duração da semente), e o S8 o `worker.log`, o S9 o `postgres.log`, de onde sai o plano. O S1 avisa quando a drenagem dura menos de 2 min: aumente o `PRELOAD`.
 - **Gate**: 1.000 Deliveries `sent`/s por réplica, medido no S2 (a vazão, a fila estável, o `dropped_iterations` 0, o p99 ponta a ponta < 1 s e o p99 da API < 100 ms; ver o [critério](docs/specs/benchmark.md#critério-do-gate)). O `summary.txt` do S2 traz `sent`, `sent_per_s`, `ready_max`, `dropped`, `p99_ms` e `api_p99_ms` por rodada e na mediana das válidas, um `pass`/`fail` por critério (`throughput`, `queue`, `open_model`, `e2e`, `api`) e a linha `gate: aprovado` ou `gate: reprovado (<critérios>)`. Valor ausente sai `-` e reprova.
+- **S8 e S9**: o `summary.txt` do S8 traz, por rodada e na mediana, a vazão, o p99 da API no patamar, no minuto do tick e no resto, o `DELETE` das chaves vencidas (tempo e linhas), o WAL por Delivery, o tamanho dos índices e as tuplas mortas e a taxa HOT de `deliveries` e `attempts` ([S8](docs/specs/benchmark.md#s8-e-s9)). O do S9 traz os `GET` conferidos, o p50 e o p99, e o plano da contagem que o `auto_explain` registrou.
 - **Registros**: a rodada que muda ou confirma uma decisão vira um registro em `docs/benchmarks/<aaaa-mm-dd>-<cenário>.md`, escrito à mão a partir do `summary.txt`, com o hardware, o commit, os parâmetros, os números e a leitura.
 
 ---

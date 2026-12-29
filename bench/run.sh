@@ -6,13 +6,22 @@ export LC_ALL=C # awk, sort e docker stats sem o locale de quem roda
 cd "$(dirname "$0")/.."
 
 scenarios="  s1  Direct message, drenagem (PRELOAD 300000 x WORKERS)
-  s2  Direct message, chegada pela API: o gate (RATE 1000, WARMUP 120 s, PLATEAU 600 s)"
+  s2  Direct message, chegada pela API: o gate (RATE 1000, WARMUP 120 s, PLATEAU 600 s)
+  s8  Postgres sob carga longa: o S2 com Idempotency-Key (RATE obrigatorio, 90% do teto do S1; PLATEAU 3900 s)
+  s9  GET /v1/publications/{id} de uma Publication com 2M Deliveries
+  INDEXES=pk em qualquer cenario: sem os tres indices secundarios de deliveries (o custo dos indices, no S1)"
 case "${S:-}" in
-  s1|s2) ;;
-  *) echo "uso: make bench S=<cenario> [WORKERS= WORKER_CPUS= WORKER_MEMORY= RUNS= RATE= PRELOAD= PAYLOAD= WARMUP= PLATEAU=]" >&2
+  s1|s2|s8|s9) ;;
+  *) echo "uso: make bench S=<cenario> [WORKERS= WORKER_CPUS= WORKER_MEMORY= RUNS= RATE= PRELOAD= PAYLOAD= WARMUP= PLATEAU= INDEXES=]" >&2
      echo "cenarios:" >&2; echo "$scenarios" >&2; exit 2 ;;
 esac
 
+if [ "$S" = s8 ]; then
+  [ -n "${RATE:-}" ] || { echo "o S8 pede RATE: 90% do teto do S1 medido" >&2; exit 2; }
+  PLATEAU=${PLATEAU:-3900}
+fi
+INDEXES=${INDEXES:-all}
+case "$INDEXES" in all|pk) ;; *) echo "INDEXES $INDEXES: use all ou pk" >&2; exit 2 ;; esac
 export WORKERS=${WORKERS:-1} WORKER_CPUS=${WORKER_CPUS:-2} WORKER_MEMORY=${WORKER_MEMORY:-1g}
 export RUNS=${RUNS:-3} RATE=${RATE:-} PAYLOAD=${PAYLOAD:-1k} WARMUP=${WARMUP:-120} PLATEAU=${PLATEAU:-600}
 if [ "$S" = s2 ]; then RATE=${RATE:-1000}; fi
@@ -28,6 +37,12 @@ trap '[ -z "$spid" ] || kill "$spid" 2>/dev/null; "${C[@]}" --profile bench down
 
 dir=bench/results/$(date -u +%Y%m%dT%H%M%SZ)-$S
 mkdir -p "$dir" # antes do primeiro run: senao o Docker cria bench/results como root
+
+psql1() { "${C[@]}" exec -T postgres psql -X -q -tA -U app -d app -c "$1"; } # um valor
+
+boot_log_time() { # a hora da primeira linha partitions maintained no log dos workers (o boot do primeiro)
+  "${C[@]}" logs --no-color --no-log-prefix worker | sed -n 's/^{"time":"\([^"]*\)".*"msg":"partitions maintained".*/\1/p' | sort | head -n1
+}
 
 depth() { # mensagens da fila, prontas e nao confirmadas
   "${C[@]}" exec -T rabbitmq rabbitmqctl -q list_queues --no-table-headers name messages | awk -v q="$QUEUE" '$1 == q {print $2}'
@@ -67,6 +82,7 @@ for n in $(seq 1 "$RUNS"); do
   {
     echo "commit=$(git rev-parse HEAD) dirty=$([ -n "$(git status --porcelain)" ] && echo yes || echo no)"
     echo "S=$S WORKERS=$WORKERS WORKER_CPUS=$WORKER_CPUS WORKER_MEMORY=$WORKER_MEMORY RUNS=$RUNS RATE=$RATE PRELOAD=$PRELOAD PAYLOAD=$PAYLOAD QUEUE=$QUEUE WARMUP=$WARMUP PLATEAU=$PLATEAU"
+    echo "INDEXES=$INDEXES"
     echo "prefetch=$(sed -n 's/^const prefetch = //p' internal/providers/brokers/rabbitmq/broker.go)" \
       "channelSlots=$(sed -n 's/^const channelSlots = //p' internal/application/channel_cache.go)"
     docker info --format 'docker: NCPU={{.NCPU}} MemTotal={{.MemTotal}} OS={{.OperatingSystem}} Kernel={{.KernelVersion}}'
@@ -76,8 +92,11 @@ for n in $(seq 1 "$RUNS"); do
   "${C[@]}" --profile bench down -v --remove-orphans
   # Drenagem: o worker sobe depois da pre-carga. Chegada: ja com as replicas.
   "${C[@]}" up -d --build --wait --scale worker="$([ "$S" = s1 ] && echo 0 || echo "$WORKERS")"
-  if [ "$S" = s2 ]; then check_limits; fi
+  if [ "$S" != s1 ]; then check_limits; fi
   "${C[@]}" exec -T postgres psql -X -q -U app -d app -c 'CREATE EXTENSION IF NOT EXISTS pg_stat_statements'
+  if [ "$INDEXES" = pk ]; then # o custo dos indices: no pai, as particoes nascem sem eles
+    "${C[@]}" exec -T postgres psql -X -q -U app -d app -c 'DROP INDEX deliveries_publication, deliveries_recipient, deliveries_period'
+  fi
   export INSTANCE_KEY; INSTANCE_KEY=$("${C[@]}" run --rm -T migrate instance-key create 2>/dev/null)
 
   (while :; do next=$((SECONDS + 10)); sample || true; sleep $((next > SECONDS ? next - SECONDS : 0)); done) &
@@ -94,6 +113,27 @@ for n in $(seq 1 "$RUNS"); do
 
     "${C[@]}" up -d --no-build --no-deps --no-recreate --wait --scale worker="$WORKERS" worker
     check_limits
+  elif [ "$S" = s8 ]; then
+    # O job horario conta do boot do worker: o tick e a linha partitions maintained do boot + 1 h.
+    for _ in $(seq 30); do boot=$(boot_log_time); [ -n "$boot" ] && break; sleep 1; done
+    [ -n "$boot" ] || { echo "sem a linha partitions maintained do boot no log do worker" >&2; exit 1; }
+    export TICK_AT=$(($(date -d "$boot" +%s%3N) + 3600000))
+    t=$SECONDS
+    "${C[@]}" exec -T postgres psql -X -q -U app -d app -v rate="$RATE" <bench/sql/s8-seed.sql
+    echo "seed_s=$((SECONDS - t)) seed_rows=$((RATE * 86400)) seed_bytes=$(psql1 "SELECT pg_total_relation_size('idempotency_keys')")" | tee "$out/seed.txt"
+    psql1 'SELECT pg_stat_statements_reset()' >/dev/null
+    lsn0=$(psql1 'SELECT pg_current_wal_lsn()')
+    (($(date +%s%3N) + (WARMUP + 10) * 1000 < TICK_AT)) || {
+      echo "a semente levou demais: o tick ($(date -d @$((TICK_AT / 1000)) -u +%TZ)) cairia antes do patamar" >&2; exit 1; }
+    "${k6[@]}" -e RATE -e WARMUP -e PLATEAU -e TICK_AT k6 run -q --include-system-env-vars /bench/k6/s8.js || [ $? = 99 ]
+  elif [ "$S" = s9 ]; then
+    export PUBLICATION; PUBLICATION=$(cat /proc/sys/kernel/random/uuid)
+    t=$SECONDS
+    "${C[@]}" exec -T postgres psql -X -q -U app -d app -v publication="$PUBLICATION" <bench/sql/s9-seed.sql
+    echo "seed_s=$((SECONDS - t))" | tee "$out/seed.txt"
+    "${C[@]}" exec -T postgres psql -X -q -U app -d app -c 'ALTER SYSTEM SET auto_explain.log_min_duration = 0' \
+      -c 'ALTER SYSTEM SET auto_explain.log_analyze = on' -c 'SELECT pg_reload_conf()' >/dev/null
+    "${k6[@]}" -e PUBLICATION k6 run -q --include-system-env-vars /bench/k6/s9.js
   else
     # Threshold violado sai com 99 e nao interrompe a rodada; outro codigo aborta.
     "${k6[@]}" -e RATE -e WARMUP -e PLATEAU k6 run -q --include-system-env-vars /bench/k6/s2.js || [ $? = 99 ]
@@ -103,17 +143,34 @@ for n in $(seq 1 "$RUNS"); do
   while [ "$(depth)" != 0 ]; do sleep 10; done
   kill "$spid"; wait "$spid" 2>/dev/null || true; spid=
   sample
+  if [ "$S" = s8 ]; then
+    # O tick ja passou: o relatorio espera o fim do DELETE, a linha partitions maintained com chaves apagadas.
+    if (($(date +%s%3N) >= TICK_AT)); then
+      until grep -qE '"idempotency_keys_deleted":[1-9]|"msg":"partition job failed"' \
+        < <("${C[@]}" logs --no-color --no-log-prefix worker); do sleep 10; done
+    fi
+    "${C[@]}" logs --no-color --no-log-prefix worker >"$out/worker.log"
+  fi
+  if [ "$S" = s9 ]; then "${C[@]}" logs --no-color --no-log-prefix postgres >"$out/postgres.log"; fi
 
   echo "-- fim" >>"$out/limits.txt"; workers >>"$out/limits.txt"
   valid=yes; awk '/^-- fim/ {f = 1; next} f && ($4 != "false" || $5 != 0) {bad = 1} END {exit bad}' "$out/limits.txt" || valid=no
-  plateau=(); if [ "$S" = s2 ]; then plateau=(-v warmup="$WARMUP" -v duration="$PLATEAU"); fi
+  plateau=(); if [ "$S" = s2 ] || [ "$S" = s8 ]; then plateau=(-v warmup="$WARMUP" -v duration="$PLATEAU"); fi
   "${C[@]}" exec -T postgres psql -X -U app -d app -v project=bench ${plateau[@]+"${plateau[@]}"} <bench/sql/report.sql >"$out/report.txt"
+  if [ "$S" = s8 ]; then
+    "${C[@]}" exec -T postgres psql -X -U app -d app -v project=bench -v lsn0="$lsn0" <bench/sql/s8-report.sql >>"$out/report.txt"
+  fi
   v() { sed -n "s/^$1=//p" "$out/report.txt"; }
+  k() { local x; x=$(sed -n "s/^$1=//p" "$out/k6.txt" 2>/dev/null); echo "${x:--}"; } # ausente: -
+  d() { local x; x=$(v "$1"); echo "${x:--}"; }
   if [ "$S" = s1 ]; then
     echo "$n $valid $(v sent) $(v drain_s) $(v sent_per_s)" >>"$dir/rows"
+  elif [ "$S" = s8 ]; then
+    echo "$n $valid $(d sent) $(d arrival_per_s) $(k api_p99_ms) $(k tick_p99_ms) $(k rest_p99_ms) $(d delete_ms) $(d deleted)" \
+      "$(d wal_per_dlv) $(d d_idx_mb) $(d a_idx_mb) $(d d_dead) $(d a_dead) $(d d_hot_pct) $(d a_hot_pct)" >>"$dir/rows"
+  elif [ "$S" = s9 ]; then
+    echo "$n $valid $(k ok) $(k p50_ms) $(k p99_ms)" >>"$dir/rows"
   else
-    k() { local x; x=$(sed -n "s/^$1=//p" "$out/k6.txt" 2>/dev/null); echo "${x:--}"; } # ausente: -
-    d() { local x; x=$(v "$1"); echo "${x:--}"; }
     # O maior messages_ready da fila nas amostras do patamar do report.sql; sem amostra, -.
     ready=$(awk -F, -v q="$QUEUE" -v f="$(v plateau_from)" -v t="$(v plateau_to)" \
       'f != "" && $2 == q && $1 >= f && $1 < t && (m == "" || $4 + 0 > m) {m = $4 + 0} END {print m == "" ? "-" : m}' "$out/queue.csv")
@@ -122,6 +179,33 @@ for n in $(seq 1 "$RUNS"); do
 done
 
 median() { sort -n | awk '{a[NR] = $1} END {if (!NR) print "-"; else print NR % 2 ? a[(NR + 1) / 2] : (a[NR / 2] + a[NR / 2 + 1]) / 2}'; }
+table() { # o cabecalho nos args, as linhas de rows e a mediana das validas por coluna (sem os -)
+  { echo "$*"; cat "$dir/rows"; printf 'median -'
+    for c in $(seq 3 $#); do printf ' %s' "$(awk -v c="$c" '$2 == "yes" && $c != "-" {print $c}' "$dir/rows" | median)"; done; echo
+  } | awk '{for (i = 1; i <= NF; i++) printf(i < NF ? "%-12s" : "%s\n", $i)}'
+}
+if [ "$S" = s8 ]; then
+  {
+    cat "$dir/run-1/params.txt"; echo
+    table run valid sent sent_per_s api_p99_ms tick_p99_ms rest_p99_ms delete_ms deleted wal_per_dlv d_idx_mb a_idx_mb \
+      d_dead a_dead d_hot_pct a_hot_pct
+    [ "$WARMUP $PLATEAU" = "120 3900" ] ||
+      echo "aviso: WARMUP=$WARMUP PLATEAU=$PLATEAU encurtam o S8; o tick so cai sob carga com 120 e 3900"
+    awk '$6 == "-" {printf "aviso: o tick nao caiu no patamar da rodada %s\n", $1}
+      $8 != "-" && $8 > 60000 {printf "aviso: o DELETE da rodada %s levou %s ms, mais que o minuto do tick\n", $1, $8}' "$dir/rows"
+  } | tee "$dir/summary.txt"
+  rm "$dir/rows"; exit
+fi
+if [ "$S" = s9 ]; then
+  {
+    cat "$dir/run-1/params.txt"; echo
+    table run valid ok p50_ms p99_ms
+    awk '$3 != 20 {printf "aviso: a rodada %s conferiu %s de 20 GET\n", $1, $3}' "$dir/rows"
+    echo; echo "plano da contagem (rodada 1, o ultimo do auto_explain):"
+    plan=$(awk -f bench/plan.awk "$dir/run-1/postgres.log"); echo "${plan:-sem plano no log}"
+  } | tee "$dir/summary.txt"
+  rm "$dir/rows"; exit
+fi
 if [ "$S" = s2 ]; then
   {
     cat "$dir/run-1/params.txt"; echo
