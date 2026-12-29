@@ -123,4 +123,27 @@ func TestSystemPublishingThroughTheAPIGetsItsDirectMessageSentByTheWorkerAndReco
 	if len(sent.Attempts) != 1 || sent.Attempts[0].Result != "succeeded" || sent.Attempts[0].Provider != "fake" {
 		t.Errorf("attempts %+v, quer uma succeeded pelo fake", sent.Attempts)
 	}
+
+	// The worker counts right after the commit the history read above already sees.
+	labels := `channel="email",project="` + project + `",`
+	wantMetrics := []string{
+		`dispatcher_deliveries_total{` + labels + `reason="",status="sent"} 1`,
+		`dispatcher_deliveries_total{` + labels + `reason="missing_address",status="skipped"} 1`,
+		`dispatcher_attempts_total{` + labels + `provider="fake",result="succeeded"} 1`,
+	}
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		resp, err := http.Get("http://worker:9090/metrics")
+		if err != nil {
+			t.Fatalf("GET /metrics do worker: %v", err)
+		}
+		metrics, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		missing := slices.DeleteFunc(slices.Clone(wantMetrics), func(m string) bool { return strings.Contains(string(metrics), "\n"+m+"\n") })
+		if len(missing) == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("/metrics do worker sem %q", missing)
+		}
+	}
 }
