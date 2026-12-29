@@ -879,7 +879,7 @@ make bench S=s7                                  # chegada acima do rate limit, 
 | `WORKER_CPUS` | 2 | vCPUs de cada réplica (`cpus`) |
 | `WORKER_MEMORY` | `1g` | memória de cada réplica (`mem_limit`) |
 | `RUNS` | 3 | rodadas, cada uma do zero; vale a mediana das válidas |
-| `PRELOAD` | 300.000 × `WORKERS`, 100.000 × `WORKERS` no S5 (2.000 × `WORKERS` no `1m`) | Publications pré-carregadas, nos cenários de drenagem |
+| `PRELOAD` | 300.000 × `WORKERS`, 100.000 × `WORKERS` no S5 (2.000 × `WORKERS` no `1m`, que o S5 recusa) | Publications pré-carregadas, nos cenários de drenagem |
 | `PAYLOAD` | `1k` | o tamanho do `content`: `1k`, `64k` ou `1m` |
 | `RATE` | 1.000 no S2 e no S6, 200 no S7 | Deliveries/s, nos cenários de chegada (no S7, `RATE`/100 Publications/s de 100 Recipients) |
 | `WARMUP` / `PLATEAU` | 120 / 600 (480 / 600 no S6) | segundos de aquecimento e de patamar do S2 e do S6; no S7, `PLATEAU` é a duração da chegada, sem aquecimento. Outros valores só encurtam um smoke, e o `summary.txt` avisa |

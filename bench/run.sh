@@ -25,6 +25,7 @@ esac
 export RUNS=${RUNS:-3} RATE=${RATE:-} PAYLOAD=${PAYLOAD:-1k} WARMUP=${WARMUP:-120} PLATEAU=${PLATEAU:-600}
 case $S in s1|s5) drain=yes ;; *) drain= ;; esac # drenagem: pre-carga com o worker em 0
 case $S in s5) per=3 base=100000 ;; *) per=1 base=300000 ;; esac # Deliveries por Publication; PRELOAD padrao
+if [ "$S $PAYLOAD" = "s5 1m" ]; then echo "S5 com PAYLOAD=1m: 3 x 1 MiB passa do teto da Publication" >&2; exit 2; fi
 if [ "$PAYLOAD" = 1m ]; then preload=2000; else preload=$base; fi # o 1m cabe no disco
 export PRELOAD=${PRELOAD:-$((preload * WORKERS))}
 # MESSAGES_QUEUE como o compose.yml a resolve: ambiente, senao .env, senao o padrao.
