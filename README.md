@@ -525,9 +525,9 @@ nova de um `PATCH` chega ao bucket em até 30 s, sem zerá-lo.
 
 Um campo de uma linha (`subject`) chega ao Provider sem CR nem LF. Uma falha do Postgres
 **pausa o worker**: a mensagem volta à fila sem gastar Attempt, o `work` para de consumir,
-deixa os handlers em andamento terminarem normalmente, sem cancelá-los (os que já gravaram
-`sending` chamam o Provider), espera 1 s antes de fechar o channel e loga `error`
-(`consumer paused`) uma vez. Ele sonda o Postgres a cada 5 s e, quando responde, loga `info` (`consumer resumed`)
+deixa os handlers em andamento terminarem como no SIGTERM (sem chamada nova ao Provider,
+para não arriscar uma duplicata no Recipient), espera 1 s antes de fechar o channel e loga
+`error` (`consumer paused`) uma vez. Ele sonda o Postgres a cada 5 s e, quando responde, loga `info` (`consumer resumed`)
 e volta a consumir sozinho. Um SIGTERM durante a pausa sai na hora. O que voltou à fila na pane,
 como toda mensagem devolvida, espera pelo menos 2 min. O histórico guarda desfechos,
 nunca conteúdo: `publications`, `deliveries` (com o Address usado no envio), `attempts` (com o

@@ -55,3 +55,10 @@ func TestWorkerRetryingADeliveryRejectsOnlyWhenItsAttemptPassesTheDeliveryCount(
 		}
 	}
 }
+
+func TestWorkerLosingTheBrokerByAGracefulCloseGetsALossItCanLog(t *testing.T) {
+	// A graceful close notifies a nil *amqp.Error; errors.Join would keep it and panic once formatted.
+	if got := connectionLost(nil).Error(); got != "rabbitmq: connection lost" {
+		t.Errorf("connectionLost(nil) = %q, want %q", got, "rabbitmq: connection lost")
+	}
+}
