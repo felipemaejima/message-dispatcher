@@ -10,9 +10,12 @@ export { setup } from './s2.js';
 const tickAt = Number(__ENV.TICK_AT);
 if (!(tickAt > 0)) throw new Error(`TICK_AT ${__ENV.TICK_AT}: use o epoch em ms do primeiro tick`);
 
-// Uma submetrica so entra no summary com threshold: estes nao reprovam nada.
+// Uma submetrica so entra no summary com threshold: estes nao reprovam nada. Sem requisicao, a Trend da 0:
+// a contagem de http_reqs diz se houve amostra.
 const p99 = (tick) => `http_req_duration{scenario:plateau,expected_response:true,tick:${tick}}`;
-export const options = { ...s2, thresholds: { ...s2.thresholds, [p99('yes')]: ['p(99)>=0'], [p99('no')]: ['p(99)>=0'] } };
+const reqs = (tick) => `http_reqs{scenario:plateau,expected_response:true,tick:${tick}}`;
+const noop = (tick) => ({ [p99(tick)]: ['p(99)>=0'], [reqs(tick)]: ['count>=0'] });
+export const options = { ...s2, thresholds: { ...s2.thresholds, ...noop('yes'), ...noop('no') } };
 
 export default function (data) {
   const now = Date.now();
@@ -26,10 +29,8 @@ export default function (data) {
 // O k6.txt do S2 mais o p99 da API no minuto do tick e no resto do patamar.
 export function handleSummary(data) {
   const out = s2Summary(data);
-  const ms = (tick) => {
-    const v = ((data.metrics[p99(tick)] || {}).values || {})['p(99)'];
-    return v === undefined ? '' : v.toFixed(1);
-  };
+  const values = (name) => (data.metrics[name] || {}).values || {};
+  const ms = (tick) => (values(reqs(tick)).count > 0 ? values(p99(tick))['p(99)'].toFixed(1) : '');
   out[`${__ENV.OUT}/k6.txt`] += `tick_p99_ms=${ms('yes')}\nrest_p99_ms=${ms('no')}\n`;
   return out;
 }
