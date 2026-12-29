@@ -29,6 +29,8 @@ const (
 	slugPayloadTooLarge slug = "payload-too-large"
 	slugInvalidConfig   slug = "invalid-configuration"
 	slugInternal        slug = "internal"
+	slugKeyReused       slug = "idempotency-key-reused"
+	slugKeyInFlight     slug = "idempotency-key-in-flight"
 )
 
 // problem is an RFC 9457 error. A handler returns one to pick the status; slug is
@@ -61,7 +63,8 @@ func (p problem) Error() string { return p.Type + ": " + p.Detail }
 // handle is the only error path of a handler: a problem keeps its status,
 // domain.FieldErrors is a 400 validation, domain.InvalidConfiguration a 422,
 // ports.ErrNotFound a 404,
-// ports.ErrAlreadyExists a 409, ports.AmbiguousID a 409 with its candidates, a body over the cap is a 413, any other error is
+// ports.ErrAlreadyExists a 409, ports.AmbiguousID a 409 with its candidates,
+// domain.ErrIdempotencyKeyReused a 422, domain.ErrIdempotencyKeyInFlight a 409, a body over the cap is a 413, any other error is
 // a 500 whose message reaches the log, never the body.
 func handle(h func(*gin.Context) error) gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -114,6 +117,10 @@ func abort(c *gin.Context, err error) {
 		for _, at := range ambiguous.Candidates {
 			p.Candidates = append(p.Candidates, at.UTC())
 		}
+	case errors.Is(err, domain.ErrIdempotencyKeyReused):
+		p = newProblem(http.StatusUnprocessableEntity, slugKeyReused, "the Idempotency-Key was used with another body in the last 24 h")
+	case errors.Is(err, domain.ErrIdempotencyKeyInFlight):
+		p = newProblem(http.StatusConflict, slugKeyInFlight, "another request with the Idempotency-Key is still publishing: repeat in a few seconds")
 	case errors.Is(err, ports.ErrNotFound):
 		p = newProblem(http.StatusNotFound, slugNotFound, "")
 	case errors.As(err, &tooLarge): // the body passed limitBody's cap

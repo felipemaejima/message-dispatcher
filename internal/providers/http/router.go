@@ -22,14 +22,15 @@ func init() { gin.SetMode(gin.ReleaseMode) } // no debug lines in the JSON log
 
 // Services is what the API calls.
 type Services struct {
-	Keys          ports.Keys // authenticates every request outside the open routes
-	Projects      *application.Projects
-	ProjectKeys   *application.ProjectKeys
-	AuditLog      ports.AuditLog
-	Channels      *application.Channels
-	Notifiers     map[string]ports.Notifier // the Provider registry, keyed by Provider name
-	Publisher     ports.Publisher           // the broker POST /v1/direct-messages publishes to
-	HistoryReader ports.HistoryReader
+	Keys            ports.Keys // authenticates every request outside the open routes
+	Projects        *application.Projects
+	ProjectKeys     *application.ProjectKeys
+	AuditLog        ports.AuditLog
+	Channels        *application.Channels
+	Notifiers       map[string]ports.Notifier // the Provider registry, keyed by Provider name
+	Publisher       ports.Publisher           // the broker POST /v1/direct-messages publishes to
+	IdempotencyKeys ports.IdempotencyKeys     // the Idempotency-Key of POST /v1/direct-messages
+	HistoryReader   ports.HistoryReader
 }
 
 // New returns the API handler.
@@ -57,7 +58,7 @@ func router(logger *slog.Logger, s Services) *gin.Engine {
 	channels.PATCH("/:name", patchChannel(s.Channels))
 	channels.DELETE("/:name", deleteChannel(s.Channels))
 	v1.GET("/providers", authenticate(s.Keys), projectKeyCovering(domain.ScopeManage), listProviders(s.Notifiers))
-	v1.POST("/direct-messages", authenticate(s.Keys), projectKeyCovering(domain.ScopePublish), createDirectMessage(s.Publisher))
+	v1.POST("/direct-messages", authenticate(s.Keys), projectKeyCovering(domain.ScopePublish), createDirectMessage(s.Publisher, s.IdempotencyKeys))
 	v1.GET("/publications/:id", authenticate(s.Keys), projectKeyCovering(domain.ScopePublish, domain.ScopeManage), getPublication(s.HistoryReader))
 	v1.GET("/publications/:id/deliveries", authenticate(s.Keys), projectKeyCovering(domain.ScopePublish, domain.ScopeManage), listPublicationDeliveries(s.HistoryReader))
 	v1.GET("/deliveries", authenticate(s.Keys), projectKeyCovering(domain.ScopeManage), listDeliveries(s.HistoryReader))
