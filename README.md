@@ -417,7 +417,7 @@ conexão reabre no publish seguinte. **Repetir um POST pode duplicar a Direct me
 `Idempotency-Key` chega com a spec `delivery-guarantees`.
 
 **Direto na fila**: quem tem a credencial do broker publica o envelope do
-[`payload.json`](payload.json) em `MESSAGES_QUEUE` (troque `project`, o `id` e o `occurred_at`,
+[`payload.json`](payload.json) em `MESSAGES_QUEUE` (troque `project`, o `id`, um UUID que não seja o nulo, e o `occurred_at`,
 que precisa estar na janela). Ninguém confere chave nem escopo ali.
 
 O worker trata cada Publication assim:
