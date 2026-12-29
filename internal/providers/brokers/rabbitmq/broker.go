@@ -155,7 +155,7 @@ func (b *Broker) Consume(ctx context.Context, handler func(ctx context.Context, 
 	if err != nil {
 		return err
 	}
-	defer ch.Close() // requeues what was prefetched and not handed out
+	defer ch.Close()
 	if err := ch.Qos(prefetch, 0, false); err != nil {
 		return err
 	}
@@ -203,6 +203,12 @@ loop:
 					}
 				}
 			})
+		}
+	}
+	if lost == nil {
+		// What arrived before the cancel-ok goes back by nack: the channel's close would count it in the delivery-count.
+		for d := range deliveries {
+			d.Nack(false, true)
 		}
 	}
 	stop()
