@@ -413,8 +413,33 @@ uma vez, com o caminho JSON (`to[3].external_id`) e a regra (`required`, `type`,
 que passa de 1 MiB depois do carimbo responde 413. A API não confere os Channels nem o
 conteúdo: isso é do worker, porque a configuração pode mudar até a entrega. Se o broker cair,
 recusar ou não confirmar em 5 s, a resposta é 500 `internal`, e o resto da API segue de pé; a
-conexão reabre no publish seguinte. **Repetir um POST pode duplicar a Direct message**: o
-`Idempotency-Key` chega com a spec `delivery-guarantees`.
+conexão reabre no publish seguinte.
+
+**`Idempotency-Key`**: repita um POST só depois de um 5xx ou de um timeout, e sempre com o
+header `Idempotency-Key`. Sem ele, a repetição pode duplicar a Direct message.
+
+```sh
+curl -H "Authorization: Bearer $KEY" -H 'Idempotency-Key: "pedido-42"' -d '{…}' localhost:8080/v1/direct-messages
+```
+
+- A chave tem de 1 a 255 caracteres ASCII imprimíveis, sem `"` nem `\`, na forma do draft
+  IETF (String entre aspas) ou crua; fora disso, vazia ou repetida, 400 com
+  `{"field": "Idempotency-Key", "rule": "pattern"}`. Ela vale 24 h a partir da primeira
+  requisição, no Project da chave: a mesma chave em outro Project é outra chave.
+- **Replay**: a mesma chave com o mesmo body (byte a byte: os mesmos campos em outra ordem são
+  outro body) responde 202 com o mesmo `{id, occurred_at}` e `Location`, mais
+  `Idempotent-Replayed: true`, e republica a Publication com esse `id`. O worker deduplica: as
+  Deliveries finais não saem de novo. Assim, um publish que falhou ou ficou sem confirm é
+  refeito pelo replay.
+- **422** `idempotency-key-reused`: a mesma chave com outro body. **409**
+  `idempotency-key-in-flight`: outra requisição com a chave ainda está publicando; repita em
+  alguns segundos (a trava sai depois do publish, ou vence sozinha em 30 s).
+- **Replay com o original ainda em andamento**: o worker não sabe que é um replay. Uma
+  Delivery que a outra cópia ainda envia (`sending`) ganha uma Attempt nova e pode sair duas
+  vezes; uma Delivery em `retrying` é tentada na hora, sem esperar o atraso. Por isso, repita
+  só depois de um 5xx ou de um timeout, não para "garantir".
+- A chave e a impressão digital do body nunca entram em log nem no `audit_log`, e o body não
+  é guardado. O job de partições do `work` apaga, a cada hora, as chaves com mais de 24 h.
 
 **Direto na fila**: quem tem a credencial do broker publica o envelope do
 [`payload.json`](payload.json) em `MESSAGES_QUEUE` (troque `project`, o `id`, um UUID que não seja o nulo, e o `occurred_at`,
@@ -486,7 +511,9 @@ depois da meia-noite UTC) e apaga (`DROP TABLE`) as de dias anteriores a
 lock no máximo 5 s: uma consulta longa sobre o histórico faz o job desistir, com um log `warn`
 `partition job gave up`, e a hora seguinte tenta de novo, sem derrubar o `work` (no boot, só a
 desistência do `DROP` deixa o `work` subir). Outra falha da hora vira log `error`, e o `work` segue.
-A rodada que criou ou apagou algo loga `info` `partitions maintained`, com `created` e `dropped`.
+Depois das partições, a mesma rodada apaga num `DELETE` só as `Idempotency-Key`s com mais de 24 h.
+A rodada que criou ou apagou algo loga `info` `partitions maintained`, com `created`, `dropped` e
+`idempotency_keys_deleted`.
 
 Dimensione o disco pela retenção: a 1.000 Deliveries/s, o histórico ocupa ~35–50 GB por dia,
 ~1–1,5 TB nos 30 dias do padrão. Baixar `HISTORY_RETENTION_DAYS` libera o disco quando o
