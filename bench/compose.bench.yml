@@ -1,0 +1,30 @@
+# Overlay de bench (docs/specs/benchmark.md), sobre compose.yml e compose.dev.yml, com -p dispatcher-bench.
+# Nenhuma porta publicada: o k6 e o psql rodam na rede do projeto. O !reset exige Docker Compose 2.24+.
+services:
+  postgres:
+    ports: !reset []
+    command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements,auto_explain"]
+  rabbitmq:
+    ports: !reset []
+  migrate:
+    ports: !reset []
+  api:
+    ports: !reset []
+    environment:
+      LOG_LEVEL: info # o log por Delivery e debug e derrubaria a medida
+      RABBITMQ_BROKER_URL: amqp://app:${RABBITMQ_PASSWORD}@rabbitmq:5672/ # o do projeto, nunca o do .env
+  worker:
+    ports: !reset []
+    cpus: ${WORKER_CPUS:-2}
+    mem_limit: ${WORKER_MEMORY:-1g}
+    environment:
+      LOG_LEVEL: info
+      RABBITMQ_BROKER_URL: amqp://app:${RABBITMQ_PASSWORD}@rabbitmq:5672/
+  # docker compose run --rm -u <uid>:<gid> k6 run /bench/k6/<script>.js
+  k6:
+    image: grafana/k6:2.4.0
+    profiles: [bench]
+    ports: !reset []
+    volumes:
+      - ./bench:/bench:ro
+      - ./bench/results:/results

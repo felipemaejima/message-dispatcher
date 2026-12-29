@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# Benchmark (docs/specs/benchmark.md): RUNS rodadas do zero no projeto Compose dispatcher-bench,
+# com os brutos em bench/results/. Chamado pelo make bench, que exporta as senhas e a CREDENTIALS_KEY.
+set -euo pipefail
+export LC_ALL=C # awk, sort e docker stats sem o locale de quem roda
+cd "$(dirname "$0")/.."
+
+scenarios="s1  Direct message, drenagem (PRELOAD 300000 x WORKERS)"
+case "${S:-}" in
+  s1) ;;
+  *) echo "uso: make bench S=<cenario> [WORKERS= WORKER_CPUS= WORKER_MEMORY= RUNS= RATE= PRELOAD= PAYLOAD=]" >&2
+     echo "cenarios:" >&2; echo "  $scenarios" >&2; exit 2 ;;
+esac
+
+export WORKERS=${WORKERS:-1} WORKER_CPUS=${WORKER_CPUS:-2} WORKER_MEMORY=${WORKER_MEMORY:-1g}
+export RUNS=${RUNS:-3} RATE=${RATE:-} PAYLOAD=${PAYLOAD:-1k}
+if [ "$PAYLOAD" = 1m ]; then preload=2000; else preload=300000; fi # o 1m cabe no disco
+export PRELOAD=${PRELOAD:-$((preload * WORKERS))}
+# MESSAGES_QUEUE como o compose.yml a resolve: ambiente, senao .env, senao o padrao.
+queue=${MESSAGES_QUEUE:-$(sed -n 's/^MESSAGES_QUEUE=//p' .env 2>/dev/null | tail -n1 | tr -d '\r' || true)} # sem .env, vazia
+export QUEUE=${queue:-messages}
+
+C=(docker compose -p dispatcher-bench -f compose.yml -f compose.dev.yml -f bench/compose.bench.yml)
+spid=
+trap '[ -z "$spid" ] || kill "$spid" 2>/dev/null; "${C[@]}" --profile bench down -v --remove-orphans >/dev/null 2>&1' EXIT
+
+dir=bench/results/$(date -u +%Y%m%dT%H%M%SZ)-$S
+mkdir -p "$dir" # antes do primeiro run: senao o Docker cria bench/results como root
+
+depth() { # mensagens da fila, prontas e nao confirmadas
+  "${C[@]}" exec -T rabbitmq rabbitmqctl -q list_queues --no-table-headers name messages | awk -v q="$QUEUE" '$1 == q {print $2}'
+}
+
+# shellcheck disable=SC2046 # os ids se separam por palavra
+sample() { # uma linha por container em stats.csv e por fila em queue.csv
+  local t; t=$(date -u +%FT%TZ)
+  docker stats --no-stream --format '{{.Name}},{{.CPUPerc}},{{.MemUsage}},{{.NetIO}},{{.BlockIO}}' \
+    $(docker ps -q --filter label=com.docker.compose.project=dispatcher-bench) | sed "s|^|$t,|" >>"$out/stats.csv"
+  "${C[@]}" exec -T rabbitmq rabbitmqctl -q list_queues --no-table-headers name messages messages_ready messages_unacknowledged |
+    tr '\t' ',' | sed "s|^|$t,|" >>"$out/queue.csv"
+}
+
+# shellcheck disable=SC2046
+workers() { # nome, limites e saude de cada worker
+  docker inspect -f '{{.Name}} {{.HostConfig.NanoCpus}} {{.HostConfig.Memory}} {{.State.OOMKilled}} {{.RestartCount}}' $("${C[@]}" ps -q worker)
+}
+
+# Os limites pedidos, nas unidades do docker inspect: NanoCpus e bytes (sufixo b, k, m ou g do Compose).
+want_cpu=$(awk -v c="$WORKER_CPUS" 'BEGIN {printf "%.0f", c * 1e9}')
+want_mem=$(awk -v m="$WORKER_MEMORY" 'BEGIN {m = tolower(m); sub(/b$/, "", m); u = substr(m, length(m))
+  f = u == "k" ? 1024 : u == "m" ? 1048576 : u == "g" ? 1073741824 : 1; printf "%.0f", (m + 0) * f}')
+
+for n in $(seq 1 "$RUNS"); do
+  out=$dir/run-$n; mkdir -p "$out"
+  echo time,container,cpu,mem,net,block >"$out/stats.csv"
+  echo time,queue,messages,messages_ready,messages_unacknowledged >"$out/queue.csv"
+  export OUT=/results/${out#bench/results/}
+  echo "== $S rodada $n/$RUNS: PRELOAD=$PRELOAD PAYLOAD=$PAYLOAD WORKERS=$WORKERS WORKER_CPUS=$WORKER_CPUS WORKER_MEMORY=$WORKER_MEMORY"
+  {
+    echo "commit=$(git rev-parse HEAD) dirty=$([ -n "$(git status --porcelain)" ] && echo yes || echo no)"
+    echo "S=$S WORKERS=$WORKERS WORKER_CPUS=$WORKER_CPUS WORKER_MEMORY=$WORKER_MEMORY RUNS=$RUNS RATE=$RATE PRELOAD=$PRELOAD PAYLOAD=$PAYLOAD QUEUE=$QUEUE"
+    echo "prefetch=$(sed -n 's/^const prefetch = //p' internal/providers/brokers/rabbitmq/broker.go)" \
+      "channelSlots=$(sed -n 's/^const channelSlots = //p' internal/application/channel_cache.go)"
+    docker info --format 'docker: NCPU={{.NCPU}} MemTotal={{.MemTotal}} OS={{.OperatingSystem}} Kernel={{.KernelVersion}}'
+    echo "cpu: $(lscpu 2>/dev/null | sed -n 's/^Model name: *//p')"
+  } >"$out/params.txt"
+
+  "${C[@]}" --profile bench down -v --remove-orphans
+  "${C[@]}" up -d --build --wait --scale worker=0
+  "${C[@]}" exec -T postgres psql -X -q -U app -d app -c 'CREATE EXTENSION IF NOT EXISTS pg_stat_statements'
+  export INSTANCE_KEY; INSTANCE_KEY=$("${C[@]}" run --rm -T migrate instance-key create 2>/dev/null)
+
+  (while :; do next=$((SECONDS + 10)); sample || true; sleep $((next > SECONDS ? next - SECONDS : 0)); done) &
+  spid=$!
+
+  # Os valores vao pelo ambiente do container, fora da linha de comando.
+  "${C[@]}" --profile bench run --rm -T -u "$(id -u):$(id -g)" \
+    -e INSTANCE_KEY -e RABBITMQ_PASSWORD -e PRELOAD -e PAYLOAD -e QUEUE -e OUT \
+    k6 run -q --include-system-env-vars /bench/k6/preload.js
+
+  # A contagem do rabbitmqctl atrasa uns segundos.
+  for _ in $(seq 150); do [ "$(depth)" = "$PRELOAD" ] && break; sleep 2; done
+  got=$(depth); [ "$got" = "$PRELOAD" ] || { echo "a fila tem $got mensagens, esperava $PRELOAD" >&2; exit 1; }
+
+  "${C[@]}" up -d --no-build --no-deps --no-recreate --wait --scale worker="$WORKERS" worker
+  workers >"$out/limits.txt"
+  awk -v w="$WORKERS" -v c="$want_cpu" -v m="$want_mem" '$2 != c || $3 != m {bad = 1} END {exit bad || NR != w}' "$out/limits.txt" || {
+    echo "limites do worker divergem de $WORKERS x (NanoCpus $want_cpu, Memory $want_mem):" >&2; cat "$out/limits.txt" >&2; exit 1; }
+
+  while [ "$(depth)" != 0 ]; do sleep 10; done
+  kill "$spid"; wait "$spid" 2>/dev/null || true; spid=
+  sample
+
+  echo "-- fim" >>"$out/limits.txt"; workers >>"$out/limits.txt"
+  valid=yes; awk '/^-- fim/ {f = 1; next} f && ($4 != "false" || $5 != 0) {bad = 1} END {exit bad}' "$out/limits.txt" || valid=no
+  "${C[@]}" exec -T postgres psql -X -U app -d app -v project=bench <bench/sql/report.sql >"$out/report.txt"
+  v() { sed -n "s/^$1=//p" "$out/report.txt"; }
+  echo "$n $valid $(v sent) $(v drain_s) $(v sent_per_s)" >>"$dir/rows"
+done
+
+median() { sort -n | awk '{a[NR] = $1} END {if (!NR) print "-"; else print NR % 2 ? a[(NR + 1) / 2] : (a[NR / 2] + a[NR / 2 + 1]) / 2}'; }
+{
+  cat "$dir/run-1/params.txt"; echo
+  printf '%-7s %-6s %-9s %-9s %s\n' run valid sent drain_s sent_per_s
+  while read -r n valid sent drain rate; do printf '%-7s %-6s %-9s %-9s %s\n' "$n" "$valid" "$sent" "$drain" "$rate"; done <"$dir/rows"
+  printf '%-7s %-6s %-9s %-9s %s\n' median "" \
+    "$(awk '$2 == "yes" {print $3}' "$dir/rows" | median)" \
+    "$(awk '$2 == "yes" {print $4}' "$dir/rows" | median)" \
+    "$(awk '$2 == "yes" {print $5}' "$dir/rows" | median)"
+  awk '$4 < 120 {printf "aviso: a rodada %s drenou em %s s, menos de 2 min: aumente o PRELOAD\n", $1, $4}' "$dir/rows"
+} | tee "$dir/summary.txt"
+rm "$dir/rows"

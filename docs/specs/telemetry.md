@@ -268,7 +268,7 @@ Sem mudança no `GLOSSARY.md`, nos ADRs, no `payload.json` nem no OpenAPI: não 
 | Rótulo `queue` (`default`/`bulk`) nas métricas do `Consumer`, `dispatcher_flow_runs_total` (`expanded`/`blocked`) e o campo de log `flow_run_id` | `flows` |
 | `dispatcher_delivery_reports_total` (`project`, `channel`, `provider`, `type`, `result`) e o log da rota de webhook | `delivery-reports` |
 | Métricas do adapter Redis Streams (a dead-letter que ele mesmo faz conta direto em `rejected_publications_total`, inclusive o poison) e o `redis_exporter` | `redis-broker` |
-| Cenários, coleta e relatório do benchmark | `benchmark` |
+| Cenários, coleta e relatório do benchmark | [`benchmark`](benchmark.md) |
 
 Fora do v2: tracing distribuído (OTel, com o `traceparent` num header do broker, fora do payload), Prometheus, Grafana e Loki implantados, alertas, liveness separada e métricas de backlog dentro do app.
 

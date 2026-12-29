@@ -271,7 +271,7 @@ Sem mudança no `GLOSSARY.md`, no `.env.example` nem no `payload.json`: não há
 
 | O quê | Spec dona |
 |---|---|
-| Cenários S5, S6 e S7, calibração do prefetch e do semáforo, recalibração do teto de 5 s | `benchmark` |
+| Cenários S5, S6 e S7, calibração do prefetch e do semáforo, recalibração do teto de 5 s | [`benchmark`](benchmark.md) |
 | `Idempotency-Key` em `POST /v1/events`, fila `bulk` e retry por fila, `flow_batch` com o mesmo desfecho | `flows` |
 | `delivery_report` com `ack` ou `retry(postgres)` | `delivery-reports` |
 | Adapter Redis Streams: atraso por sorted set calculado de `n`, reclaim e dead-letter | `redis-broker` |
