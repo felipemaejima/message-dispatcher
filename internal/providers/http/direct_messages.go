@@ -20,6 +20,11 @@ import (
 // publishTimeout bounds the broker's confirm.
 const publishTimeout = 5 * time.Second
 
+// occurredAtLayout is the published occurred_at, in UTC to the microsecond with
+// a fixed width: a candidate stamp weighs what any replay of the same body does,
+// so the 1 MiB test on it holds for the replay.
+const occurredAtLayout = "2006-01-02T15:04:05.000000Z07:00"
+
 // recipientBody is a Recipient as the API takes it: its values go unread to the
 // domain's validation, but an unknown field is the 400 of foundation.
 type recipientBody struct {
@@ -69,10 +74,10 @@ func createDirectMessage(publisher ports.Publisher, idempotencyKeys ports.Idempo
 				Type       string          `json:"type"`
 				Project    string          `json:"project"`
 				ID         uuid.UUID       `json:"id"`
-				OccurredAt time.Time       `json:"occurred_at"`
+				OccurredAt string          `json:"occurred_at"`
 				Content    json.RawMessage `json:"content,omitempty"`
 				To         []recipientBody `json:"to"`
-			}{2, domain.TypeDirectMessage, k.Project, id, occurredAt, body.Content, body.To})
+			}{2, domain.TypeDirectMessage, k.Project, id, occurredAt.UTC().Format(occurredAtLayout), body.Content, body.To})
 			if err != nil {
 				return nil, domain.DirectMessage{}, err
 			}

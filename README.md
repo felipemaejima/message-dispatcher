@@ -403,7 +403,7 @@ curl -H "Authorization: Bearer $project_key" -d '{
 ```
 
 A API carimba `version`, `type`, o `project` da chave, um `id` (UUID v4) e o `occurred_at`
-(agora, em microssegundos), valida com a mesma função do worker e publica na fila com
+(agora, em microssegundos, sempre com 6 casas de fração na fila), valida com a mesma função do worker e publica na fila com
 publisher confirms. Responde 202 com `{id, occurred_at}` e
 `Location: /v1/publications/{id}?occurred_at=…`, a rota de consulta (veja
 [Consulta do histórico](#consulta-do-histórico)). O `project` no body é opcional, e outro que não o

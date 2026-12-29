@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 	"uuid"
 
@@ -187,4 +188,23 @@ func TestIntegratedSystemWhoseReplayFailsToPublishGets500WithoutIdempotentReplay
 	if w.Code != http.StatusInternalServerError || w.Header().Get("Idempotent-Replayed") != "" {
 		t.Errorf("status %d, Idempotent-Replayed %q, want 500 without it", w.Code, w.Header().Get("Idempotent-Replayed"))
 	}
+}
+
+func TestIntegratedSystemRepeatingAnAcceptedPostAtTheCapGets202WhateverItsClockReads(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) { // the clock starts on a whole second: occurred_at with no fraction
+		s := testServices()
+		publisher := &portstest.Publisher{}
+		s.Publisher = publisher
+		postWithIdempotencyKey(s, publishKey, nil, directMessage)
+		pad := strings.Repeat("x", domain.MaxPublicationSize-len(publisher.Published[0])+len("<p>x</p>"))
+		atTheCap := strings.Replace(directMessage, "<p>x</p>", pad, 1) // stamped now, it weighs exactly 1 MiB
+
+		first := postWithIdempotencyKey(s, publishKey, ptr("order-42"), atTheCap)
+		time.Sleep(123456 * time.Microsecond) // the repetition's clock reads every fraction digit
+		replay := postWithIdempotencyKey(s, publishKey, ptr("order-42"), atTheCap)
+
+		if first.Code != http.StatusAccepted || replay.Code != http.StatusAccepted {
+			t.Errorf("status %d then %d (%s), want 202 twice: the replay publishes what the original did", first.Code, replay.Code, replay.Body.String())
+		}
+	})
 }
