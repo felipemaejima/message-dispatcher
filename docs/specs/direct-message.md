@@ -300,7 +300,8 @@ Roda dentro de todo `work`, no boot e a cada hora, sob advisory lock ([Topologia
 - **A cada hora**, com `pg_try_advisory_lock`: se outra réplica tem o lock, pula o tick.
 - **Cria** as partições de cada tabela do dia UTC `hoje − HISTORY_RETENTION_DAYS` até `hoje + 7`, com `CREATE TABLE IF NOT EXISTS … PARTITION OF`. Numa instância nova, isso cobre toda a janela aceita.
 - **Apaga** com `DROP TABLE` as partições de dias anteriores a `hoje − HISTORY_RETENTION_DAYS`. A partição do dia que contém o limite inferior da janela fica.
-- O `DROP` roda com `lock_timeout` de 5 s. Uma consulta longa que segure a tabela pai faz o `DROP` desistir, sem travar os inserts atrás dele, e o tick seguinte tenta de novo.
+- **Cria antes de apagar**, no boot e no tick: o mesmo job, que só muda na forma de pegar o lock.
+- O `DROP` roda com `lock_timeout` de 5 s, cada partição na sua transação. Uma consulta longa que segure a tabela pai faz o `DROP` desistir, sem travar os inserts atrás dele: o job para de apagar naquela rodada, loga `warn`, e o tick seguinte tenta de novo. Essa desistência não derruba o `work`, nem no boot. Outra falha do tick vira log `error`, e o `work` segue.
 - Uma linha de log `info` por tick que criou ou apagou algo, com as contagens.
 - Sem `ANALYZE` das tabelas pai: as consultas desta spec podam por `project` e período. `// ponytail: sem ANALYZE do pai; rodar ANALYZE ONLY no job se um plano ruim aparecer.`
 

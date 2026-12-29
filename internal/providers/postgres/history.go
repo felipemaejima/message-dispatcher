@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
 	"github.com/felipemaejima/message-dispatcher/internal/ports"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -183,40 +185,83 @@ const partitionsLock = 0x6d64_7061_7274 // "mdpart"
 // historyTables are the partitioned tables of the history.
 var historyTables = []string{"publications", "deliveries", "attempts", "rejected_publications"}
 
-// CreatePartitions makes, for every history table, the daily partitions (UTC)
-// from today − retentionDays to today + domain.DaysAhead, under an advisory
-// lock: a replica arriving later waits for the first. It returns how many it
-// created.
-func CreatePartitions(ctx context.Context, pool *pgxpool.Pool, retentionDays int, now time.Time) (int, error) {
+// ErrDropGaveUp is the partition job stopping its drops, for a lock held past
+// the 5 s lock_timeout; the next run tries again.
+var ErrDropGaveUp = errors.New("partition drop gave up waiting for a lock")
+
+// RunPartitionJob makes, for every history table, the daily partitions (UTC)
+// from today − retentionDays to today + domain.DaysAhead, then drops the ones of
+// the days before that window, under an advisory lock: with wait, a replica
+// arriving later waits for the first; without, it skips while another holds
+// it. It returns how many it created and dropped.
+func RunPartitionJob(ctx context.Context, pool *pgxpool.Pool, retentionDays int, now time.Time, wait bool) (created, dropped int, err error) {
 	conn, err := pool.Acquire(ctx) // the lock is the session's: one connection for all of it
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	defer conn.Release()
-	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, partitionsLock); err != nil {
-		return 0, err
+	if wait {
+		_, err = conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, partitionsLock)
+	} else {
+		var locked bool
+		if err = conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1)`, partitionsLock).Scan(&locked); err == nil && !locked {
+			return 0, 0, nil // another replica is running it
+		}
+	}
+	if err != nil {
+		return 0, 0, err
 	}
 	defer conn.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock($1)`, partitionsLock)
 	today := now.UTC().Truncate(24 * time.Hour)
-	created := 0
-	for day := today.AddDate(0, 0, -retentionDays); !day.After(today.AddDate(0, 0, domain.DaysAhead)); day = day.AddDate(0, 0, 1) {
+	first := today.AddDate(0, 0, -retentionDays)
+	for day := first; !day.After(today.AddDate(0, 0, domain.DaysAhead)); day = day.AddDate(0, 0, 1) {
 		for _, table := range historyTables {
 			name := fmt.Sprintf("%s_p%s", table, day.Format("20060102"))
 			var exists bool
 			if err := conn.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL`, name).Scan(&exists); err != nil {
-				return created, err
+				return created, dropped, err
 			}
 			if exists {
 				continue
 			}
 			if _, err := conn.Exec(ctx, fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s PARTITION OF %s FOR VALUES FROM ('%s') TO ('%s')`,
 				name, table, day.Format("2006-01-02 15:04-07"), day.AddDate(0, 0, 1).Format("2006-01-02 15:04-07"))); err != nil {
-				return created, err
+				return created, dropped, err
 			}
 			created++
 		}
 	}
-	return created, nil
+	// ponytail: sem ANALYZE do pai; rodar ANALYZE ONLY no job se um plano ruim aparecer.
+	for _, table := range historyTables {
+		rows, _ := conn.Query(ctx, `SELECT c.relname FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
+			WHERE i.inhparent = $1::regclass`, table)
+		names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return created, dropped, err
+		}
+		for _, name := range names {
+			day, err := time.Parse("20060102", strings.TrimPrefix(name, table+"_p"))
+			if err != nil || !day.Before(first) {
+				continue // not one of the job's, or inside the window
+			}
+			err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+				// SET LOCAL: the pooled connection goes back to the inserts without it.
+				if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '5s'`); err != nil {
+					return err
+				}
+				_, err := tx.Exec(ctx, `DROP TABLE `+pgx.Identifier{name}.Sanitize())
+				return err
+			})
+			if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+				return created, dropped, fmt.Errorf("%w: %s", ErrDropGaveUp, name)
+			}
+			if err != nil {
+				return created, dropped, err
+			}
+			dropped++
+		}
+	}
+	return created, dropped, nil
 }
 
 func pgUUID(u uuid.UUID) pgtype.UUID { return pgtype.UUID{Bytes: u, Valid: true} }

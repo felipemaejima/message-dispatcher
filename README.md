@@ -95,7 +95,7 @@ message-dispatcher/
 │           ├── audit.go                    # Escrita + linha de audit_log numa transação; leitura da auditoria
 │           ├── channels.go                 # Implementação do port de Channels e a rotação das credenciais
 │           ├── credentials.go              # Cifragem AES-256-GCM das credenciais de Channel
-│           ├── history.go                  # Implementação do port do histórico e a criação das partições
+│           ├── history.go                  # Implementação do port do histórico e o job de partições e retenção
 │           ├── history_reader.go           # Leituras do histórico por id (Publication, Deliveries, Delivery)
 │           ├── keys.go                     # Pool (pgxpool) e implementação do port de chaves
 │           ├── projects.go                 # Implementação do port de Projects
@@ -474,9 +474,21 @@ Um campo de uma linha (`subject`) chega ao Provider sem CR nem LF. Uma falha do 
 devolve a mensagem à fila (log `error`), e ela volta na hora. O histórico guarda desfechos,
 nunca conteúdo: `publications`, `deliveries` (com o Address usado no envio), `attempts` (com o
 status HTTP, o código e a mensagem do Provider, até 1 KiB) e `rejected_publications`, cada
-uma particionada por dia UTC. O `work` cria, ao subir e antes de consumir, as partições de
-`hoje − HISTORY_RETENTION_DAYS` até `hoje + 7`, sob um advisory lock; se não conseguir, não
-sobe.
+uma particionada por dia UTC.
+
+**Retenção.** O histórico guarda `HISTORY_RETENTION_DAYS` dias (padrão 30), para todos os
+Projects. O job de partições roda em todo `work`, sob um advisory lock: ao subir, antes de
+consumir, esperando a réplica que já o roda (se falhar, o `work` não sobe), e depois a cada
+hora, pulando a hora em que outra réplica o tem. Ele cria as partições de
+`hoje − HISTORY_RETENTION_DAYS` até `hoje + 7` e apaga (`DROP TABLE`) as de dias anteriores a
+`hoje − HISTORY_RETENTION_DAYS`; a do dia do limite fica. Cada `DROP` espera um lock no máximo
+5 s: uma consulta longa sobre o histórico o faz desistir, com um log `warn`, e a hora seguinte
+tenta de novo, sem derrubar o `work`. Outra falha da hora vira log `error`, e o `work` segue.
+A rodada que criou ou apagou algo loga `info` `partitions maintained`, com `created` e `dropped`.
+
+Dimensione o disco pela retenção: a 1.000 Deliveries/s, o histórico ocupa ~35–50 GB por dia,
+~1–1,5 TB nos 30 dias do padrão. Baixar `HISTORY_RETENTION_DAYS` libera o disco quando o
+`work` sobe de novo com o valor novo.
 
 #### Consulta do histórico
 
@@ -695,7 +707,7 @@ Crie uma pasta em `internal/providers/brokers/<nome>/` implementando as interfac
 | `DATABASE_URL` | Montada pelo `compose.yml` (`postgres://app:<senha>@postgres:5432/app`), sem sobrescrita: o Postgres é sempre o interno. Não vai no `.env`. Obrigatória no `migrate`, no `serve`, no `work`, no `instance-key` e no `rotate-credentials` fora do Compose |
 | `RABBITMQ_BROKER_URL` | Opcional: sobrescreve a URL do RabbitMQ que o `compose.yml` monta (`amqp://app:<senha>@rabbitmq:5672/`). Obrigatória no `serve` e no `work` fora do Compose |
 | `MESSAGES_QUEUE` | Nome da fila em que o `serve` publica e que o `work` consome (padrão `messages`); a dead-letter é `<MESSAGES_QUEUE>.dead` |
-| `HISTORY_RETENTION_DAYS` | Dias de histórico, só no `work`: inteiro ≥ 1, padrão `30`; vazia vale o padrão, e um valor inválido faz o `work` não subir |
+| `HISTORY_RETENTION_DAYS` | Dias de histórico, só no `work`: inteiro ≥ 1, padrão `30`; vazia vale o padrão, e um valor inválido faz o `work` não subir. O `work` apaga a cada hora o que passou dela; disco em [Direct messages](#direct-messages) |
 | `LOG_LEVEL` | Nível do log: `debug`, `info`, `warn` ou `error` (padrão `info`) |
 | `CREDENTIALS_KEY` | Chave de cifragem das credenciais de Channel, 32 bytes em base64 (`openssl rand -base64 32`). Obrigatória no `serve`, no `work`, no `rotate-credentials` e no `compose.yml`; o `make up` usa a de dev. Perdê-la invalida as credenciais gravadas |
 | `CREDENTIALS_KEY_PREVIOUS` | Opcional, só durante a rotação: a chave anterior, tentada quando a atual não decifra e recifrada pelo `rotate-credentials`. Vazia conta como ausente |
