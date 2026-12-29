@@ -166,7 +166,7 @@ if [ "$S" = s2 ]; then
 fi
 # A tabela das rodadas, com o cabecalho em $1, e a mediana de cada coluna nas validas (uma valida com - da -).
 table() {
-  awk -v h="$1" 'function row(a,   i, s) {for (i = 1; i <= nf; i++) s = s sprintf("%-12s ", a[i]); sub(/ +$/, "", s); print s}
+  awk -v h="$1" 'function row(a,   i, s) {for (i = 1; i <= nf; i++) s = s sprintf("%-14s ", a[i]); sub(/ +$/, "", s); print s}
     BEGIN {CONVFMT = "%.12g"; nf = split(h, H); row(H)}
     {for (i = 1; i <= nf; i++) R[i] = $i; row(R); if ($2 == "yes") {n++; for (i = 3; i <= nf; i++) V[n, i] = $i}}
     END {M[1] = "median"; M[2] = ""
