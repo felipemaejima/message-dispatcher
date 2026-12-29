@@ -231,3 +231,14 @@ func TestIntegratedSystemAskingForADeliveryWhosePublicationWasPublishedAtTwoTime
 		t.Errorf("status %d, body %s, want 409 ambiguous-id with candidates %v", w.Code, w.Body.String(), want)
 	}
 }
+
+func TestIntegratedSystemFollowingAnOccurredAtInNanosecondsFindsItsPublication(t *testing.T) {
+	nanos := url.QueryEscape(occurredAt.Add(789 * time.Nanosecond).Format(time.RFC3339Nano)) // stored as .123456
+
+	for _, path := range []string{"/v1/publications/" + publicationID.String(), "/v1/publications/" + publicationID.String() + "/deliveries",
+		"/v1/deliveries/" + storedHistory().ReadDeliveries[0].ID.String()} {
+		if w := readHistory(storedHistory(), publishKey, path+"?occurred_at="+nanos); w.Code != http.StatusOK {
+			t.Errorf("%s: status %d, body %s, want 200", path, w.Code, w.Body.String())
+		}
+	}
+}

@@ -25,6 +25,7 @@ func lookup(c *gin.Context) (uuid.UUID, *time.Time, error) {
 	if err != nil {
 		return id, nil, newProblem(http.StatusBadRequest, slugValidation, "occurred_at must be RFC 3339")
 	}
+	at = at.UTC().Truncate(time.Microsecond) // what timestamptz stores
 	return id, &at, nil
 }
 
