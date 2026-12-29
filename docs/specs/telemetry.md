@@ -1,6 +1,6 @@
 # Spec: telemetry
 
-Status: planejada
+Status: implementada
 
 Sexta das 12 specs do v2, depois de [`direct-message`](direct-message.md) e ao lado de [`delivery-guarantees`](delivery-guarantees.md). Ela entrega o que quem opera a instância precisa para ver o serviço por fora:
 - a porta interna `TELEMETRY_ADDR`, com `/metrics` e `/health`, em `serve` e `work`;

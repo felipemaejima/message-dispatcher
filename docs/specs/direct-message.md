@@ -388,7 +388,6 @@ Saem `RESEND_API_KEY` e `EMAIL_FROM`. As variáveis do teste do Resend (`RESEND_
 
 | O quê | Spec dona |
 |---|---|
-| Métricas, `/health`, `healthcheck`, campos e níveis de log | `telemetry` |
 | Cadastro de Recipients, busca do `external_id` (`recipient_not_found`), precedência do Address inline e `save` | `recipients-groups` |
 | `type: event`, `POST /v1/events`, `flow_batch`, Flow runs, fila `bulk`, filtro `flow` e colunas de Flow e Template em `deliveries` | `flows` |
 | `delivery_report`, colunas `*_at` e a referência opaca no `Send` | `delivery-reports` |

@@ -271,7 +271,6 @@ Sem mudança no `GLOSSARY.md`, no `.env.example` nem no `payload.json`: não há
 
 | O quê | Spec dona |
 |---|---|
-| Rótulos e contagem das métricas (`consumer_outcomes_total`, poison do broker), `/health` | `telemetry` |
 | Cenários S5, S6 e S7, calibração do prefetch e do semáforo, recalibração do teto de 5 s | `benchmark` |
 | `Idempotency-Key` em `POST /v1/events`, fila `bulk` e retry por fila, `flow_batch` com o mesmo desfecho | `flows` |
 | `delivery_report` com `ack` ou `retry(postgres)` | `delivery-reports` |
