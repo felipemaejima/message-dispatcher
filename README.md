@@ -846,6 +846,7 @@ a query string; o valor do `Idempotency-Key` e a impressão digital; o texto do 
 | `make sqlc` | Gera o código do sqlc (imagem `sqlc/sqlc` fixada) |
 | `make test` | Testes unitários com o race detector (`-race`, sem rede) |
 | `make test-integration` | Testes de integração na rede do Compose (exige `make up`; com `RESEND_API_KEY`, envia e-mail real) |
+| `make bench S=…` | Benchmark num projeto Compose à parte (ver [Benchmark](#benchmark)); leva dezenas de minutos |
 | `make ci` | Roda localmente o que o job `check` do CI roda |
 | `make build` | Compila o binário local |
 | `make shell` | Shell no container Go |
@@ -856,6 +857,33 @@ URLs que o `compose.yml` monta (ou as do `.env`, se definidas). Ele não usa as
 portas publicadas: dois `make up` ao mesmo tempo (worktrees paralelos) só precisam de
 `API_PORT`, `BROKER_PORT`, `POSTGRES_PORT`, `RABBITMQ_MANAGEMENT_PORT` e `TELEMETRY_PORT`
 diferentes em cada um.
+
+### Benchmark
+
+O jeito reproduzível de medir o pipeline e o gate da `v2.0.0` ([spec](docs/specs/benchmark.md)). Nada disso roda no CI.
+
+```bash
+make bench S=s1                                  # 3 rodadas do S1 no perfil de referência
+make bench S=s1 RUNS=1 PRELOAD=5000              # um smoke curto
+```
+
+| Parâmetro | Padrão | O quê |
+|---|---|---|
+| `S` | obrigatório | o cenário: `s1` (Direct message, drenagem). Sem `S`, ou com um desconhecido, lista os cenários e sai com 2 |
+| `WORKERS` | 1 | réplicas do `worker` |
+| `WORKER_CPUS` | 2 | vCPUs de cada réplica (`cpus`) |
+| `WORKER_MEMORY` | `1g` | memória de cada réplica (`mem_limit`) |
+| `RUNS` | 3 | rodadas, cada uma do zero; vale a mediana das válidas |
+| `PRELOAD` | 300.000 × `WORKERS` (2.000 × `WORKERS` no `1m`) | Publications pré-carregadas, nos cenários de drenagem |
+| `PAYLOAD` | `1k` | o tamanho do `content`: `1k`, `64k` ou `1m` |
+| `RATE` | do cenário | Deliveries/s, nos cenários de chegada (a partir do S2) |
+
+- **Projeto à parte**: o bench sobe `compose.yml`, `compose.dev.yml` e `bench/compose.bench.yml` com `-p dispatcher-bench`, com rede e volumes próprios, e não publica nenhuma porta. Ele roda com ou sem o `make up` no ar e nunca toca os dados dele; ao sair, derruba o próprio projeto com `down -v`. O build regrava a imagem `ghcr.io/felipemaejima/message-dispatcher:dev`, a mesma do `make up`. Exige **Docker Compose 2.24** ou mais novo (o `!reset` do overlay).
+- **Carga no host**: o bench ocupa a máquina por dezenas de minutos, e outra carga no host distorce a medida.
+- **Uma rodada**: sobe o projeto do zero com o `worker` em 0, cria a Instance key, monta o Project `bench` pela API, pré-carrega a fila pelo k6 (`grafana/k6:2.4.0`, pelo endpoint de publish do management), sobe as réplicas, confere os limites delas (um `cpus` ou `mem_limit` diferente do pedido aborta) e amostra `docker stats` e a fila a cada 10 s até ela esvaziar. Um `worker` com OOM ou restart marca a rodada como inválida. O `bench/sql/report.sql` calcula a vazão pelo histórico.
+- **Brutos** em `bench/results/<aaaammddThhmmssZ>-<cenário>/` (fora do git): o `summary.txt`, com a tabela por rodada e a mediana, e por rodada `params.txt`, `k6-summary.json`, `stats.csv`, `queue.csv`, `limits.txt` e `report.txt`. O S1 avisa quando a drenagem dura menos de 2 min: aumente o `PRELOAD`.
+- **Gate**: 1.000 Deliveries `sent`/s por réplica, medido no S2 (a vazão, a fila estável, o `dropped_iterations` 0, o p99 ponta a ponta < 1 s e o p99 da API < 100 ms; ver o [critério](docs/specs/benchmark.md#critério-do-gate)).
+- **Registros**: a rodada que muda ou confirma uma decisão vira um registro em `docs/benchmarks/<aaaa-mm-dd>-<cenário>.md`, escrito à mão a partir do `summary.txt`, com o hardware, o commit, os parâmetros, os números e a leitura.
 
 ---
 

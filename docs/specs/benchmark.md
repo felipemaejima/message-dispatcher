@@ -59,8 +59,9 @@ O `make bench` empilha `-f compose.yml -f compose.dev.yml -f bench/compose.bench
 - **sem porta publicada**: `ports: !reset []` em todos os serviços. O k6 e o `psql` rodam dentro da rede, então o bench não colide com a stack de dev. O `!reset` exige Docker Compose 2.24 ou mais novo, e o README diz isso;
 - **`worker`**: `cpus: ${WORKER_CPUS:-2}`, `mem_limit: ${WORKER_MEMORY:-1g}` e `LOG_LEVEL: info` em `environment`, que vence o `.env` de quem roda;
 - **`api`**: `LOG_LEVEL: info`;
+- **`api` e `worker`**: `RABBITMQ_BROKER_URL` fixada no `rabbitmq` do projeto. Um `.env` que aponta um RabbitMQ gerenciado não desvia o bench, porque a pré-carga e as amostras falam com o RabbitMQ do projeto;
 - **`postgres`**: `command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements,auto_explain"]`. Os dois módulos vêm na imagem oficial. O `pg_stat_statements` dá o tempo e o WAL de cada instrução, e o `auto_explain` fica desligado até o S9 o ligar. O custo dele, de poucos por cento, entra na medida e é declarado no registro;
-- **`k6`**: `grafana/k6` fixado por tag, no profile `bench`, com `./bench` montado só leitura em `/bench` e `./bench/results` em `/results`. Roda por `docker compose run --rm`, com o uid de quem chama, como o Go do `Makefile`, para os arquivos saírem com o seu usuário. Fala com `http://api:8080` e `http://rabbitmq:15672`.
+- **`k6`**: `grafana/k6:2.4.0`, no profile `bench`, com `./bench` montado só leitura em `/bench` e `./bench/results` em `/results`. Roda por `docker compose run --rm`, com o uid de quem chama, como o Go do `Makefile`, para os arquivos saírem com o seu usuário. Fala com `http://api:8080` e `http://rabbitmq:15672`.
 
 ### `make bench`
 
@@ -79,16 +80,16 @@ O `bench/run.sh` repete `RUNS` vezes, cada uma do zero:
 4. O script do k6 do cenário. O `setup()`, de `bench/k6/lib.js`, monta o cenário **pela API real**: Project `bench`, Project key `admin`, os Channels `fake` do cenário (com `address_label` `email`) e, a partir do ticket 6, Template, Flow e membros do Group.
 5. **Drenagem**: com a fila carregada, o script confere que ela tem as `PRELOAD` mensagens e sobe `--scale worker=$WORKERS`.
 6. **Amostras**, a cada 10 s, do início da carga até a fila esvaziar: `docker stats --no-stream` de todos os containers do projeto e `rabbitmqctl list_queues name messages messages_ready messages_unacknowledged`, por `docker compose exec`.
-7. Fila vazia e sem mensagem em voo: o `report.sql` e as leituras finais.
+7. Fila vazia e sem mensagem em voo (`messages` 0, que inclui as não confirmadas): o `report.sql` e as leituras finais. A contagem do `rabbitmqctl` atrasa uns segundos, então a conferência das `PRELOAD` mensagens do passo 5 espera por ela, com limite de 5 min.
 8. **Validade**: `docker inspect` de cada `worker` confere `HostConfig.NanoCpus` e `HostConfig.Memory` contra `WORKER_CPUS` e `WORKER_MEMORY`, logo depois de subir, e o script aborta se não baterem. No fim, um `worker` com `State.OOMKilled` ou `RestartCount` > 0 marca a rodada como inválida.
 
-No fim, o script imprime uma tabela com os números de cada rodada e a mediana de cada número, e a grava em `summary.txt`. Vale a mediana.
+No fim, o script imprime uma tabela com os números de cada rodada e a mediana de cada número, e a grava em `summary.txt`. Vale a mediana, das rodadas válidas. No S1, as colunas são `run`, `valid`, `sent` (Deliveries `sent`), `drain_s` (da primeira à última conclusão) e `sent_per_s` (a vazão de drenagem), e um aviso quando `sent` difere de `PRELOAD`, porque uma rodada cujas mensagens caem na dead-letter também esvazia a fila. Ao sair, por erro ou não, o script derruba o projeto com `down -v`.
 
 ### Pré-carga
 
 Os cenários de drenagem (S1, S3, S5) carregam a fila pela **fila direta**, antes de existir worker, com `bench/k6/preload.js`:
-- `shared-iterations` com `PRELOAD` iterações. Cada uma monta o envelope v2 inteiro, como faria quem publica direto ([`direct-message`](direct-message.md#publication-o-envelope-v2)): `version` 2, `type`, `project` `bench`, um UUID v4 novo em `id` (de `k6/crypto`, sem import remoto), `occurred_at` de agora, `content` no tamanho de `PAYLOAD` e o `to` do cenário, com Addresses `email` inline;
-- publica pelo endpoint de publish do management, `POST /api/exchanges/%2F/amq.default/publish`, com `routing_key` igual a `MESSAGES_QUEUE`, `delivery_mode` 2, e confere `{"routed": true}`;
+- `shared-iterations` com `PRELOAD` iterações, 20 VUs e `maxDuration` de 2 h (o padrão do k6, 10 min, cortaria a pré-carga calado). Cada uma monta o envelope v2 inteiro, como faria quem publica direto ([`direct-message`](direct-message.md#publication-o-envelope-v2)): `version` 2, `type`, `project` `bench`, um UUID v4 novo em `id` (os 16 bytes do `randomBytes` de `k6/crypto`, sem import remoto), `occurred_at` de agora, `content` no tamanho de `PAYLOAD` e o `to` do cenário, com Addresses `email` inline;
+- publica pelo endpoint de publish do management, `POST /api/exchanges/%2F/amq.default/publish`, com `routing_key` igual a `MESSAGES_QUEUE`, `delivery_mode` 2, e confere `{"routed": true}`. O endpoint existe no RabbitMQ 4.3 da stack (confirmado no 4.3.9, no smoke do ticket 1), então o fallback pela API não foi preciso. Um `check` que falha reprova o threshold `checks` e a rodada aborta;
 - o endpoint não serve para publicar em alta vazão, e não precisa: a pré-carga não é medida.
 
 **Desvio**: o [Plano de benchmark](https://github.com/felipemaejima/message-dispatcher/issues/17#issuecomment-8123390791) pré-carregava o S1 com o RabbitMQ PerfTest. O `--help` da imagem `pivotalrabbitmq/perf-test` só oferece corpo de arquivos fixos (`-B`), JSON aleatório de um pool (`--json-body`, `--body-count`) ou bytes de um tamanho (`-s`). Não há como pôr um `id` único em cada mensagem. Um corpo repetido tem o mesmo (`project`, `id`, `occurred_at`), e o worker o trata como reentrega: `ack` sem escrever nada. Um JSON aleatório cai na dead-letter. Nos dois casos, o S1 não mediria nada. O k6, que já é o gerador do S2, monta o envelope em JS, e o PerfTest sai do benchmark. Se o endpoint de publish não existir no RabbitMQ 4.3, o ticket 1 pré-carrega pela API com o `worker` em 0 réplicas e registra a troca.
@@ -99,11 +100,11 @@ As fontes são as do [Plano de benchmark](https://github.com/felipemaejima/messa
 
 ### O que o `report.sql` calcula
 
-Roda por `docker compose exec -T postgres psql -v project=bench < bench/sql/report.sql`, sobre `attempts` do Project `bench`. Com 0% de erro, cada Delivery `sent` tem exatamente uma Attempt `succeeded`, então a tabela `attempts` basta. A conclusão de uma Attempt é `started_at + duration_ms`.
+Roda por `docker compose exec -T postgres psql -X -U app -d app -v project=bench < bench/sql/report.sql`, sobre `attempts` do Project `bench` (junta com `deliveries` em `id` e `occurred_at`, porque `attempts` não tem `project`). Os números que vão para o `summary.txt` saem em linhas `chave=valor` (`drain_per_s=…`); o resto, em tabelas. Com 0% de erro, cada Delivery `sent` tem exatamente uma Attempt `succeeded`, então a tabela `attempts` basta. A conclusão de uma Attempt é `started_at + duration_ms`.
 - **Vazão de drenagem**: as Attempts `succeeded`, ordenadas pela conclusão, sem os primeiros e os últimos 10% (o aquecimento e a cauda). Vazão = 80% de N ÷ o intervalo entre a primeira e a última restantes. O corte por contagem vale para qualquer `PRELOAD`.
-- **Vazão de chegada**: as Attempts `succeeded` concluídas no patamar ÷ a duração do patamar. O patamar vai de `min(occurred_at)` + aquecimento até + aquecimento + duração.
+- **Vazão de chegada**: as Attempts `succeeded` concluídas no patamar ÷ a duração do patamar. O patamar vai de `min(occurred_at)` + aquecimento até + aquecimento + duração, com os dois em segundos nas variáveis `warmup` e `duration` do `psql`. Sem `duration`, como no S1, que não tem patamar, a vazão de chegada e a latência não rodam.
 - **Latência ponta a ponta**: `started_at + duration_ms − occurred_at` das Attempts `succeeded` cuja `occurred_at` cai no patamar, com p50, p95, p99 e p99.9 (`percentile_cont`). É a mesma definição do `delivery_latency_seconds` de [`telemetry`](telemetry.md#histórico).
-- **Postgres**: as 15 instruções de maior `total_exec_time` do `pg_stat_statements`, com `calls`, `mean_exec_time` e `wal_bytes`, e `pg_stat_user_tables` das partições de `deliveries` e `attempts` (`n_tup_ins`, `n_tup_upd`, `n_tup_hot_upd`, `n_dead_tup`, `autovacuum_count`). As instruções do `Record` dão o custo da escrita em lote da Attempt `sending` antes do envio.
+- **Postgres**: as 15 instruções de maior `total_exec_time` do `pg_stat_statements`, com `calls`, `mean_exec_time` e `wal_bytes`, e `pg_stat_user_tables` das partições de `deliveries` e `attempts` com alguma escrita (`n_tup_ins`, `n_tup_upd`, `n_tup_hot_upd`, `n_dead_tup`, `autovacuum_count`). As instruções do `Record` dão o custo da escrita em lote da Attempt `sending` antes do envio.
 
 ### Resultados
 

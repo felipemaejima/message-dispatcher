@@ -48,6 +48,10 @@ instance-key: ## Cria, lista ou revoga Instance keys (ARGS=create | list | "revo
 rotate-credentials: ## Recifra as credenciais de Channel com a CREDENTIALS_KEY (rotacao)
 	$(COMPOSE) run --rm api rotate-credentials
 
+# Leva dezenas de minutos e ocupa a maquina. Os parametros (S, WORKERS, ...) vao pelo ambiente.
+bench: ## Benchmark num projeto Compose a parte (S=s1; ver README, Benchmark)
+	@bench/run.sh
+
 # --- go (tudo em container) -------------------------------------------------
 
 # -race: o golang:1.27 tem cgo e gcc; o cache de Channels se diz seguro para uso concorrente.
@@ -95,4 +99,4 @@ shell: ## Abre um shell no container Go
 clean: ## Limpa binarios e cache de build
 	rm -rf bin .cache
 
-.PHONY: help up down logs migrate instance-key rotate-credentials sqlc test test-integration vet tidy deps build shell clean
+.PHONY: help up down logs bench migrate instance-key rotate-credentials sqlc test test-integration vet tidy deps build shell clean
