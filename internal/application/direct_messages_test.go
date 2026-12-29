@@ -812,7 +812,7 @@ func TestSystemPublishingManyPublicationsAtOnceHasAChannelsProviderCalledAtMost1
 	})
 }
 
-func TestWorkerStoppingWhileADeliveryWaitsForItsTokenStopsWaitingAndRequeuesIt(t *testing.T) {
+func TestWorkerStoppingWhileDeliveriesWaitForTheirTokensStopsWaitingRequeuesThemAndGivesTheTokensBack(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorker()
 		w.rateLimited(1)
@@ -820,14 +820,18 @@ func TestWorkerStoppingWhileADeliveryWaitsForItsTokenStopsWaitingAndRequeuesIt(t
 		w.notifier.onSend = func(context.Context) { stop() } // SIGTERM arrives during the first send
 		start := time.Now()
 
-		out := w.Handle(ctx, manyRecipients(t, 2))
+		out := w.Handle(ctx, manyRecipients(t, 3))
 
-		want := []string{"email u-00 sent ", "email u-01 sending "}
+		want := []string{"email u-00 sent ", "email u-01 sending ", "email u-02 sending "}
 		if got := w.statuses(); out != domain.Requeue || !slices.Equal(got, want) || len(w.notifier.sent) != 1 {
 			t.Errorf("outcome %+v, deliveries %q, %d sends, want requeue, %q and one send", out, got, len(w.notifier.sent), want)
 		}
 		if took := time.Since(start); took != 0 {
-			t.Errorf("took %v, want 0s: the second does not wait out its token", took)
+			t.Errorf("took %v, want 0s: the others do not wait out their tokens", took)
+		}
+		channels, _ := w.channels.Channels(context.Background(), "acme", []string{"email"})
+		if wait := channels["email"].Limiter.Reserve().Delay(); wait != time.Second {
+			t.Errorf("the next send waits %v, want 1s: only u-00's token stays spent", wait)
 		}
 	})
 }

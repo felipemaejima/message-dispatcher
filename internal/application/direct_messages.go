@@ -175,6 +175,13 @@ func (h *DirectMessages) Handle(ctx context.Context, body []byte) domain.Outcome
 		rt := routes[name]
 		config := domain.ChannelConfig{Settings: rt.channel.Settings, Credentials: rt.channel.Credentials}
 		wg.Go(func() {
+			defer func() { // stopped (SIGTERM, broker lost): the tokens of the sends not made go back
+				for _, s := range slices.Backward(list) { // the last first, as when the first transaction fails
+					if !s.done && s.reservation != nil {
+						s.reservation.Cancel()
+					}
+				}
+			}()
 			for _, s := range list {
 				if s.reservation != nil {
 					select {
