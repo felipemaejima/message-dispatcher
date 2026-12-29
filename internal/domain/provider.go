@@ -26,11 +26,13 @@ type Field struct {
 }
 
 // ProviderFields is what a Provider declares: the Channel's settings and
-// credentials, and the content a Delivery through it carries.
+// credentials, the content a Delivery through it carries, and the most
+// Attempts a Delivery gets, from 0 to MaxAttempts, 0 meaning MaxAttempts.
 type ProviderFields struct {
 	Settings    []Field `json:"settings"`
 	Credentials []Field `json:"credentials"`
 	Content     []Field `json:"content"`
+	MaxAttempts int     `json:"-"`
 }
 
 // ChannelConfig is a Channel's settings and decrypted credentials, as the

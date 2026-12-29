@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"syscall"
 	"time"
@@ -198,6 +200,11 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 	}
 
 	logger := newLogger(stdout, cfg.logLevel)
+	registry := notifiers(getenv)
+	if err := checkProviders(registry); err != nil {
+		logger.Error("api stopped", "error", err)
+		return 1
+	}
 	pool, err := postgres.Open(ctx, cfg.databaseURL)
 	if err != nil {
 		logger.Error("api stopped", "error", err)
@@ -210,13 +217,12 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 		return 1
 	}
 	// Without the broker at boot the api does not start; later, a dropped connection reopens on the next publish.
-	broker, err := rabbitmq.Dial(cfg.brokerURL, cfg.queue)
+	broker, err := rabbitmq.Dial(cfg.brokerURL, cfg.queue, domain.RetryMinDelay, domain.RetryMaxDelay, rabbitmq.DeliveryLimit)
 	if err != nil {
 		logger.Error("api stopped", "error", err)
 		return 1
 	}
 	defer broker.Close()
-	registry := notifiers(getenv)
 	// Timeouts bound a slow or idle client: the body is at most 1 MiB, so 30 s to read it is ample.
 	srv := &http.Server{
 		Addr: ":8080",
@@ -263,6 +269,11 @@ func work(ctx context.Context, args []string, getenv func(string) string, stdout
 	}
 
 	logger := newLogger(stdout, cfg.logLevel)
+	registry := notifiers(getenv)
+	if err := checkProviders(registry); err != nil {
+		logger.Error("worker stopped", "error", err)
+		return 1
+	}
 	pool, err := postgres.Open(ctx, cfg.databaseURL)
 	if err != nil {
 		logger.Error("worker stopped", "error", err)
@@ -297,7 +308,7 @@ func work(ctx context.Context, args []string, getenv func(string) string, stdout
 			}
 		}
 	}()
-	broker, err := rabbitmq.Dial(cfg.brokerURL, cfg.queue)
+	broker, err := rabbitmq.Dial(cfg.brokerURL, cfg.queue, domain.RetryMinDelay, domain.RetryMaxDelay, rabbitmq.DeliveryLimit)
 	if err != nil {
 		logger.Error("worker stopped", "error", err)
 		return 1
@@ -306,7 +317,7 @@ func work(ctx context.Context, args []string, getenv func(string) string, stdout
 	logger.Info("worker started", "version", version, "queue", cfg.queue)
 
 	handler := application.NewDirectMessages(postgres.NewHistory(pool), postgres.NewProjects(pool),
-		application.NewChannelCache(channels, logger), notifiers(getenv), cfg.retentionDays, logger)
+		application.NewChannelCache(channels, logger), registry, cfg.retentionDays, logger)
 	if err := broker.Consume(ctx, handler.Handle); err != nil {
 		logger.Error("worker stopped", "error", err) // the broker connection dropped: the restart reconnects
 		return 1
@@ -339,6 +350,17 @@ func notifiers(getenv func(string) string) map[string]ports.Notifier {
 		registry["fake"] = fake.NewNotifier()
 	}
 	return registry
+}
+
+// checkProviders refuses a registry with a Provider that declares MaxAttempts
+// out of 0 to domain.MaxAttempts: the process does not start.
+func checkProviders(registry map[string]ports.Notifier) error {
+	for _, name := range slices.Sorted(maps.Keys(registry)) {
+		if n := registry[name].Fields().MaxAttempts; n < 0 || n > domain.MaxAttempts {
+			return fmt.Errorf("provider %s declares MaxAttempts %d, out of 0 to %d", name, n, domain.MaxAttempts)
+		}
+	}
+	return nil
 }
 
 // rotateCredentials re-encrypts, with CREDENTIALS_KEY, every Channel credential

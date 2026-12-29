@@ -31,13 +31,18 @@ var mailFields = domain.ProviderFields{Content: []domain.Field{
 // recordingNotifier is a Provider that records what it sends; fail, when set,
 // decides each Send's error.
 type recordingNotifier struct {
-	mu     sync.Mutex
-	sent   []domain.OutboundDelivery
-	fail   func(domain.OutboundDelivery) error
-	onSend func(ctx context.Context) // runs inside Send, before it returns
+	maxAttempts int // what it declares
+	mu          sync.Mutex
+	sent        []domain.OutboundDelivery
+	fail        func(domain.OutboundDelivery) error
+	onSend      func(ctx context.Context) // runs inside Send, before it returns
 }
 
-func (n *recordingNotifier) Fields() domain.ProviderFields             { return mailFields }
+func (n *recordingNotifier) Fields() domain.ProviderFields {
+	f := mailFields
+	f.MaxAttempts = n.maxAttempts
+	return f
+}
 func (n *recordingNotifier) ValidateChannel(_, _ map[string]any) error { return nil }
 func (n *recordingNotifier) Send(ctx context.Context, _ domain.ChannelConfig, d domain.OutboundDelivery) (string, error) {
 	if n.onSend != nil {
@@ -308,16 +313,18 @@ func TestRecipientNeverGetsALineBreakInAOneLineField(t *testing.T) {
 	}
 }
 
-func TestSystemSendingThroughAProviderThatRefusesGetsTheDeliveryFailedByTheErrorClass(t *testing.T) {
+func TestSystemSendingThroughAProviderThatRefusesGetsTheDeliveryRetriedOrFailedByTheErrorClass(t *testing.T) {
 	for _, tc := range []struct {
 		err    error
 		result domain.AttemptResult
+		status domain.DeliveryStatus
 		reason domain.DeliveryReason
+		out    domain.Outcome
 	}{
-		{&domain.ProviderError{Class: domain.ClassPermanent, HTTPStatus: 422, Code: "validation_error", Message: "bad to"}, "permanent", domain.ProviderRejected},
-		{&domain.ProviderError{Class: domain.ClassTransient, HTTPStatus: 503, Message: "down"}, "transient", domain.AttemptsExhausted},
-		{&domain.ProviderError{Class: domain.ClassRateLimited, HTTPStatus: 429, Message: "slow down"}, "rate_limited", domain.AttemptsExhausted},
-		{errors.New("dial tcp: i/o timeout"), "transient", domain.AttemptsExhausted},
+		{&domain.ProviderError{Class: domain.ClassPermanent, HTTPStatus: 422, Code: "validation_error", Message: "bad to"}, "permanent", domain.StatusFailed, domain.ProviderRejected, domain.Ack},
+		{&domain.ProviderError{Class: domain.ClassTransient, HTTPStatus: 503, Message: "down"}, "transient", domain.StatusRetrying, "", domain.RetryAttempt(1)},
+		{&domain.ProviderError{Class: domain.ClassRateLimited, HTTPStatus: 429, Message: "slow down"}, "rate_limited", domain.StatusRetrying, "", domain.RetryAttempt(1)},
+		{errors.New("dial tcp: i/o timeout"), "transient", domain.StatusRetrying, "", domain.RetryAttempt(1)},
 	} {
 		w := newWorker()
 		w.notifier.fail = func(domain.OutboundDelivery) error { return tc.err }
@@ -326,8 +333,8 @@ func TestSystemSendingThroughAProviderThatRefusesGetsTheDeliveryFailedByTheError
 
 		id := domain.DeliveryID("acme", uuid.MustParse(publicationUUID), "", "e:u-alice", "email")
 		d, a := w.history.Stored[id], w.history.Attempts[portstest.AttemptKey{Delivery: id, Number: 1}]
-		if out != domain.Ack || d.Status != domain.StatusFailed || d.Reason != tc.reason || a.Result != tc.result {
-			t.Errorf("%v: outcome %+v, delivery %s %s, attempt %s, want ack, failed %s and attempt %s", tc.err, out, d.Status, d.Reason, a.Result, tc.reason, tc.result)
+		if out != tc.out || d.Status != tc.status || d.Reason != tc.reason || a.Result != tc.result {
+			t.Errorf("%v: outcome %+v, delivery %s %q, attempt %s, want %+v, %s %q and attempt %s", tc.err, out, d.Status, d.Reason, a.Result, tc.out, tc.status, tc.reason, tc.result)
 		}
 		var perr *domain.ProviderError
 		if errors.As(tc.err, &perr) && (a.HTTPStatus != perr.HTTPStatus || a.ProviderCode != perr.Code || a.Error != perr.Message) {
@@ -507,5 +514,131 @@ func TestSystemPublishingWhatTheWorkerRefusesWhilePostgresFailsHasItRequeuedNotL
 		if !strings.Contains(w.logs.String(), `"level":"ERROR"`) {
 			t.Errorf("%s: log %s, want an error", step, w.logs.String())
 		}
+	}
+}
+
+// threeRecipients is a Direct message to alice, carol and dave on email.
+func threeRecipients(t *testing.T) []byte {
+	return publish(t, func(m map[string]any) {
+		m["to"] = []any{
+			map[string]any{"external_id": "u-alice", "addresses": map[string]any{"email": "alice@example.com"}},
+			map[string]any{"external_id": "u-carol", "addresses": map[string]any{"email": "carol@example.com"}},
+			map[string]any{"external_id": "u-dave", "addresses": map[string]any{"email": "dave@example.com"}},
+		}
+	})
+}
+
+// store records who's email Delivery of body as a previous round left it.
+func (w *worker) store(t *testing.T, body []byte, who string, status domain.DeliveryStatus, attempts int) uuid.UUID {
+	t.Helper()
+	pub, _ := domain.ParseDirectMessage(body)
+	id := domain.DeliveryID("acme", pub.ID, "", "e:"+who, "email")
+	w.history.Record(context.Background(), domain.HistoryBatch{Deliveries: []domain.DeliveryRecord{{ID: id, OccurredAt: pub.OccurredAt,
+		Project: "acme", PublicationID: pub.ID, Channel: "email", RecipientExternalID: who, Address: who + "@example.com", Status: status, AttemptCount: attempts}}})
+	return id
+}
+
+func TestSystemWhoseProviderFailsAgainRetriesTheWholePublicationByItsFurthestAttempt(t *testing.T) {
+	w := newWorker()
+	w.notifier.fail = func(domain.OutboundDelivery) error {
+		return &domain.ProviderError{Class: domain.ClassTransient, HTTPStatus: 503, Message: "down"}
+	}
+	body := threeRecipients(t)
+	alice := w.store(t, body, "u-alice", domain.StatusRetrying, 3)
+	w.store(t, body, "u-dave", domain.StatusSent, 1)
+
+	out := w.handle(t, body)
+
+	want := []string{"email u-alice retrying ", "email u-carol retrying ", "email u-dave sent "}
+	if got := w.statuses(); out != domain.RetryAttempt(4) || !slices.Equal(got, want) {
+		t.Errorf("outcome %+v, deliveries %q, want retry(attempt, 4) and %q", out, got, want)
+	}
+	if a, ok := w.history.Attempts[portstest.AttemptKey{Delivery: alice, Number: 4}]; !ok || a.Result != "transient" {
+		t.Errorf("attempts %+v, want alice's 4th transient", w.history.Attempts)
+	}
+	if n := strings.Count(w.logs.String(), `"level":"INFO","msg":"delivery retrying"`); n != 2 {
+		t.Errorf("log %s, want an info per Delivery retrying", w.logs.String())
+	}
+	if !strings.Contains(w.logs.String(), `"channel":"email","attempt":4`) {
+		t.Errorf("log %s, want the channel and the Attempt number", w.logs.String())
+	}
+}
+
+func TestSystemWhoseProviderFailsTheLastAttemptHasTheDeliveryFailedAttemptsExhausted(t *testing.T) {
+	w := newWorker()
+	w.notifier.fail = func(domain.OutboundDelivery) error { return errors.New("dial tcp: i/o timeout") }
+	body := publish(t, nil)
+	alice := w.store(t, body, "u-alice", domain.StatusRetrying, 7)
+
+	out := w.handle(t, body)
+
+	d, a := w.history.Stored[alice], w.history.Attempts[portstest.AttemptKey{Delivery: alice, Number: 8}]
+	if out != domain.Ack || d.Status != domain.StatusFailed || d.Reason != domain.AttemptsExhausted || a.Result != "transient" {
+		t.Errorf("outcome %+v, delivery %s %s, attempt 8 %q, want ack, failed attempts_exhausted and attempt 8 transient", out, d.Status, d.Reason, a.Result)
+	}
+	if !strings.Contains(w.logs.String(), `"level":"WARN","msg":"delivery failed"`) || !strings.Contains(w.logs.String(), `"reason":"attempts_exhausted"`) {
+		t.Errorf("log %s, want a warn with attempts_exhausted", w.logs.String())
+	}
+}
+
+func TestWorkerStoppingAfterADeliveryWentToRetryingReturnsTheRetryNotTheRequeue(t *testing.T) {
+	w := newWorker()
+	ctx, stop := context.WithCancel(context.Background())
+	w.notifier.fail = func(domain.OutboundDelivery) error { stop(); return errors.New("connection reset") }
+	body := publish(t, func(m map[string]any) {
+		m["to"] = []any{
+			map[string]any{"external_id": "u-alice", "addresses": map[string]any{"email": "alice@example.com"}},
+			map[string]any{"external_id": "u-carol", "addresses": map[string]any{"email": "carol@example.com"}},
+		}
+	})
+
+	out := w.Handle(ctx, body)
+
+	want := []string{"email u-alice retrying ", "email u-carol sending "}
+	if got := w.statuses(); out != domain.RetryAttempt(1) || !slices.Equal(got, want) {
+		t.Errorf("outcome %+v, deliveries %q, want retry(attempt, 1) and %q", out, got, want)
+	}
+}
+
+func TestSystemOnAProviderAllowing3AttemptsHasTheDeliveryFailedOnTheThird(t *testing.T) {
+	w := newWorker()
+	w.notifier.maxAttempts = 3
+	w.notifier.fail = func(domain.OutboundDelivery) error { return errors.New("connection reset") }
+	body := publish(t, nil)
+	alice := domain.DeliveryID("acme", uuid.MustParse(publicationUUID), "", "e:u-alice", "email")
+
+	var outs []domain.Outcome
+	for range 3 {
+		outs = append(outs, w.handle(t, body))
+	}
+
+	want := []domain.Outcome{domain.RetryAttempt(1), domain.RetryAttempt(2), domain.Ack}
+	if d := w.history.Stored[alice]; !slices.Equal(outs, want) || d.Status != domain.StatusFailed || d.Reason != domain.AttemptsExhausted || d.AttemptCount != 3 {
+		t.Errorf("outcomes %+v, alice %s %s after %d Attempts, want %+v and failed attempts_exhausted after 3", outs, d.Status, d.Reason, d.AttemptCount, want)
+	}
+}
+
+func TestSystemWhoseChannelWasRepointedToAProviderAllowingFewerAttemptsHasThoseAlreadyPastItFailed(t *testing.T) {
+	w := newWorker()
+	w.notifier.maxAttempts = 3 // the Provider the Channel points to now
+	body := threeRecipients(t)
+	alice := w.store(t, body, "u-alice", domain.StatusRetrying, 5)
+	w.store(t, body, "u-carol", domain.StatusSending, 3)
+	w.store(t, body, "u-dave", domain.StatusRetrying, 2)
+
+	out := w.handle(t, body)
+
+	want := []string{"email u-alice failed attempts_exhausted", "email u-carol failed attempts_exhausted", "email u-dave sent "}
+	if got := w.statuses(); out != domain.Ack || !slices.Equal(got, want) {
+		t.Errorf("outcome %+v, deliveries %q, want ack and %q", out, got, want)
+	}
+	if got := w.notifier.addresses(); !slices.Equal(got, []string{"dave@example.com"}) {
+		t.Errorf("sent to %v, want dave only", got)
+	}
+	if _, ok := w.history.Attempts[portstest.AttemptKey{Delivery: alice, Number: 6}]; ok {
+		t.Errorf("attempts %+v, want none for alice", w.history.Attempts)
+	}
+	if n := strings.Count(w.logs.String(), `"level":"WARN","msg":"delivery failed"`); n != 2 {
+		t.Errorf("log %s, want a warn per Delivery out of Attempts", w.logs.String())
 	}
 }
