@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -235,6 +236,47 @@ func TestWorkerHittingAPostgresFailurePausesAfterTheMessagesInFlightFinishUncanc
 		t.Fatal(err)
 	}
 	handleOnce(t, b, domain.Ack)
+}
+
+func TestWorkerLosingTheBrokerWhileAPauseWaitsForItsHandlersCancelsThemAndReturnsTheLoss(t *testing.T) {
+	b, _, _ := brokerOn(t, DeliveryLimit)
+	for range 2 {
+		if err := b.Publish(context.Background(), []byte(`{}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var failing atomic.Int32
+	inFlight, paused := make(chan struct{}), make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- b.Consume(context.Background(), func(hctx context.Context, body []byte) domain.Outcome {
+			if failing.Add(1) == 1 {
+				<-inFlight
+				defer close(paused)
+				return domain.RetryPostgres
+			}
+			close(inFlight)
+			<-hctx.Done() // only the lost connection stops it
+			return domain.Requeue
+		})
+	}()
+	select {
+	case <-paused:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timeout aguardando as mensagens")
+	}
+	time.Sleep(200 * time.Millisecond) // the pause cancels the consumer
+
+	b.Close()
+
+	select {
+	case err := <-done:
+		if err == nil || errors.Is(err, ports.ErrConsumerPaused) || !strings.Contains(err.Error(), "connection lost") {
+			t.Fatalf("Consume devolveu %v, quer a perda da conexão", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Consume não voltou: o handler não foi cancelado")
+	}
 }
 
 func TestWorkerPausingWithAFullPrefetchReturnsEveryMessageUncounted(t *testing.T) {

@@ -187,7 +187,7 @@ loop:
 			ch.Cancel(tag, false)
 			break loop
 		case err := <-closed:
-			lost = errors.Join(errors.New("rabbitmq: connection lost"), err)
+			lost = connectionLost(err)
 			break loop
 		case <-pause:
 			ch.Cancel(tag, false)
@@ -216,10 +216,13 @@ loop:
 	// On a pause the handlers are not cancelled: one that recorded sending still calls the Provider.
 	finished := make(chan struct{})
 	go func() { wg.Wait(); close(finished) }()
+	if lost != nil {
+		closed = nil // closed, once it delivered, only reads nil
+	}
 	select {
 	case <-finished:
 	case err := <-closed: // a drop while they finish cancels them as one during the loop does
-		lost = errors.Join(errors.New("rabbitmq: connection lost"), err)
+		lost = connectionLost(err)
 		stop()
 		<-finished
 	}
@@ -232,6 +235,15 @@ loop:
 	// Read after the wait: a handler may return retry(postgres) after the loop broke.
 	if lost == nil && ctx.Err() == nil && paused.Load() {
 		return ports.ErrConsumerPaused
+	}
+	return lost
+}
+
+// connectionLost is the error of a dropped connection; err is nil on a graceful close.
+func connectionLost(err *amqp.Error) error {
+	lost := errors.New("rabbitmq: connection lost")
+	if err != nil { // a nil *amqp.Error in errors.Join would panic once formatted
+		return errors.Join(lost, err)
 	}
 	return lost
 }
