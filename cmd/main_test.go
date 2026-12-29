@@ -401,7 +401,11 @@ func providerNames(t *testing.T, getenv func(string) string) []string {
 	req.Header.Set("Authorization", "Bearer "+key)
 	w := httptest.NewRecorder()
 
-	httpapi.New(slog.New(slog.NewJSONHandler(io.Discard, nil)), httpapi.Services{Keys: keys, Notifiers: notifiers(getenv)}).ServeHTTP(w, req)
+	registry, err := notifiers(getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpapi.New(slog.New(slog.NewJSONHandler(io.Discard, nil)), httpapi.Services{Keys: keys, Notifiers: registry}).ServeHTTP(w, req)
 
 	var page struct {
 		Data []struct {
@@ -458,7 +462,7 @@ func TestOperatorBootingWithAProviderAllowingAttemptsOutOf0To8IsRefused(t *testi
 			t.Errorf("MaxAttempts %d: error %v, want nil", n, err)
 		}
 	}
-	if err := checkProviders(notifiers(env(map[string]string{"FAKE_PROVIDER_ENABLED": "true"}))); err != nil {
+	if _, err := notifiers(env(map[string]string{"FAKE_PROVIDER_ENABLED": "true"})); err != nil {
 		t.Errorf("resend and fake: error %v, want nil", err)
 	}
 }
