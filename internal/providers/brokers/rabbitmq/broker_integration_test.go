@@ -253,7 +253,7 @@ func TestWorkerLosingTheBrokerCancelsTheMessagesInFlightAndReturnsTheLoss(t *tes
 		t.Fatal("timeout aguardando a mensagem")
 	}
 
-	b.Close() // a graceful close may notify nil, which must not panic once formatted
+	b.Close()
 
 	select {
 	case err := <-done:

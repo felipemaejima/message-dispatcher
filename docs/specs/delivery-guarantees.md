@@ -297,6 +297,6 @@ Fora do v2: limitador global entre réplicas, reprocessar a dead-letter pela API
   - o `reject` volta depois do `min_delay` com `x-delivery-count` 1;
   - o `nack` de uma mensagem nova volta depois do `min_delay`, sem incrementar o `x-delivery-count`;
   - com um `delivery-limit` baixo, a mensagem que passa dele cai na `.dead`;
-  - `retry(postgres)` faz o `Consume` retornar `ports.ErrConsumerPaused` depois de aplicar os desfechos em andamento, sem cancelar os handlers, e a mensagem volta à fila.
+  - `retry(postgres)` faz o `Consume` retornar `ports.ErrConsumerPaused` depois de aplicar os desfechos em andamento, com os handlers cancelados como no SIGTERM, e a mensagem volta à fila sem contar no `delivery-count`; uma queda da conexão no consumo cancela os handlers e devolve o erro da conexão.
 - O teste de integração do adapter Postgres de `Idempotency-Key` prova que duas tomadas simultâneas da mesma chave dão uma vitória e um em voo, que a trava vencida é retomada e que o `Release` da requisição que perdeu a trava não solta a da que a retomou, que a linha apagada no meio da tomada volta ao passo 1, que a linha com mais de 24 h é substituída, e que o job apaga só as linhas com mais de 24 h.
 - `make ci` passa, inclusive o drift do OpenAPI.
