@@ -245,8 +245,8 @@ func (h *DirectMessages) Handle(ctx context.Context, body []byte) domain.Outcome
 
 // logRecorded logs each Delivery of a recorded batch at the level of its
 // status (docs/specs/telemetry.md#níveis), and at debug each Attempt that
-// left sending. A Delivery's line carries its id, Channel, Provider, Attempt
-// count and reason, and the HTTP status and code of its Provider's error,
+// left sending. A Delivery's line carries its id, Channel and, when it has
+// them, Provider, Attempt count and reason, and the HTTP status and code of its Provider's error,
 // never the error's text nor the Recipient.
 func logRecorded(log *slog.Logger, batch domain.HistoryBatch, routes map[string]route) {
 	attempts := map[uuid.UUID]domain.AttemptRecord{}
@@ -260,7 +260,9 @@ func logRecorded(log *slog.Logger, batch domain.HistoryBatch, routes map[string]
 		if p := routes[d.Channel].channel.Provider; p != "" {
 			attrs = append(attrs, "provider", p)
 		}
-		attrs = append(attrs, "attempt", d.AttemptCount)
+		if d.AttemptCount > 0 {
+			attrs = append(attrs, "attempt", d.AttemptCount)
+		}
 		if d.Reason != "" {
 			attrs = append(attrs, "reason", d.Reason)
 		}

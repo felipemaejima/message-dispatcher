@@ -700,7 +700,7 @@ O `serve`, o `work`, o `instance-key` e o `rotate-credentials` abrem um `pgxpool
 
 - **Worker**: as linhas de uma Publication levam `project` e `publication_id`, a chave que liga a
   API ao worker, e as de uma Delivery acrescentam `delivery_id`, `channel`, `provider`, `attempt`
-  (o número) e, quando há, `reason`. Um erro do Provider aparece só por `http_status` e
+  (o número) e `reason`, quando há. Um erro do Provider aparece só por `http_status` e
   `provider_code`, nunca pelo texto, que fica no histórico. O campo `error` é só de erro de
   infraestrutura (Postgres, broker, decifragem).
 - **API**: uma linha `request` por request, com `request_id` (o `X-Request-Id`), `method`,
@@ -711,7 +711,7 @@ O `serve`, o `work`, o `instance-key` e o `rotate-credentials` abrem um `pgxpool
 | Nível | O quê |
 |---|---|
 | `debug` | request 2xx; Delivery `sent` ou `skipped`; cada Attempt (`attempt`, com o `result`) |
-| `info` | boot, topologia, desligamento; rodada do job de partições que criou ou apagou algo; `rotate-credentials` com as contagens; `consumer resumed`; request 4xx; Delivery que vai para `retrying` |
+| `info` | boot, desligamento; rodada do job de partições que criou ou apagou algo; `rotate-credentials` com as contagens; `consumer resumed`; request 4xx; Delivery que vai para `retrying` |
 | `warn` | Delivery `failed`; dead-letter, com `reason`; adiamento por rate limit, com `project` e `channel` |
 | `error` | Postgres ou broker fora (`consumer paused` uma vez por pausa, a conexão do broker perdida); credencial que nenhuma chave decifra, com `project` e `channel`; request 5xx e panic |
 

@@ -193,7 +193,7 @@ func TestOperatorAtDebugFollowsAPublicationThroughEachDeliveryAndAttemptByItsCon
 		t.Errorf("sent lines %v, want alice's at debug with its context", sent)
 	}
 	if len(skipped) != 2 || !slices.ContainsFunc(skipped, func(l map[string]any) bool {
-		return has(l, merge(context, map[string]any{"level": "DEBUG", "delivery_id": bob, "channel": "email", "reason": "recipient_not_found"}))
+		return has(l, merge(context, map[string]any{"level": "DEBUG", "delivery_id": bob, "channel": "email", "reason": "recipient_not_found"}), "attempt")
 	}) {
 		t.Errorf("skipped lines %v, want two at debug, bob's with recipient_not_found", skipped)
 	}

@@ -213,6 +213,20 @@ func TestOperatorSeesEachRequestLineAtTheLevelOfItsStatusAndThe500sCause(t *test
 	}
 }
 
+func TestOperatorSeesNoErrorOnARequestLineBelow500(t *testing.T) {
+	r, logs := newLoggedRouter()
+	r.GET("/v1/teapot", func(c *gin.Context) { // as Gin's render does when the write fails
+		_ = c.Error(errors.New("write: broken pipe"))
+		c.Status(http.StatusTeapot)
+	})
+
+	do(r, httptest.NewRequest(http.MethodGet, "/v1/teapot", nil))
+
+	if line := requestLine(t, logs); line["status"] != 418.0 || line["error"] != nil {
+		t.Errorf("request line %v, want 418 without error", line)
+	}
+}
+
 func TestOperatorReadingTheRequestLogNeverSeesTheKeyTheIdempotencyKeyTheRecipientNorTheQuery(t *testing.T) {
 	const message = `{"content": {"email": {"subject": "Oi", "html": "<p>Secret body</p>"}},
 		"to": [{"external_id": "u-carol", "addresses": {"email": "carol@example.com"}, "attributes": {"plan": "gold-tier"}}]}`
