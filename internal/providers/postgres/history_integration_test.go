@@ -42,7 +42,7 @@ func firstTouch(occurredAt time.Time) domain.HistoryBatch {
 }
 
 // outcome is the second transaction of first, with the Delivery status and the Attempt result.
-func outcome(first domain.HistoryBatch, status domain.DeliveryStatus, reason domain.DeliveryReason, result, message string) domain.HistoryBatch {
+func outcome(first domain.HistoryBatch, status domain.DeliveryStatus, reason domain.DeliveryReason, result domain.AttemptResult, message string) domain.HistoryBatch {
 	d, a := first.Deliveries[0], first.Attempts[0]
 	d.Status, d.Reason, a.Result, a.Error, a.Duration = status, reason, result, message, 120*time.Millisecond
 	return domain.HistoryBatch{Deliveries: []domain.DeliveryRecord{d}, Attempts: []domain.AttemptRecord{a}}

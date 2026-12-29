@@ -106,7 +106,7 @@ func recordAttempts(ctx context.Context, tx pgx.Tx, as []domain.AttemptRecord) e
 	results, providers := make([]string, n), make([]string, n)
 	messageIDs, codes, errs := make([]pgtype.Text, n), make([]pgtype.Text, n), make([]pgtype.Text, n)
 	for i, a := range as {
-		ids[i], occurred[i], numbers[i], started[i], results[i], providers[i] = pgUUID(a.DeliveryID), a.OccurredAt, int32(a.Number), a.StartedAt, a.Result, a.Provider
+		ids[i], occurred[i], numbers[i], started[i], results[i], providers[i] = pgUUID(a.DeliveryID), a.OccurredAt, int32(a.Number), a.StartedAt, string(a.Result), a.Provider
 		if a.Result != domain.ResultSending {
 			durations[i] = pgtype.Int8{Int64: a.Duration.Milliseconds(), Valid: true}
 		}

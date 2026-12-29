@@ -128,7 +128,7 @@ func getDelivery(history ports.HistoryReader) gin.HandlerFunc {
 		Number            int       `json:"number"`
 		StartedAt         time.Time `json:"started_at"`
 		DurationMS        *int64    `json:"duration_ms"`
-		Result            string    `json:"result"`
+		Result            domain.AttemptResult `json:"result"`
 		Provider          string    `json:"provider"`
 		ProviderMessageID *string   `json:"provider_message_id"`
 		HTTPStatus        *int      `json:"http_status"`

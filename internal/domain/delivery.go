@@ -70,10 +70,13 @@ const (
 	ClassRateLimited ErrorClass = "rate_limited"
 )
 
-// Attempt results: sending until its outcome, succeeded, or the class of the error.
+// AttemptResult is where an Attempt stands: sending until its outcome,
+// succeeded, or the ErrorClass of the error (AttemptResult(class)).
+type AttemptResult string
+
 const (
-	ResultSending   = "sending"
-	ResultSucceeded = "succeeded"
+	ResultSending   AttemptResult = "sending"
+	ResultSucceeded AttemptResult = "succeeded"
 )
 
 // ProviderError is a Send the Provider refused or could not complete. Message is
@@ -163,7 +166,7 @@ type AttemptRecord struct {
 	Number            int
 	StartedAt         time.Time
 	Duration          time.Duration // with the outcome
-	Result            string        // ResultSending, ResultSucceeded or an ErrorClass
+	Result            AttemptResult
 	Provider          string
 	ProviderMessageID string
 	HTTPStatus        int

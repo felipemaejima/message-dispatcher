@@ -194,7 +194,7 @@ func outcome(s *send, providerID string, err error) {
 	}
 	perr := &domain.ProviderError{Class: domain.ClassTransient, Message: err.Error()}
 	errors.As(err, &perr)
-	s.attempt.Result, s.attempt.HTTPStatus, s.attempt.ProviderCode, s.attempt.Error = string(perr.Class), perr.HTTPStatus, perr.Code, perr.Message
+	s.attempt.Result, s.attempt.HTTPStatus, s.attempt.ProviderCode, s.attempt.Error = domain.AttemptResult(perr.Class), perr.HTTPStatus, perr.Code, perr.Message
 	s.delivery.Status, s.delivery.Reason = domain.StatusFailed, domain.AttemptsExhausted
 	if perr.Class == domain.ClassPermanent {
 		s.delivery.Reason = domain.ProviderRejected
@@ -274,17 +274,18 @@ func (h *DirectMessages) reject(ctx context.Context, m domain.DirectMessage, r d
 
 // deadLetter logs the reason and, when they came, the project and id: never the body.
 func (h *DirectMessages) deadLetter(m domain.DirectMessage, reason domain.Reason) domain.Outcome {
-	h.logger.Warn("publication dead-lettered", append([]any{"reason", reason}, ids(m)...)...)
+	h.logger.Warn("publication dead-lettered", append([]any{"reason", reason}, logAttrs(m)...)...)
 	return domain.DeadLetter(reason)
 }
 
 // failed is a Postgres failure: the Publication goes back to the queue.
 func (h *DirectMessages) failed(m domain.DirectMessage, err error) domain.Outcome {
-	h.logger.Error("postgres failed", append(ids(m), "error", err)...)
+	h.logger.Error("postgres failed", append(logAttrs(m), "error", err)...)
 	return domain.Requeue
 }
 
-func ids(m domain.DirectMessage) []any {
+// logAttrs is the project and id of m that came, as log attributes.
+func logAttrs(m domain.DirectMessage) []any {
 	var attrs []any
 	if m.Project != "" {
 		attrs = append(attrs, "project", m.Project)

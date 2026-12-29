@@ -32,7 +32,7 @@ func storedHistory() *portstest.History {
 			{Project: "acme", Delivery: domain.Delivery{ID: sent, PublicationID: publicationID, OccurredAt: occurredAt, Channel: "email",
 				RecipientExternalID: "u1", Address: "a@b.com", Status: domain.StatusSent, CreatedAt: at, UpdatedAt: at.Add(time.Second),
 				Attempts: []domain.AttemptRecord{
-					{Number: 1, StartedAt: at, Duration: 80 * time.Millisecond, Result: string(domain.ClassTransient), Provider: "resend", HTTPStatus: 503, Error: "down"},
+					{Number: 1, StartedAt: at, Duration: 80 * time.Millisecond, Result: domain.AttemptResult(domain.ClassTransient), Provider: "resend", HTTPStatus: 503, Error: "down"},
 					{Number: 2, StartedAt: at.Add(time.Second), Duration: 120 * time.Millisecond, Result: domain.ResultSucceeded, Provider: "resend", ProviderMessageID: "re_1", HTTPStatus: 200},
 				}}},
 			{Project: "acme", Delivery: domain.Delivery{ID: skipped, PublicationID: publicationID, OccurredAt: occurredAt, Channel: "email",

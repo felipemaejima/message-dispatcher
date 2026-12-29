@@ -311,7 +311,7 @@ func TestRecipientNeverGetsALineBreakInAOneLineField(t *testing.T) {
 func TestSystemSendingThroughAProviderThatRefusesGetsTheDeliveryFailedByTheErrorClass(t *testing.T) {
 	for _, tc := range []struct {
 		err    error
-		result string
+		result domain.AttemptResult
 		reason domain.DeliveryReason
 	}{
 		{&domain.ProviderError{Class: domain.ClassPermanent, HTTPStatus: 422, Code: "validation_error", Message: "bad to"}, "permanent", domain.ProviderRejected},
