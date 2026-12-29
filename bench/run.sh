@@ -146,7 +146,7 @@ for n in $(seq 1 "$RUNS"); do
   if [ "$S" = s8 ]; then
     # O tick ja passou: o relatorio espera o fim do DELETE, a linha partitions maintained com chaves apagadas.
     if (($(date +%s%3N) >= TICK_AT)); then
-      until grep -qE '"idempotency_keys_deleted":[1-9]|"msg":"partition job failed"' \
+      until grep -qE '"idempotency_keys_deleted":[1-9]|"msg":"partition job (failed|gave up)"' \
         < <("${C[@]}" logs --no-color --no-log-prefix worker); do sleep 10; done
     fi
     "${C[@]}" logs --no-color --no-log-prefix worker >"$out/worker.log"
@@ -193,6 +193,9 @@ if [ "$S" = s8 ]; then
       echo "aviso: WARMUP=$WARMUP PLATEAU=$PLATEAU encurtam o S8; o tick so cai sob carga com 120 e 3900"
     awk '$6 == "-" {printf "aviso: o tick nao caiu no patamar da rodada %s\n", $1}
       $8 != "-" && $8 > 60000 {printf "aviso: o DELETE da rodada %s levou %s ms, mais que o minuto do tick\n", $1, $8}' "$dir/rows"
+    for f in "$dir"/run-*/k6.txt; do # o DELETE pode passar do minuto do tick
+      echo "p99 da API (ms) em cada minuto desde o tick, ${f#"$dir"/}: $(sed -n 's/^tick_min_p99_ms=//p' "$f")"
+    done
   } | tee "$dir/summary.txt"
   rm "$dir/rows"; exit
 fi
