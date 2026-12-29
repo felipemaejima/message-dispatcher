@@ -94,7 +94,9 @@ func TestWorkerDeadLetteringAMessagePutsItOnTheDeadQueueWithTheReason(t *testing
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- b.Consume(ctx, func(context.Context, []byte) domain.Outcome { return domain.DeadLetter(domain.ReasonUnsupportedVersion) })
+		done <- b.Consume(ctx, func(context.Context, []byte) domain.Outcome {
+			return domain.DeadLetter(domain.ReasonUnsupportedVersion)
+		})
 	}()
 
 	if err := b.Publish(context.Background(), []byte(`{"channel":"resend"}`)); err != nil {

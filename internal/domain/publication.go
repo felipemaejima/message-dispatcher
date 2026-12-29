@@ -73,7 +73,9 @@ type Rejection struct {
 	Errors FieldErrors
 }
 
-func (r *Rejection) Error() string { return fmt.Sprintf("publication rejected: %s %v", r.Reason, []FieldError(r.Errors)) }
+func (r *Rejection) Error() string {
+	return fmt.Sprintf("publication rejected: %s %v", r.Reason, []FieldError(r.Errors))
+}
 
 // ParseDirectMessage reads a Publication body, from the queue or stamped by the
 // API, and validates its structure. On a *Rejection it still returns the

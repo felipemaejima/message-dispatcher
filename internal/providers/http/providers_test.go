@@ -13,8 +13,8 @@ import (
 // declaring is a Notifier that only declares its fields.
 type declaring domain.ProviderFields
 
-func (d declaring) Fields() domain.ProviderFields                                  { return domain.ProviderFields(d) }
-func (declaring) ValidateChannel(_, _ map[string]any) error                        { return nil }
+func (d declaring) Fields() domain.ProviderFields           { return domain.ProviderFields(d) }
+func (declaring) ValidateChannel(_, _ map[string]any) error { return nil }
 func (declaring) Send(context.Context, domain.ChannelConfig, domain.OutboundDelivery) (string, error) {
 	return "", nil
 }

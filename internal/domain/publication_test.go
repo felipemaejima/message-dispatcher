@@ -150,7 +150,13 @@ func TestSystemPublishingWithoutContentOrRecipientsOrWithTooManyHasItRefused(t *
 		change func(map[string]any)
 		want   FieldErrors
 	}{
-		{func(m map[string]any) { delete(m, "content"); delete(m, "to"); delete(m, "project"); delete(m, "id"); delete(m, "occurred_at") },
+		{func(m map[string]any) {
+			delete(m, "content")
+			delete(m, "to")
+			delete(m, "project")
+			delete(m, "id")
+			delete(m, "occurred_at")
+		},
 			FieldErrors{{"project", "required"}, {"id", "required"}, {"occurred_at", "required"}, {"content", "required"}, {"to", "required"}}},
 		{func(m map[string]any) { m["content"] = map[string]any{}; m["to"] = []any{} },
 			FieldErrors{{"content", "min"}, {"to", "min"}}},

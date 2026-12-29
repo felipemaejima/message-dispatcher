@@ -46,8 +46,8 @@ func (mailNotifier) Send(context.Context, domain.ChannelConfig, domain.OutboundD
 // bareNotifier declares nothing, so a Channel on it needs no settings nor credentials.
 type bareNotifier struct{}
 
-func (bareNotifier) Fields() domain.ProviderFields                                    { return domain.ProviderFields{} }
-func (bareNotifier) ValidateChannel(_, _ map[string]any) error                        { return nil }
+func (bareNotifier) Fields() domain.ProviderFields             { return domain.ProviderFields{} }
+func (bareNotifier) ValidateChannel(_, _ map[string]any) error { return nil }
 func (bareNotifier) Send(context.Context, domain.ChannelConfig, domain.OutboundDelivery) (string, error) {
 	return "", nil
 }
