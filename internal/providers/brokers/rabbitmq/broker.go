@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
@@ -21,6 +22,10 @@ const prefetch = 100
 // dead-letters it as poison: retry(attempt, n) rejects at most MaxAttempts-1
 // times, so only a message that drops the worker many times reaches it.
 const DeliveryLimit = 20
+
+// settleWait is how long Consume waits, after the last outcome, before closing
+// its channel: 50 times the margin measured on RabbitMQ 4.3 with prefetch settlements at once.
+const settleWait = time.Second
 
 // ReasonHeader carries the dead-letter reason on a message in <queue>.dead.
 const ReasonHeader = "x-dispatcher-reason"
@@ -55,7 +60,7 @@ func Dial(url, queue string, minDelay, maxDelay time.Duration, deliveryLimit int
 	if err != nil {
 		return nil, err
 	}
-	defer ch.Close()
+	defer ch.Close() // requeues what was prefetched and not handed out
 	if _, err := ch.QueueDeclare(queue+".dead", true, false, false, false, amqp.Table{"x-queue-type": "quorum"}); err != nil {
 		return nil, err
 	}
@@ -111,7 +116,7 @@ func (b *Broker) publish(ctx context.Context, queue string, body []byte, headers
 	if err != nil {
 		return err
 	}
-	defer ch.Close()
+	defer ch.Close() // requeues what was prefetched and not handed out
 	if err := ch.Confirm(false); err != nil {
 		return err
 	}
@@ -141,7 +146,9 @@ func (b *Broker) publish(ctx context.Context, queue string, body []byte, headers
 // goroutine, and applies each outcome with its own ack. When ctx ends it
 // cancels the consumer and waits for the handlers; when the connection drops,
 // the handlers get the same cancellation, the broker requeues the unacked, and
-// Consume returns an error once they finish.
+// Consume returns an error once they finish. A retry(postgres) pauses: the
+// consumer is cancelled as on ctx's end, and Consume returns
+// ports.ErrConsumerPaused, unless ctx ended or the connection dropped too.
 // ponytail: work sai e o restart reconecta; reconectar no adapter se o restart pesar.
 func (b *Broker) Consume(ctx context.Context, handler func(ctx context.Context, body []byte) domain.Outcome) error {
 	conn, err := b.connection()
@@ -166,6 +173,8 @@ func (b *Broker) Consume(ctx context.Context, handler func(ctx context.Context, 
 	defer stop()
 	var wg sync.WaitGroup
 	var lost error
+	var paused atomic.Bool
+	pause := make(chan struct{}, 1)
 loop:
 	for {
 		if ctx.Err() != nil { // checked first: select picks at random when a message is also ready
@@ -179,16 +188,39 @@ loop:
 		case err := <-closed:
 			lost = errors.Join(errors.New("rabbitmq: connection lost"), err)
 			break loop
+		case <-pause:
+			ch.Cancel(tag, false)
+			break loop
 		case d, ok := <-deliveries:
 			if !ok {
 				lost = errors.New("rabbitmq: consumer closed")
 				break loop
 			}
-			wg.Go(func() { b.apply(d, handler(handlers, d.Body)) })
+			wg.Go(func() {
+				out := handler(handlers, d.Body)
+				b.apply(d, out)
+				if out == domain.RetryPostgres {
+					paused.Store(true)
+					select {
+					case pause <- struct{}{}:
+					default:
+					}
+				}
+			})
 		}
 	}
 	stop()
 	wg.Wait()
+	if lost == nil {
+		// The broker may not have applied the last settlements yet, and the channel's close
+		// would return those messages counted in the delivery-count.
+		// ponytail: espera fixa, sem confirmação do broker; trocar por uma barreira se o RabbitMQ der uma.
+		time.Sleep(settleWait)
+	}
+	// Read after the wait: a handler may return retry(postgres) after the loop broke.
+	if lost == nil && ctx.Err() == nil && paused.Load() {
+		return ports.ErrConsumerPaused
+	}
 	return lost
 }
 

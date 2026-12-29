@@ -462,3 +462,55 @@ func TestOperatorBootingWithAProviderAllowingAttemptsOutOf0To8IsRefused(t *testi
 		t.Errorf("resend and fake: error %v, want nil", err)
 	}
 }
+
+func TestOperatorSeesTheWorkerPauseOnceOnAPostgresOutageAndResumeWhenItAnswers(t *testing.T) {
+	var stdout bytes.Buffer
+	consumes, pings := 0, 0
+	consume := func(context.Context) error {
+		if consumes++; consumes == 1 {
+			return ports.ErrConsumerPaused
+		}
+		return nil // the SIGTERM after the resume
+	}
+	ping := func(context.Context) error {
+		if pings++; pings < 3 {
+			return errors.New("connection refused")
+		}
+		return nil
+	}
+
+	err := consumeWithPauses(context.Background(), newLogger(&stdout, slog.LevelInfo), time.Millisecond, consume, ping)
+
+	if err != nil || consumes != 2 || pings != 3 {
+		t.Errorf("error %v, %d consumes, %d pings, want nil, 2 and 3: probe until Postgres answers, then consume again", err, consumes, pings)
+	}
+	log := stdout.String()
+	if strings.Count(log, `"level":"ERROR","msg":"consumer paused"`) != 1 || strings.Count(log, `"level":"INFO","msg":"consumer resumed"`) != 1 {
+		t.Errorf("log %s, want one error for the pause and one info for the resume", log)
+	}
+}
+
+func TestOperatorStoppingAPausedWorkerHasItExitAtOnce(t *testing.T) {
+	ctx, stop := context.WithCancel(context.Background())
+	consumes := 0
+	consume := func(context.Context) error {
+		consumes++
+		time.AfterFunc(10*time.Millisecond, stop) // SIGTERM while paused
+		return ports.ErrConsumerPaused
+	}
+	ping := func(context.Context) error { return errors.New("connection refused") }
+	done := make(chan error, 1)
+
+	go func() {
+		done <- consumeWithPauses(ctx, newLogger(io.Discard, slog.LevelInfo), time.Hour, consume, ping)
+	}()
+
+	select {
+	case err := <-done:
+		if err != nil || consumes != 1 {
+			t.Errorf("error %v after %d consumes, want nil after 1", err, consumes)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the paused worker did not exit on SIGTERM")
+	}
+}

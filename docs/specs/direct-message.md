@@ -145,9 +145,9 @@ type Consumer interface {
 | `requeue` | `basic.nack` com requeue, que no RabbitMQ 4.3+ não conta no `delivery-count`, e que sob o delayed retry espera pelo menos o `min_delay` (2 min) |
 | `dead_letter(reason)` | publica o corpo em `<MESSAGES_QUEUE>.dead` com o header `x-dispatcher-reason`, espera o confirm e dá `basic.ack` na original |
 
-- **Por que republicar**: o [dead-lettering do broker](https://www.rabbitmq.com/docs/dlx) (`basic.reject` sem requeue) só acrescenta os seus próprios headers (`x-death`, `x-first-death-reason`). Para o motivo viajar com a mensagem, o mecanismo escolhido é o adapter publicar na `.dead` e só depois confirmar a original. Se o publish falhar, a original volta por `requeue`.
+- **Por que republicar**: o [dead-lettering do broker](https://www.rabbitmq.com/docs/dlx) (`basic.reject` sem requeue) só acrescenta os seus próprios headers (`x-death`, `x-first-death-reason`). Para o motivo viajar com a mensagem, o mecanismo escolhido é o adapter publicar na `.dead` e só depois confirmar a original. Se o publish falhar, a original volta por `basic.nack` com requeue.
 - **Concorrência**: o adapter roda até `prefetch` handlers ao mesmo tempo, uma goroutine por mensagem, com `basic.qos` igual. O `prefetch` é uma constante, **100** para começar, calibrada no cenário S1 de [`benchmark`](https://github.com/felipemaejima/message-dispatcher/issues/17#issuecomment-8123390791). O ack é por mensagem, sem `multiple`.
-- **`requeue` é a sobra do SIGTERM**, o desfecho `requeued` das métricas de `telemetry`, e o interino da pane de Postgres até a [pausa de `delivery-guarantees`](delivery-guarantees.md#pausa-por-pane-de-postgres), que a troca por `retry(postgres)` com `basic.cancel`.
+- **`requeue` ficou só para a sobra do SIGTERM**: a pane de Postgres devolve `retry(postgres)`.
 - **SIGTERM**: o `ctx` cancelado faz o adapter cancelar o consumo (`basic.cancel`) e esperar os handlers em andamento. O `Consume` retorna quando o último desfecho foi aplicado.
 
 ### Motivos de dead-letter
@@ -174,7 +174,7 @@ O `work` ganha nesta spec o `pgxpool` e o cache de Channels de [`channels`](chan
 2. **Project**: a existência é conferida por Publication. Um Project encontrado fica num conjunto em memória sem expiração, porque no v2 Project não é apagado. Não encontrado: `dead_letter(unknown_project)`, sem cache negativo.
 3. **Janela** de `occurred_at`. Fora: `dead_letter(out_of_window)`.
 
-Toda rejeição dos passos 1 a 3 passa antes pelo registro em `rejected_publications`: o handler lê o `project` do corpo, se ele é uma string, e confere se o Project existe. Se existe, grava a rejeição pelo `Reject`. Em `malformed` e `too_large`, o corpo não é lido, e não há registro. Um `Reject` que falha devolve `requeue`. Uma reentrega depois de um `Reject` gravado pode gravar uma segunda linha, porque a tabela não deduplica. `// ponytail: rejeição repetida na reentrega; chave de deduplicação se incomodar.`
+Toda rejeição dos passos 1 a 3 passa antes pelo registro em `rejected_publications`: o handler lê o `project` do corpo, se ele é uma string, e confere se o Project existe. Se existe, grava a rejeição pelo `Reject`. Em `malformed` e `too_large`, o corpo não é lido, e não há registro. Um `Reject` que falha devolve `retry(postgres)`. Uma reentrega depois de um `Reject` gravado pode gravar uma segunda linha, porque a tabela não deduplica. `// ponytail: rejeição repetida na reentrega; chave de deduplicação se incomodar.`
 4. **Estado atual**: uma query lê, por (`id`, `occurred_at`), as Deliveries da Publication que já existem. As finais (`sent`, `failed`, `skipped`) são puladas. Se todas são finais, o handler devolve `ack` sem escrever nada.
 5. **Channels**: o cache resolve os nomes das chaves de `content` numa query só para os que faltam.
 6. **Primeiro toque**, por Recipient × Channel, para cada Delivery ainda não final:
@@ -194,7 +194,7 @@ Toda rejeição dos passos 1 a 3 passa antes pelo registro em `rejected_publicat
 10. **Segunda transação**: o desfecho de cada Attempt e o `status`/`reason` de cada Delivery.
 11. **Desfecho**: `ack`, `retry(attempt, n)` se alguma Delivery foi para `retrying`, ou `retry(rate_limit)` se nenhuma foi e alguma foi adiada, pela [precedência](delivery-guarantees.md#port-consumer).
 
-- Uma falha de Postgres em qualquer passo devolve `requeue`, que espera pelo menos 2 min a cada volta. Até a [pausa de `delivery-guarantees`](delivery-guarantees.md#pausa-por-pane-de-postgres), que para o consumo numa pane, uma pane longa faz as Publications voltarem a cada 2 min. `// ponytail: requeue a cada 2 min numa pane de Postgres; basic.cancel chega com delivery-guarantees.`
+- Uma falha de Postgres em qualquer passo devolve `retry(postgres)`, que pausa o consumo até o Postgres responder (ver [Pausa por pane de Postgres](delivery-guarantees.md#pausa-por-pane-de-postgres)).
 - **O lote é a Publication**: duas transações por Publication, e o prefetch dá a concorrência entre elas. Commits concorrentes já se agrupam no flush do WAL. `// ponytail: uma transação por Publication; juntar Publications num commit se o S1 acusar o Postgres.`
 - **Duas réplicas com a mesma Publication** (uma republicação concorrente) podem enviar em dobro. É a janela aceita pela [pesquisa](https://github.com/felipemaejima/message-dispatcher/blob/research/historico-postgres-alto-volume/docs/research/historico-postgres-alto-volume.md), e a chave de idempotência do Provider é a camada extra.
 
@@ -387,7 +387,6 @@ Saem `RESEND_API_KEY` e `EMAIL_FROM`. As variáveis do teste do Resend (`RESEND_
 
 | O quê | Spec dona |
 |---|---|
-| `basic.cancel` numa pane de Postgres | `delivery-guarantees` |
 | Métricas, `/health`, `healthcheck`, campos e níveis de log | `telemetry` |
 | Cadastro de Recipients, busca do `external_id` (`recipient_not_found`), precedência do Address inline e `save` | `recipients-groups` |
 | `type: event`, `POST /v1/events`, `flow_batch`, Flow runs, fila `bulk`, filtro `flow` e colunas de Flow e Template em `deliveries` | `flows` |
@@ -409,7 +408,7 @@ Fora do v2: guardar o conteúdo ou o payload, busca pelo valor do Address, reten
   - a validação estrutural: `version`, `type`, a regra `type` para o tipo JSON errado de cada campo, `to` vazio ou acima de 1.000, `external_id` repetido, acima de 255 ou com caractere de controle, `save` sem `external_id`, chave de `content` fora da regra de Channel, rótulo de Address fora da regra;
   - na API: 400 com `id`, `occurred_at` ou `project` divergente no body, `to: []` com a regra `min` e `to` ausente com `required`, 403 para `manage`, 413 do objeto carimbado acima de 1 MiB, e o objeto publicado igual ao validado;
   - o id da Delivery: igual para a mesma entrada, diferente entre `external_id` `"3"` e a posição 3, e diferente entre Channels;
-  - os desfechos do handler: `dead_letter` para cada motivo, `ack` sem escrita quando tudo é final, `requeue` numa falha de Postgres e numa falha do `Reject`, e a linha de `rejected_publications` só quando o Project existe;
+  - os desfechos do handler: `dead_letter` para cada motivo, `ack` sem escrita quando tudo é final, `retry(postgres)` numa falha de Postgres e numa falha do `Reject`, e a linha de `rejected_publications` só quando o Project existe;
   - o primeiro toque: `channel_not_configured`, `invalid_content` (campo desconhecido, obrigatório ausente, valor não string), `missing_address`, `recipient_not_found` para o Recipient só com `external_id`, e CR/LF removidos de um campo `line`;
   - a classificação: `permanent` vira `provider_rejected`, `transient` e `rate_limited` viram `retrying` com Attempts restantes e `attempts_exhausted` na última, e um erro qualquer conta como `transient`; no Resend, 409 é `transient` e um 2xx sem `id` é sucesso;
   - a reentrega: Delivery final pulada, `sending` ou `retrying` abaixo do máximo de Attempts reenviada com a Attempt seguinte, `sending` com 8 vira `attempts_exhausted`;

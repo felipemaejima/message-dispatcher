@@ -319,12 +319,42 @@ func work(ctx context.Context, args []string, getenv func(string) string, stdout
 
 	handler := application.NewDirectMessages(postgres.NewHistory(pool), postgres.NewProjects(pool),
 		application.NewChannelCache(channels, logger), registry, cfg.retentionDays, logger)
-	if err := broker.Consume(ctx, handler.Handle); err != nil {
+	consume := func(ctx context.Context) error { return broker.Consume(ctx, handler.Handle) }
+	if err := consumeWithPauses(ctx, logger, 5*time.Second, consume, pool.Ping); err != nil {
 		logger.Error("worker stopped", "error", err) // the broker connection dropped: the restart reconnects
 		return 1
 	}
 	logger.Info("worker stopped")
 	return 0
+}
+
+// consumeWithPauses consumes until ctx ends or consume fails. On a pause by a
+// Postgres failure it logs an error, pings Postgres every interval, each ping
+// bounded by it, and once one answers logs an info and consumes again. ctx
+// ending while paused returns nil at once.
+func consumeWithPauses(ctx context.Context, logger *slog.Logger, every time.Duration,
+	consume func(context.Context) error, ping func(context.Context) error) error {
+	for {
+		err := consume(ctx)
+		if !errors.Is(err, ports.ErrConsumerPaused) {
+			return err
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
+		logger.Error("consumer paused", "error", err)
+		for answered := false; !answered; {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(every):
+			}
+			probe, cancel := context.WithTimeout(ctx, every)
+			answered = ping(probe) == nil
+			cancel()
+		}
+		logger.Info("consumer resumed")
+	}
 }
 
 // reportPartitions logs the partition job that created, dropped or deleted something,

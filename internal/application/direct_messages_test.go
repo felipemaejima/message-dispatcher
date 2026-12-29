@@ -238,12 +238,14 @@ func (f *failingRecord) Record(ctx context.Context, batch domain.HistoryBatch) e
 	return f.History.Record(ctx, batch)
 }
 
-func TestSystemPublishingWhilePostgresFailsHasThePublicationRequeued(t *testing.T) {
-	for _, step := range []string{"project", "deliveries", "second record"} { // the first record: below, with the reservations
+func TestSystemPublishingWhilePostgresFailsHasThePublicationRetriedForPostgres(t *testing.T) {
+	for _, step := range []string{"project", "deliveries", "channels", "second record"} { // the first record: below, with the reservations
 		w := newWorker()
 		switch step {
 		case "project":
 			w.projects = failingProjects{}
+		case "channels":
+			w.DirectMessages.channels = NewChannelCache(failingChannels{}, slog.New(slog.DiscardHandler))
 		case "deliveries":
 			w.history.Err = errors.New("connection reset")
 		case "second record":
@@ -252,8 +254,8 @@ func TestSystemPublishingWhilePostgresFailsHasThePublicationRequeued(t *testing.
 
 		out := w.handle(t, publish(t, nil))
 
-		if out != domain.Requeue {
-			t.Errorf("%s: outcome %+v, want requeue", step, out)
+		if out != domain.RetryPostgres {
+			t.Errorf("%s: outcome %+v, want retry(postgres)", step, out)
 		}
 		if !strings.Contains(w.logs.String(), `"level":"ERROR"`) {
 			t.Errorf("%s: log %s, want an error", step, w.logs.String())
@@ -265,6 +267,12 @@ type failingProjects struct{ *portstest.Projects }
 
 func (failingProjects) Project(context.Context, string) (domain.Project, error) {
 	return domain.Project{}, errors.New("connection reset")
+}
+
+type failingChannels struct{ *portstest.Channels }
+
+func (failingChannels) ChannelsByName(context.Context, string, []string) ([]domain.Channel, error) {
+	return nil, errors.New("connection reset")
 }
 
 func TestSystemPublishingToChannelsTheProjectCannotUseHasThoseDeliveriesFailedAndTheOthersSent(t *testing.T) {
@@ -494,7 +502,7 @@ func TestSystemPublishingWhatTheWorkerRefusesSeesWhyWhenItsProjectExists(t *test
 	}
 }
 
-func TestSystemPublishingWhatTheWorkerRefusesWhilePostgresFailsHasItRequeuedNotLost(t *testing.T) {
+func TestSystemPublishingWhatTheWorkerRefusesWhilePostgresFailsHasItRetriedForPostgresNotLost(t *testing.T) {
 	for _, step := range []string{"project", "reject"} {
 		w := newWorker()
 		switch step {
@@ -506,8 +514,8 @@ func TestSystemPublishingWhatTheWorkerRefusesWhilePostgresFailsHasItRequeuedNotL
 
 		out := w.handle(t, publish(t, func(m map[string]any) { m["version"] = 1 }))
 
-		if out != domain.Requeue {
-			t.Errorf("%s: outcome %+v, want requeue", step, out)
+		if out != domain.RetryPostgres {
+			t.Errorf("%s: outcome %+v, want retry(postgres)", step, out)
 		}
 		if !strings.Contains(w.logs.String(), `"level":"ERROR"`) {
 			t.Errorf("%s: log %s, want an error", step, w.logs.String())

@@ -71,7 +71,6 @@ func (h *DirectMessages) Handle(ctx context.Context, body []byte) domain.Outcome
 	if r := (*domain.Rejection)(nil); errors.As(err, &r) {
 		return h.reject(db, m, *r)
 	}
-	// ponytail: requeue a cada 2 min numa pane de Postgres; basic.cancel chega com delivery-guarantees.
 	switch found, err := h.projectExists(db, m.Project); {
 	case err != nil:
 		return h.failed(m, err)
@@ -157,8 +156,7 @@ func (h *DirectMessages) Handle(ctx context.Context, body []byte) domain.Outcome
 		for _, r := range slices.Backward(reserved) { // the last first: Cancel gives back no token booked after it
 			r.Cancel()
 		}
-		h.failed(m, err)
-		return domain.RetryPostgres
+		return h.failed(m, err)
 	}
 	h.logExhausted(m, first.Deliveries)
 	out := domain.Ack
@@ -352,10 +350,11 @@ func (h *DirectMessages) deadLetter(m domain.DirectMessage, reason domain.Reason
 	return domain.DeadLetter(reason)
 }
 
-// failed is a Postgres failure: the Publication goes back to the queue.
+// failed is a Postgres failure: the Publication goes back to the queue, and
+// the consumer pauses until Postgres answers.
 func (h *DirectMessages) failed(m domain.DirectMessage, err error) domain.Outcome {
 	h.logger.Error("postgres failed", append(logAttrs(m), "error", err)...)
-	return domain.Requeue
+	return domain.RetryPostgres
 }
 
 // logAttrs is the project and id of m that came, as log attributes.

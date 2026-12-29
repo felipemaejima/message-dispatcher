@@ -2,6 +2,7 @@ package rabbitmq
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"sync/atomic"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
+	"github.com/felipemaejima/message-dispatcher/internal/ports"
 	amqp "github.com/rabbitmq/amqp091-go"
 )
 
@@ -171,6 +173,105 @@ func TestWorkerStoppingFinishesTheMessagesInFlightAndLeavesTheRestQueued(t *test
 	}
 	if n := ready(t, ch, queue, 2); n != 2 {
 		t.Errorf("%d mensagens prontas, quer 2 (uma com ack, duas devolvidas)", n)
+	}
+}
+
+func TestWorkerHittingAPostgresFailurePausesAfterTheMessagesInFlightAndResumesWhenCalledAgain(t *testing.T) {
+	b, ch, queue := brokerOn(t, DeliveryLimit)
+	for range 3 {
+		if err := b.Publish(context.Background(), []byte(`{}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var handled, failing atomic.Int32
+	started := make(chan struct{}, 3)
+	release := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- b.Consume(context.Background(), func(hctx context.Context, body []byte) domain.Outcome {
+			started <- struct{}{}
+			defer handled.Add(1)
+			if failing.Add(1) == 1 {
+				<-release
+				return domain.RetryPostgres
+			}
+			<-hctx.Done() // the pause stops the others as a SIGTERM would
+			return domain.Ack
+		})
+	}()
+	for range 3 {
+		select {
+		case <-started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timeout aguardando as mensagens")
+		}
+	}
+
+	close(release)
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, ports.ErrConsumerPaused) {
+			t.Fatalf("Consume devolveu %v, quer ports.ErrConsumerPaused", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Consume não pausou")
+	}
+	if handled.Load() != 3 {
+		t.Errorf("handler terminou %d vezes, quer 3", handled.Load())
+	}
+	d := getBack(t, ch, queue)
+	if n, ok := d.Headers["x-delivery-count"]; ok && n != int64(0) {
+		t.Errorf("x-delivery-count %#v, quer ausente ou 0: a pane não conta", n)
+	}
+
+	// Called again, as work does once Postgres answers, it consumes.
+	if err := b.Publish(context.Background(), []byte(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	handleOnce(t, b, domain.Ack)
+}
+
+func TestWorkerPausingWithAFullPrefetchReturnsEveryMessageUncounted(t *testing.T) {
+	b, ch, queue := brokerOn(t, DeliveryLimit)
+	for range prefetch + 1 { // the last one comes when the first is nacked, around the cancel
+		if err := b.Publish(context.Background(), []byte(`{}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var failing atomic.Int32
+	started := make(chan struct{}, prefetch+1)
+	release := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- b.Consume(context.Background(), func(hctx context.Context, body []byte) domain.Outcome {
+			started <- struct{}{}
+			if failing.Add(1) == 1 {
+				<-release
+				return domain.RetryPostgres
+			}
+			<-hctx.Done()
+			return domain.Requeue
+		})
+	}()
+	for range prefetch {
+		select {
+		case <-started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timeout aguardando o prefetch")
+		}
+	}
+
+	close(release)
+
+	if err := <-done; !errors.Is(err, ports.ErrConsumerPaused) {
+		t.Fatalf("Consume devolveu %v, quer ports.ErrConsumerPaused", err)
+	}
+	for i := range prefetch + 1 {
+		d := getBack(t, ch, queue)
+		if n, ok := d.Headers["x-delivery-count"]; ok && n != int64(0) {
+			t.Fatalf("mensagem %d com x-delivery-count %#v, quer ausente ou 0: a pausa não conta", i, n)
+		}
 	}
 }
 
