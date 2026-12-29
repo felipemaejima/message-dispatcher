@@ -235,7 +235,8 @@ Send(ctx context.Context, channel domain.ChannelConfig, delivery domain.Outbound
 1. Para de consumir.
 2. Cada handler deixa de chamar o Provider, espera as chamadas em andamento e grava a segunda transação.
 3. A Publication em que toda Delivery ficou final recebe `ack`. O resto volta por `requeue`, que espera pelo menos 2 min, ou por `retry(attempt, n)` se alguma Delivery foi para `retrying`.
-4. O `work` sai dentro dos 30 s de `stop_grace_period`.
+4. Depois do último desfecho, o adapter espera **1 s** antes de fechar o channel, para o broker aplicar os últimos `nack` sem contá-los no `delivery-count` (ver a [Pausa](delivery-guarantees.md#pausa-por-pane-de-postgres), que faz o mesmo).
+5. O `work` sai dentro dos 30 s de `stop_grace_period`.
 
 As Deliveries que já tinham Attempt `sending` gravada e não chegaram a ser chamadas ficam em `sending` e são reenviadas na reentrega, gastando uma das Attempts. **Desvio**: o [Deploy](https://github.com/felipemaejima/message-dispatcher/issues/18#issuecomment-8123900185) diz que o que volta por nack não gasta Attempt. Aqui a Attempt foi gravada para a Publication inteira antes do envio, como pede o [ADR 0004](../adr/0004-application-owned-retry.md), e desfazê-la exigiria apagar linhas do histórico. O custo só aparece numa Publication com muitas Deliveries num Channel, interrompida no meio. `// ponytail: Attempt gravada para a Publication inteira antes do envio; gravar por trecho se o desligamento no meio de Publications grandes pesar.`
 
@@ -411,7 +412,7 @@ Fora do v2: guardar o conteúdo ou o payload, busca pelo valor do Address, reten
   - os desfechos do handler: `dead_letter` para cada motivo, `ack` sem escrita quando tudo é final, `retry(postgres)` numa falha de Postgres e numa falha do `Reject`, e a linha de `rejected_publications` só quando o Project existe;
   - o primeiro toque: `channel_not_configured`, `invalid_content` (campo desconhecido, obrigatório ausente, valor não string), `missing_address`, `recipient_not_found` para o Recipient só com `external_id`, e CR/LF removidos de um campo `line`;
   - a classificação: `permanent` vira `provider_rejected`, `transient` e `rate_limited` viram `retrying` com Attempts restantes e `attempts_exhausted` na última, e um erro qualquer conta como `transient`; no Resend, 409 é `transient` e um 2xx sem `id` é sucesso;
-  - a reentrega: Delivery final pulada, `sending` ou `retrying` abaixo do máximo de Attempts reenviada com a Attempt seguinte, `sending` com 8 vira `attempts_exhausted`;
+  - a reentrega: Delivery final pulada, `sending` ou `retrying` abaixo do máximo de Attempts reenviada com a Attempt seguinte, `sending` ou `retrying` com o máximo de Attempts do Provider atual do Channel (8 por padrão) vira `attempts_exhausted`;
   - a janela de `occurred_at` nos dois limites;
   - a consulta: 409 com `candidates` para `id` com dois `occurred_at`, 404 de outro Project, 403 para `publish` em `GET /v1/deliveries`, 400 sem `from`.
 - O teste de integração do adapter Postgres prova que a reentrega com a mesma chave não duplica linha, que um `Record` com `failed` não sobrescreve uma Delivery já `sent`, que as duas transações gravam a árvore inteira ou nada, que o job cria as partições da janela e o dia seguinte a ela e apaga só as anteriores, que ele desiste de criar e de apagar no `lock_timeout` e o tick seguinte conclui, e que um `occurred_at` sem partição faz o `Record` falhar sem gravar nada.

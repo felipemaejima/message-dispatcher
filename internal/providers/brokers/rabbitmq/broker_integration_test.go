@@ -176,14 +176,14 @@ func TestWorkerStoppingFinishesTheMessagesInFlightAndLeavesTheRestQueued(t *test
 	}
 }
 
-func TestWorkerHittingAPostgresFailurePausesAfterTheMessagesInFlightAndResumesWhenCalledAgain(t *testing.T) {
+func TestWorkerHittingAPostgresFailurePausesAfterTheMessagesInFlightFinishUncancelledAndResumesWhenCalledAgain(t *testing.T) {
 	b, ch, queue := brokerOn(t, DeliveryLimit)
 	for range 3 {
 		if err := b.Publish(context.Background(), []byte(`{}`)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	var handled, failing atomic.Int32
+	var handled, failing, cancelled atomic.Int32
 	started := make(chan struct{}, 3)
 	release := make(chan struct{})
 	done := make(chan error, 1)
@@ -195,7 +195,12 @@ func TestWorkerHittingAPostgresFailurePausesAfterTheMessagesInFlightAndResumesWh
 				<-release
 				return domain.RetryPostgres
 			}
-			<-hctx.Done() // the pause stops the others as a SIGTERM would
+			<-release
+			select { // the others, which may have recorded sending, go on calling the Provider
+			case <-hctx.Done():
+				cancelled.Add(1)
+			case <-time.After(500 * time.Millisecond):
+			}
 			return domain.Ack
 		})
 	}()
@@ -217,8 +222,8 @@ func TestWorkerHittingAPostgresFailurePausesAfterTheMessagesInFlightAndResumesWh
 	case <-time.After(5 * time.Second):
 		t.Fatal("Consume não pausou")
 	}
-	if handled.Load() != 3 {
-		t.Errorf("handler terminou %d vezes, quer 3", handled.Load())
+	if handled.Load() != 3 || cancelled.Load() != 0 {
+		t.Errorf("handler terminou %d vezes, %d cancelados, quer 3 sem cancelamento", handled.Load(), cancelled.Load())
 	}
 	d := getBack(t, ch, queue)
 	if n, ok := d.Headers["x-delivery-count"]; ok && n != int64(0) {
@@ -250,8 +255,8 @@ func TestWorkerPausingWithAFullPrefetchReturnsEveryMessageUncounted(t *testing.T
 				<-release
 				return domain.RetryPostgres
 			}
-			<-hctx.Done()
-			return domain.Requeue
+			<-release // the others' second transaction fails too
+			return domain.RetryPostgres
 		})
 	}()
 	for range prefetch {
