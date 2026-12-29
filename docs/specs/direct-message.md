@@ -357,9 +357,9 @@ O teste de integração do Resend continua enviando um e-mail real e passa a mon
 
 ## Log
 
-Os campos e níveis são de `telemetry`. Até lá:
+Os campos, os níveis e o que nunca entra em log são de [`telemetry`](telemetry.md#log). Nesta spec:
 - nunca entram em log: Address, `external_id`, `attributes`, `content`, o corpo da Publication e o texto do erro do Provider;
-- a dead-letter loga `warn` com o `reason` e, quando existem, `project` e `id`;
+- a dead-letter loga `warn` com o `reason` e, quando existem, `project` e `publication_id`;
 - a pane de Postgres e a conexão do broker perdida logam `error`.
 
 ## `.env.example`

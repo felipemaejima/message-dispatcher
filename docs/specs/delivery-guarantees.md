@@ -219,7 +219,7 @@ Depois da autenticação, da validação do body (400) e do carimbo candidato co
 
 ## Log
 
-Campos e níveis de `telemetry`. Nesta spec:
+Campos e níveis de [`telemetry`](telemetry.md#log). Nesta spec:
 - `info`: Delivery que vai para `retrying`, retomada do consumo depois da pausa;
 - `warn`: adiamento por rate limit, com `project` e `channel`; Delivery `failed` por `attempts_exhausted`;
 - `error`: pausa por pane de Postgres, uma vez por pausa.

@@ -84,9 +84,10 @@ func requestID(c *gin.Context) {
 }
 
 // logRequests writes one line per request, also when a panic passes through on
-// its way to recovery. It logs the route template, not the path, which may carry
-// an external_id, and the key_id and project of an authenticated key; the fields
-// and levels belong to telemetry.
+// its way to recovery, at debug for a 2xx, info for a 4xx and error for a 5xx
+// (docs/specs/telemetry.md#log). It logs the route template, never the path nor
+// the query, which may carry an external_id, and the key_id and project of an
+// authenticated key.
 func logRequests(logger *slog.Logger) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		start := time.Now()
@@ -96,7 +97,11 @@ func logRequests(logger *slog.Logger) gin.HandlerFunc {
 			if !returned && !c.Writer.Written() { // recovery answers this panic with a 500
 				status = http.StatusInternalServerError
 			}
-			attrs := []any{"method", c.Request.Method, "route", c.FullPath(), "status", status,
+			route := c.FullPath()
+			if route == "" {
+				route = "unmatched"
+			}
+			attrs := []any{"method", c.Request.Method, "route", route, "status", status,
 				"duration_ms", time.Since(start).Milliseconds(), requestIDKey, c.GetString(requestIDKey)}
 			if k, ok := principal(c); ok {
 				attrs = append(attrs, "key_id", k.ID)
@@ -104,11 +109,14 @@ func logRequests(logger *slog.Logger) gin.HandlerFunc {
 					attrs = append(attrs, "project", k.Project)
 				}
 			}
-			level := slog.LevelInfo
-			if status >= http.StatusInternalServerError {
+			level := slog.LevelDebug
+			switch {
+			case status >= http.StatusInternalServerError:
 				level = slog.LevelError
+			case status >= http.StatusBadRequest:
+				level = slog.LevelInfo
 			}
-			if len(c.Errors) > 0 {
+			if status >= http.StatusInternalServerError && len(c.Errors) > 0 { // only abort's 500 is meant for the log
 				attrs = append(attrs, "error", c.Errors.Errors())
 			}
 			logger.Log(c.Request.Context(), level, "request", attrs...)

@@ -75,8 +75,13 @@ func boot(name string, args []string, stderr io.Writer, cfgErr error) int {
 	return 0
 }
 
-func newLogger(stdout io.Writer, level slog.Level) *slog.Logger {
-	return slog.New(slog.NewJSONHandler(stdout, &slog.HandlerOptions{Level: level}))
+// newLogger is the logger of the subcommand cmd, every line with cmd and the
+// binary's version, made the slog.Default(). A subcommand that never logs
+// (instance-key, healthcheck) never calls it.
+func newLogger(stdout io.Writer, level slog.Level, cmd string) *slog.Logger {
+	logger := slog.New(slog.NewJSONHandler(stdout, &slog.HandlerOptions{Level: level})).With("cmd", cmd, "version", version)
+	slog.SetDefault(logger)
+	return logger
 }
 
 var logLevels = map[string]slog.Level{
@@ -232,7 +237,7 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 		return code
 	}
 
-	logger := newLogger(stdout, cfg.logLevel)
+	logger := newLogger(stdout, cfg.logLevel, "serve")
 	// First up and last down: its checks fail until the pool and the broker are open.
 	var postgresUp, brokerUp lateCheck
 	telemetrySrv, err := telemetry.Listen(cfg.telemetryAddr, version,
@@ -285,7 +290,7 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
-	logger.Info("api started", "version", version, "addr", srv.Addr)
+	logger.Info("api started", "addr", srv.Addr)
 
 	failed := make(chan error, 1)
 	go func() { failed <- srv.ListenAndServe() }()
@@ -313,7 +318,7 @@ func work(ctx context.Context, args []string, getenv func(string) string, stdout
 		return code
 	}
 
-	logger := newLogger(stdout, cfg.logLevel)
+	logger := newLogger(stdout, cfg.logLevel, "work")
 	// First up and last down, so the partition job answers 503, not refused. The
 	// consumer is active only inside Consume: off at boot, in a pause and after SIGTERM.
 	var postgresUp lateCheck
@@ -378,7 +383,7 @@ func work(ctx context.Context, args []string, getenv func(string) string, stdout
 		return 1
 	}
 	defer broker.Close()
-	logger.Info("worker started", "version", version, "queue", cfg.queue)
+	logger.Info("worker started", "queue", cfg.queue)
 
 	handler := application.NewDirectMessages(postgres.NewHistory(pool), postgres.NewProjects(pool),
 		application.NewChannelCache(channels, logger), registry, cfg.retentionDays, logger)
@@ -495,7 +500,7 @@ func rotateCredentials(ctx context.Context, args []string, getenv func(string) s
 		return code
 	}
 
-	logger := newLogger(stdout, cfg.logLevel)
+	logger := newLogger(stdout, cfg.logLevel, "rotate-credentials")
 	pool, err := postgres.Open(ctx, cfg.databaseURL)
 	if err != nil {
 		logger.Error("rotate-credentials failed", "error", err)
@@ -535,8 +540,8 @@ func migrate(ctx context.Context, args []string, getenv func(string) string, std
 		return code
 	}
 
-	logger := newLogger(stdout, cfg.logLevel)
-	logger.Info("migrate started", "version", version)
+	logger := newLogger(stdout, cfg.logLevel, "migrate")
+	logger.Info("migrate started")
 
 	if err := postgres.Migrate(ctx, cfg.databaseURL); err != nil {
 		logger.Error("migrate failed", "error", err)

@@ -237,7 +237,7 @@ O v1 saiu em [`direct-message`](direct-message.md#remoção-do-v1), com `RESEND_
 ## Log
 
 - `credentials`, a `CREDENTIALS_KEY` e a `CREDENTIALS_KEY_PREVIOUS` nunca entram em log, em nenhum nível. Os `settings` também não entram: só o nome do Channel e o Provider.
-- O log `error` de credencial ilegível leva `project` e `channel`. O `info` do `rotate-credentials` leva as contagens. Os demais campos e níveis são de `telemetry`.
+- O log `error` de credencial ilegível leva `project` e `channel`. O `info` do `rotate-credentials` leva as contagens. Os demais campos e níveis são de [`telemetry`](telemetry.md#log).
 
 ## `.env.example`
 
