@@ -49,7 +49,7 @@ rotate-credentials: ## Recifra as credenciais de Channel com a CREDENTIALS_KEY (
 	$(COMPOSE) run --rm api rotate-credentials
 
 # Leva dezenas de minutos e ocupa a maquina. Os parametros (S, WORKERS, ...) vao pelo ambiente.
-bench: ## Benchmark num projeto Compose a parte (S=s1|s2|s8|s9, INDEXES=pk; ver README, Benchmark)
+bench: ## Benchmark num projeto Compose a parte (S=s1|s2|s5|s6|s7|s8|s9, INDEXES=pk; ver README, Benchmark)
 	@bench/run.sh
 
 # --- go (tudo em container) -------------------------------------------------

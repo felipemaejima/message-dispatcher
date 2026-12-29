@@ -1,5 +1,5 @@
 -- Numeros de uma rodada (docs/specs/benchmark.md, O que o report.sql calcula). Pelo stdin:
---   psql -X -U app -d app -v project=bench [-v warmup=<s> -v duration=<s>] < bench/sql/report.sql
+--   psql -X -U app -d app -v project=bench [-v warmup=<s> -v duration=<s>] [-v per_minute=1] < bench/sql/report.sql
 -- As linhas chave=valor vao para o summary.txt, vazias sem dado; sem duration (drenagem), chegada e latencia nao rodam.
 \set ON_ERROR_STOP on
 \set QUIET on
@@ -43,6 +43,15 @@ FROM done, plateau WHERE done_at >= t0 AND done_at < t1
 \gset
 \echo arrival_per_s=:arrival_per_s
 
+-- Attempts de qualquer resultado concluidas no patamar, por segundo: com erro, passa da vazao sent (S6).
+SELECT round(count(*) / :duration::numeric, 1) AS attempts_per_s
+FROM attempts a JOIN deliveries d ON d.id = a.delivery_id AND d.occurred_at = a.occurred_at, plateau
+WHERE d.project = :'project' AND a.duration_ms IS NOT NULL
+  AND a.started_at + a.duration_ms * interval '1 millisecond' >= t0
+  AND a.started_at + a.duration_ms * interval '1 millisecond' < t1
+\gset
+\echo attempts_per_s=:attempts_per_s
+
 -- Ponta a ponta das Attempts cuja occurred_at cai no patamar, em ms.
 SELECT coalesce(round(p[1])::text, '') AS latency_p50_ms, coalesce(round(p[2])::text, '') AS latency_p95_ms,
        coalesce(round(p[3])::text, '') AS latency_p99_ms, coalesce(round(p[4])::text, '') AS latency_p999_ms
@@ -68,3 +77,10 @@ FROM pg_stat_user_tables
 WHERE relid IN (SELECT inhrelid FROM pg_inherits WHERE inhparent IN ('deliveries'::regclass, 'attempts'::regclass))
   AND n_tup_ins + n_tup_upd > 0
 ORDER BY relname;
+
+\if :{?per_minute}
+-- S7: Attempts succeeded por minuto UTC de conclusao, no formato do queue.csv ate o minuto: minute=<minuto> <n>.
+SELECT 'minute=' || m || ' ' || count(*)
+FROM (SELECT to_char(done_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI') AS m FROM done) d GROUP BY m ORDER BY m
+\g (format=unaligned tuples_only=on)
+\endif

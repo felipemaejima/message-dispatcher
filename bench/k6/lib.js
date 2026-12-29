@@ -11,19 +11,26 @@ function call(method, path, key, body) {
   return res.json();
 }
 
-// setupBench monta o cenario pela API real: Project bench, Project key admin e um Channel fake
-// do perfil de referencia por nome, com address_label email. Devolve a Project key.
-export function setupBench(channels = ['fake']) {
+// Os Channels fake de cada cenario (S), com address_label email: nome, settings e rate_limit. Fora do mapa, o
+// Channel fake do perfil de referencia: latency 100, jitter 50, error 0, sem rate_limit.
+const reference = { latency_ms: 100, jitter_ms: 50, error_rate: 0 };
+const scenarioChannels = {
+  s5: [{ name: 'fake-a' }, { name: 'fake-b' }, { name: 'fake-c' }],
+  s6: [{ name: 'fake', settings: { ...reference, error_rate: 0.1 } }],
+  s7: [{ name: 'fake', rate_limit: 100 }],
+};
+
+// setupBench monta o cenario pela API real: Project bench, Project key admin e os Channels do cenario.
+// Devolve a Project key e os nomes dos Channels.
+export function setupBench() {
   const instanceKey = __ENV.INSTANCE_KEY;
   call('POST', '/projects', instanceKey, { slug: 'bench' });
   const { key } = call('POST', '/projects/bench/keys', instanceKey, { scope: 'admin' });
-  for (const name of channels) {
-    call('POST', '/channels', key, {
-      name, provider: 'fake', address_label: 'email',
-      settings: { latency_ms: 100, jitter_ms: 50, error_rate: 0 },
-    });
+  const channels = scenarioChannels[__ENV.S] || [{ name: 'fake' }];
+  for (const { name, settings = reference, rate_limit = null } of channels) {
+    call('POST', '/channels', key, { name, provider: 'fake', address_label: 'email', settings, rate_limit });
   }
-  return { key, channels };
+  return { key, channels: channels.map((c) => c.name) };
 }
 
 // payloadHTML devolve o html do content no tamanho de PAYLOAD. No 1m, o que cabe em 1 MiB menos 4 KiB.
