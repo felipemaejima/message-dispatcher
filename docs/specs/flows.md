@@ -286,7 +286,7 @@ O lote passa pelo pipeline da Publication: as regras de Attempt, o retry, o rate
 
 - **Cache**: o cache de versões compiladas de [`templates`](templates.md#cache-de-versões-compiladas), ligado no `work`, com a chave (`project`, `key`, `version`, Channel, Provider). Um Channel repontado depois da expansão recompila e repete a checagem contra o Provider novo. Uma checagem que falha fica no cache e dá `invalid_content`.
 - **Onde**: depois da reserva e antes da primeira transação. Uma renderização que falha não cria Attempt, e uma Delivery adiada não é renderizada, então um Channel lento não re-renderiza a cauda a cada volta.
-- **O conteúdo renderizado fica em memória** até o `Send`. `// ponytail: lote renderizado inteiro em memória; teto = 2 filas × prefetch × lote × tamanho renderizado (2 × 100 × 1.000 × 50 KB = 10 GB no pior caso). Renderizar de novo no envio, ou gravar a Attempt por trecho, se o S4 acusar a memória.`
+- **O conteúdo renderizado fica em memória** até o `Send`. `// ponytail: lote renderizado inteiro em memória; teto = 2 filas × prefetch × lote × tamanho renderizado (2 × 400 × 1.000 × 50 KB = 40 GB no pior caso). Renderizar de novo no envio, ou gravar a Attempt por trecho, se o S4 acusar a memória.`
 
 ## Histórico
 

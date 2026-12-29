@@ -192,7 +192,7 @@ Sem `from` e `to`, a janela são todas as amostras; sem `secs`, a duração é o
 - **S6** (`make bench S=s6`): o S2 (o mesmo `bench/k6/s2.js`) com o Channel `fake` em `error_rate` 0,1, `RATE` padrão 1.000, `WARMUP` padrão 480 e `PLATEAU` 600. O retry de [`delivery-guarantees`](delivery-guarantees.md) espera pelo menos 2 min, e a Publication espera 2 × (n − 1) min antes da Attempt n. O aquecimento de 8 min cobre a Attempt 2 (+2 min) e a 3 (+6 min). As seguintes somam 0,1% e ficam de fora. Mede Attempts/s e a CPU do `worker` e do Postgres por Delivery `sent`, contra o S2 na mesma `RATE`.
   - Todas as medidas são do patamar, então o script não espera a fila esvaziar: a cauda do retry (a Attempt 5 em +20 min, a 6 em +30 min) só alongaria a rodada. Ele espera 30 s depois da chegada, para as Attempts concluídas no patamar chegarem ao histórico, e roda o `report.sql`.
   - O `summary.txt` traz `run`, `valid`, `sent_per_s` (a vazão `sent` no patamar), `attempts_per_s` (as Attempts concluídas no patamar, por segundo; a 10% de erro, umas 1,11 × `RATE`), `worker_ms` e `postgres_ms` (a CPU por Delivery `sent` no patamar), e a mediana das válidas. Avisa quando `WARMUP` e `PLATEAU` não são 480 e 600. Um smoke precisa de `WARMUP` acima de 120 s, senão nenhum retry cai na carga.
-- **S7**: o adiamento só acontece quando as Publications em voo reservam mais de 5 s de bucket. Com 1 Recipient por Publication, `prefetch` 100 e uma taxa de 500/s, isso nunca ocorre. Por isso o S7 usa Publications de 100 Recipients num Channel com `rate_limit` 100: cada uma reserva 1 s, e o `prefetch` já passa dos 5 s. A chegada (200 Deliveries/s) é o dobro da taxa, e todo `nack` espera pelo menos 2 min.
+- **S7**: o adiamento só acontece quando as Publications em voo reservam mais de 5 s de bucket. Com 1 Recipient por Publication, `prefetch` 400 e uma taxa de 500/s, isso nunca ocorre. Por isso o S7 usa Publications de 100 Recipients num Channel com `rate_limit` 100: cada uma reserva 1 s, e o `prefetch` já passa dos 5 s. A chegada (200 Deliveries/s) é o dobro da taxa, e todo `nack` espera pelo menos 2 min.
   - Mede a profundidade da fila (`messages`, que inclui as mensagens em espera) durante a chegada e a drenagem;
   - a vazão `sent`/s por minuto contra o `rate_limit`, que mostra se o bucket fica ocioso;
   - o custo das voltas, como CPU do `worker` e do Postgres por Delivery `sent`, contra o S2 a 100/s. Sem contar voltas: o adiamento não deixa linha no histórico, e o contador `deferred` é de `telemetry`.
@@ -239,8 +239,8 @@ As constantes atuais valem até o primeiro resultado contrário.
 
 | Constante ou atalho | Cenário | Regra |
 |---|---|---|
-| `prefetch` 100 ([`direct-message`](direct-message.md#port-consumer-v2)) | S1 | o menor a até 5% do maior teto |
-| semáforo por Channel 100 ([`delivery-guarantees`](delivery-guarantees.md#semáforo-por-channel)) | S1, S5 | o menor que mantém os tetos a ≥ 95% |
+| `prefetch` 400, calibrado ([registro](../benchmarks/2026-12-29-s1-prefetch.md); era 100) ([`direct-message`](direct-message.md#port-consumer-v2)) | S1 | o menor a até 5% do maior teto |
+| semáforo por Channel 400, igual ao `prefetch` calibrado (era 100) ([`delivery-guarantees`](delivery-guarantees.md#semáforo-por-channel)) | S1, S5 | o menor que mantém os tetos a ≥ 95% |
 | 1 MiB por Publication | S1 (e S4) com 1 KB, 64 KB e 1 MiB | só cai se o `1m` derrubar a réplica: OOM ou restart |
 | 1.000 Recipients por `flow_batch` | S4 | muda se outro tamanho der ≥ 20% mais vazão sem piorar o head-of-line |
 | atalho inline para Event sem Group | S3 | entra se o S3 custar ≥ 20% da vazão do S1 |
