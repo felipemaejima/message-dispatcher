@@ -171,12 +171,13 @@ func loadWorkConfig(getenv func(string) string) (workConfig, error) {
 	return cfg, errors.Join(serveErr, retentionErr)
 }
 
-// telemetryAddr reads TELEMETRY_ADDR, :9090 when unset.
+// telemetryAddr reads TELEMETRY_ADDR, 127.0.0.1:9090 when unset: outside Compose
+// the unauthenticated port stays off the network; compose.yml passes :9090.
 func telemetryAddr(getenv func(string) string) string {
 	if addr := getenv("TELEMETRY_ADDR"); addr != "" {
 		return addr
 	}
-	return ":9090"
+	return "127.0.0.1:9090"
 }
 
 // errNotReady fails a /health check while booting or with the consumer off:

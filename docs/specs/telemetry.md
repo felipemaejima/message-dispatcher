@@ -28,9 +28,9 @@ Quatro fatias. A primeira é a base das métricas, e as três seguintes são ind
 
 ## Porta de telemetria
 
-- **`TELEMETRY_ADDR`**, padrão `:9090`. `serve` e `work` abrem nela um `net/http` à parte, com só duas rotas: `GET /metrics` e `GET /health`. Valor que o `net.Listen` recusa faz o processo não subir.
+- **`TELEMETRY_ADDR`**, padrão `127.0.0.1:9090` no binário: fora do Compose, a porta sem autenticação não escuta em todas as interfaces. O `compose.yml` passa `:9090` (`TELEMETRY_ADDR: ${TELEMETRY_ADDR:-:9090}`), que a rede do Compose e o publish do dev precisam. `serve` e `work` abrem nela um `net/http` à parte, com só duas rotas: `GET /metrics` e `GET /health`. Valor que o `net.Listen` recusa faz o processo não subir.
 - **Fora do Gin**: o listener vive em `internal/providers/telemetry/`, com um `http.ServeMux` da stdlib. A porta pública da API serve só a API, então `/metrics` e `/health` não são rotas `/v1`, não entram no OpenAPI nem no teste de drift, e não passam pela autenticação nem pelas métricas HTTP.
-- **Sem autenticação**: a porta é interna. O `compose.yml` de prod nunca a publica. O Prometheus futuro entra na rede do Compose e raspa `api:9090` e cada `worker`.
+- **Sem autenticação**: a porta é interna. O `compose.yml` de prod nunca a publica. O Prometheus futuro entra na rede do Compose e raspa `api:9090` e cada `worker`, que o `:9090` do `compose.yml` alcança.
 - **Ciclo de vida**: o listener abre antes de qualquer outra coisa no boot (antes do job de partições do `work`) e fecha por último no desligamento. Assim, um `work` ainda no job de partições responde 503, e não conexão recusada.
 - `migrate`, `instance-key`, `rotate-credentials` e `healthcheck` são one-shot e não abrem a porta.
 
@@ -60,7 +60,7 @@ Um endpoint só, com semântica de readiness. O Compose tem um estado de health 
 ## Subcomando `healthcheck`
 
 - Lê `TELEMETRY_ADDR`, toma a porta e faz `GET http://127.0.0.1:<porta>/health`, com timeout de 3 s (as duas checagens de 1 s e folga). Sai com 0 no 200 e com 1 em qualquer outro caso, sem imprimir nada.
-- Só precisa de `TELEMETRY_ADDR`, que o `compose.yml` declara no `environment:` de `api` e `worker` (`TELEMETRY_ADDR: ${TELEMETRY_ADDR:-}`), os dois serviços que a leem. Vazia vale o padrão. Não lê `DATABASE_URL` nem as outras obrigatórias de `serve`/`work`.
+- Só precisa de `TELEMETRY_ADDR`, que o `compose.yml` declara no `environment:` de `api` e `worker` (`TELEMETRY_ADDR: ${TELEMETRY_ADDR:-:9090}`), os dois serviços que a leem. Vazia, vale o padrão do binário: o `healthcheck` usa só a porta. Não lê `DATABASE_URL` nem as outras obrigatórias de `serve`/`work`.
 - Entra no `switch` de `cmd/main.go`, como [`foundation`](foundation.md#binário-e-subcomandos) previa.
 
 ## Compose
@@ -79,7 +79,7 @@ Um endpoint só, com semântica de readiness. O Compose tem um estado de health 
 
   Forma exec, porque a imagem distroless não tem shell. O `start_period` cobre o job de partições do boot do `work`, e o `start_interval` faz o `up --wait` não esperar 10 s à toa. O `start_interval` exige Docker Engine 25 ou mais novo, e o README diz isso.
 - Com isso, o `up --wait` espera `api` e `worker` `healthy`, não só `running`. Um container em loop de restart deixa de passar.
-- **`compose.dev.yml`** publica a porta de telemetria no localhost: `127.0.0.1:9090:9090` no `api` e `127.0.0.1::9090` no `worker`. A porta do host do `worker` é efêmera, para não quebrar `--scale worker=N`, e `docker compose port worker 9090` a mostra.
+- **`compose.dev.yml`** publica a porta de telemetria no localhost: `127.0.0.1:${TELEMETRY_PORT:-9090}:9090` no `api` e `127.0.0.1::9090` no `worker`. O `TELEMETRY_PORT` só muda a porta do host, como o `API_PORT`, para dois `make up` ao mesmo tempo. A porta do host do `worker` é efêmera, para não quebrar `--scale worker=N`, e `docker compose port worker 9090` a mostra.
 - **Job `integration`**: o `make up` agora falha se `api` ou `worker` não ficarem `healthy`, e o smoke test da imagem e do `compose.yml` fica completo, como [`foundation`](foundation.md#ci) previa. O teste ponta a ponta de `direct-message` passa também a conferir, pela rede do Compose, que `GET http://api:9090/health` e `GET http://worker:9090/health` respondem 200, Com o ticket 2, confere também que o `/metrics` do `worker` conta as Deliveries `sent` e `skipped` que ele gerou.
 
 ## Métricas
@@ -232,7 +232,8 @@ Em nenhum nível:
 
 | Variável | Uso |
 |---|---|
-| `TELEMETRY_ADDR` | endereço da porta interna de `/metrics` e `/health` em `serve` e `work` (padrão `:9090`). Nunca publicada no prod |
+| `TELEMETRY_ADDR` | endereço da porta interna de `/metrics` e `/health` em `serve` e `work` (padrão `127.0.0.1:9090` no binário, `:9090` no `compose.yml`). Nunca publicada no prod |
+| `TELEMETRY_PORT` | só do `make up`: porta do localhost em que o `compose.dev.yml` publica a telemetria do `api` (padrão `9090`) |
 
 ## Docs que mudam junto
 

@@ -625,6 +625,7 @@ docker compose -f compose.yml -f compose.dev.yml down -v
 ### Telemetria
 
 O `serve` e o `work` abrem, além da API, uma porta interna em `TELEMETRY_ADDR` (padrão
+`127.0.0.1:9090` no binário, que fora do Compose não a expõe à rede; o `compose.yml` passa
 `:9090`), sem autenticação, com só duas rotas: `GET /metrics` e `GET /health`. Ela abre antes
 de tudo no boot e fecha por último, e um endereço que o `net.Listen` recusa faz o processo não
 subir. Os subcomandos one-shot (`migrate`, `instance-key`, `rotate-credentials` e `healthcheck`)
@@ -653,7 +654,7 @@ O Compose não reinicia um container `unhealthy`: o estado só informa.
 
 O `compose.yml` nunca publica a porta: um Prometheus entra na rede do Compose e raspa
 `api:9090` e cada `worker`. Em dev, o `compose.dev.yml` publica a do `api` em
-`127.0.0.1:9090` e a do `worker` numa porta efêmera do localhost, para não quebrar o
+`127.0.0.1:9090` (`TELEMETRY_PORT` muda a porta do host) e a do `worker` numa porta efêmera do localhost, para não quebrar o
 `--scale worker=N`:
 
 ```bash
@@ -853,8 +854,8 @@ O Go do `Makefile` roda em container `golang:1.27`, fora da rede do host. Só o
 `make test-integration` entra na rede do Compose, com o `.env` (se existir) e as
 URLs que o `compose.yml` monta (ou as do `.env`, se definidas). Ele não usa as
 portas publicadas: dois `make up` ao mesmo tempo (worktrees paralelos) só precisam de
-`API_PORT`, `BROKER_PORT`, `POSTGRES_PORT` e `RABBITMQ_MANAGEMENT_PORT` diferentes em cada um,
-e a telemetria do `api` é fixa em `127.0.0.1:9090`: com a porta tomada, o `api` do segundo não sobe.
+`API_PORT`, `BROKER_PORT`, `POSTGRES_PORT`, `RABBITMQ_MANAGEMENT_PORT` e `TELEMETRY_PORT`
+diferentes em cada um.
 
 ---
 
@@ -922,13 +923,13 @@ Crie uma pasta em `internal/providers/brokers/<nome>/` implementando as interfac
 | `API_BIND` | Interface em que a API é publicada (padrão `127.0.0.1`; `0.0.0.0` abre para a rede, sem TLS) |
 | `BROKER_BIND` | Interface em que o AMQP é publicado (padrão `127.0.0.1`) |
 | `BROKER_PORT` | Porta do AMQP no host (padrão `5672`) |
-| `POSTGRES_PORT`, `RABBITMQ_MANAGEMENT_PORT` | Só no `make up`: portas do Postgres e do management no localhost (padrão `5432` e `15672`) |
+| `POSTGRES_PORT`, `RABBITMQ_MANAGEMENT_PORT`, `TELEMETRY_PORT` | Só no `make up`: portas do Postgres, do management e da telemetria do `api` no localhost (padrão `5432`, `15672` e `9090`) |
 | `POSTGRES_PASSWORD`, `RABBITMQ_PASSWORD` | Senhas da infra, obrigatórias no `compose.yml`; o `make up` usa `app` |
 | `DATABASE_URL` | Montada pelo `compose.yml` (`postgres://app:<senha>@postgres:5432/app`), sem sobrescrita: o Postgres é sempre o interno. Não vai no `.env`. Obrigatória no `migrate`, no `serve`, no `work`, no `instance-key` e no `rotate-credentials` fora do Compose |
 | `RABBITMQ_BROKER_URL` | Opcional: sobrescreve a URL do RabbitMQ que o `compose.yml` monta (`amqp://app:<senha>@rabbitmq:5672/`). Obrigatória no `serve` e no `work` fora do Compose |
 | `MESSAGES_QUEUE` | Nome da fila em que o `serve` publica e que o `work` consome (padrão `messages`); a dead-letter é `<MESSAGES_QUEUE>.dead` |
 | `HISTORY_RETENTION_DAYS` | Dias de histórico, só no `work`: inteiro ≥ 1, padrão `30`; vazia vale o padrão, e um valor inválido faz o `work` não subir. O `work` apaga a cada hora o que passou dela; disco em [Direct messages](#direct-messages) |
-| `TELEMETRY_ADDR` | Endereço da porta interna de `/metrics` e `/health` no `serve` e no `work` (padrão `:9090`). O `compose.yml` nunca a publica; o `healthcheck` lê só ela |
+| `TELEMETRY_ADDR` | Endereço da porta interna de `/metrics` e `/health` no `serve` e no `work` (padrão `127.0.0.1:9090` no binário, `:9090` no `compose.yml`). O `compose.yml` nunca a publica; o `healthcheck` lê só ela |
 | `LOG_LEVEL` | Nível do log: `debug`, `info`, `warn` ou `error` (padrão `info`) |
 | `CREDENTIALS_KEY` | Chave de cifragem das credenciais de Channel, 32 bytes em base64 (`openssl rand -base64 32`). Obrigatória no `serve`, no `work`, no `rotate-credentials` e no `compose.yml`; o `make up` usa a de dev. Perdê-la invalida as credenciais gravadas |
 | `CREDENTIALS_KEY_PREVIOUS` | Opcional, só durante a rotação: a chave anterior, tentada quando a atual não decifra e recifrada pelo `rotate-credentials`. Vazia conta como ausente |

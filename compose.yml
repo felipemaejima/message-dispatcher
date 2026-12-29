@@ -76,7 +76,7 @@ services:
       CREDENTIALS_KEY_PREVIOUS: ${CREDENTIALS_KEY_PREVIOUS:-}
       RABBITMQ_BROKER_URL: ${RABBITMQ_BROKER_URL:-amqp://app:${RABBITMQ_PASSWORD}@rabbitmq:5672/}
       MESSAGES_QUEUE: ${MESSAGES_QUEUE:-}
-      TELEMETRY_ADDR: ${TELEMETRY_ADDR:-} # porta interna de /metrics e /health, nunca publicada
+      TELEMETRY_ADDR: ${TELEMETRY_ADDR:-:9090} # porta interna de /metrics e /health, nunca publicada; o binario sozinho escuta so no 127.0.0.1
     ports:
       - "${API_BIND:-127.0.0.1}:${API_PORT:-8080}:8080"
     healthcheck: *healthcheck
@@ -99,7 +99,7 @@ services:
       CREDENTIALS_KEY: ${CREDENTIALS_KEY:?defina CREDENTIALS_KEY}
       CREDENTIALS_KEY_PREVIOUS: ${CREDENTIALS_KEY_PREVIOUS:-}
       HISTORY_RETENTION_DAYS: ${HISTORY_RETENTION_DAYS:-}
-      TELEMETRY_ADDR: ${TELEMETRY_ADDR:-}
+      TELEMETRY_ADDR: ${TELEMETRY_ADDR:-:9090}
     healthcheck: *healthcheck
     depends_on:
       migrate:

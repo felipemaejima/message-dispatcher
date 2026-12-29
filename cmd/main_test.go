@@ -633,3 +633,9 @@ func TestOperatorSeesAHealthCheckFailureLoggedOncePerOutageWithItsCause(t *testi
 		}
 	}
 }
+
+func TestAnOperatorRunningTheBinaryOutsideComposeGetsTheTelemetryPortOnLoopbackOnly(t *testing.T) {
+	if got := telemetryAddr(env(nil)); got != "127.0.0.1:9090" {
+		t.Errorf("telemetryAddr without TELEMETRY_ADDR = %q, want 127.0.0.1:9090", got)
+	}
+}
