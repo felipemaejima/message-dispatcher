@@ -174,3 +174,17 @@ func TestIntegratedSystemUsingTheSameIdempotencyKeyInAnotherProjectPublishesANew
 		t.Errorf("published %q, want the second in globex", publisher.Published)
 	}
 }
+
+func TestIntegratedSystemWhoseReplayFailsToPublishGets500WithoutIdempotentReplayed(t *testing.T) {
+	s := testServices()
+	publisher := &portstest.Publisher{}
+	s.Publisher = publisher
+	postWithIdempotencyKey(s, publishKey, ptr("order-42"), directMessage)
+	publisher.Err = errors.New("amqp: no route")
+
+	w := postWithIdempotencyKey(s, publishKey, ptr("order-42"), directMessage)
+
+	if w.Code != http.StatusInternalServerError || w.Header().Get("Idempotent-Replayed") != "" {
+		t.Errorf("status %d, Idempotent-Replayed %q, want 500 without it", w.Code, w.Header().Get("Idempotent-Replayed"))
+	}
+}

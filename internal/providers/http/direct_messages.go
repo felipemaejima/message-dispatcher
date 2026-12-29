@@ -94,9 +94,12 @@ func createDirectMessage(publisher ports.Publisher, idempotencyKeys ports.Idempo
 		if errs != nil {
 			return errs
 		}
+		replayed := false
 		if hasKey {
 			fingerprint := sha256.Sum256(append([]byte(domain.TypeDirectMessage+"\x00"), raw...))
-			id, occurredAt, replayed, err := idempotencyKeys.Take(c.Request.Context(), ports.IdempotencyKey{Project: k.Project, Key: key,
+			var id uuid.UUID
+			var occurredAt time.Time
+			id, occurredAt, replayed, err = idempotencyKeys.Take(c.Request.Context(), ports.IdempotencyKey{Project: k.Project, Key: key,
 				Fingerprint: fingerprint[:], ID: m.ID, OccurredAt: m.OccurredAt}, time.Now())
 			if err != nil {
 				return err
@@ -113,13 +116,15 @@ func createDirectMessage(publisher ports.Publisher, idempotencyKeys ports.Idempo
 				if stamped, m, err = stamp(id, occurredAt); err != nil {
 					return err
 				}
-				c.Header("Idempotent-Replayed", "true")
 			}
 		}
 		ctx, cancel := context.WithTimeout(c.Request.Context(), publishTimeout)
 		defer cancel()
 		if err := publisher.Publish(ctx, stamped); err != nil {
 			return err
+		}
+		if replayed {
+			c.Header("Idempotent-Replayed", "true")
 		}
 		occurredAt := m.OccurredAt.Format(time.RFC3339Nano)
 		c.Header("Location", "/v1/publications/"+m.ID.String()+"?occurred_at="+url.QueryEscape(occurredAt))

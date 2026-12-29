@@ -188,7 +188,8 @@ Depois da autenticação, da validação do body (400) e do carimbo candidato co
 4. **Depois do publish**, com sucesso ou não, a trava é solta (`locked_until` nulo), num contexto que sobrevive ao cliente que desistiu. Se soltar falha, a resposta não muda, o erro vai para a linha de log do request, e a trava vence sozinha em 30 s.
 
 - O "agora" das 24 h e dos 30 s é o relógio do processo, passado ao port, como no job de partições.
-- O objeto do replay passa de novo pela validação e pelo teste de 1 MiB: o `occurred_at` guardado pode ter outro número de dígitos que o candidato.
+- O objeto do replay, remontado com o carimbo guardado, é byte a byte o que o original publicou. O teste de 1 MiB do replay, porém, roda no carimbo candidato dele, antes da tomada, e o `occurred_at` candidato pode ter mais dígitos que o guardado: um body a menos de 7 bytes do limite pode responder 413 no replay. Aceito.
+- `Idempotent-Replayed: true` só sai no 202: um replay cujo publish falha responde 500 sem ele.
 
 | Caso | Status | `type` |
 |---|---|---|
