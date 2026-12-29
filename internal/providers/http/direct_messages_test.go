@@ -1,6 +1,7 @@
 package http
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -61,6 +62,9 @@ func TestIntegratedSystemPublishingADirectMessageGets202AndTheBrokerGetsTheStamp
 		published["id"] != answer.ID.String() || published["occurred_at"] != answer.OccurredAt.Format(time.RFC3339Nano) {
 		t.Errorf("published %v, want the stamped envelope", published)
 	}
+	if !bytes.Contains(publisher.Published[0], []byte(`"<p>x</p>"`)) {
+		t.Errorf("published %s, want the HTML as sent, not escaped", publisher.Published[0])
+	}
 	m, err := domain.ParseDirectMessage(publisher.Published[0])
 	if err != nil || m.To[0].Addresses["email"] != "a@b.com" || m.Content["email"]["subject"] != "Oi" {
 		t.Errorf("published %s does not read back (%v)", publisher.Published[0], err)
@@ -118,6 +122,14 @@ func TestIntegratedSystemWhoseBodyPassesTheCapOnceStampedGets413(t *testing.T) {
 
 	if len(body) > 1<<20 || w.Code != http.StatusRequestEntityTooLarge || problemBody(t, w)["type"] != problemsURL+"payload-too-large" || len(publisher.Published) != 0 {
 		t.Errorf("body %d bytes: status %d, want 413 and nothing published", len(body), w.Code)
+	}
+}
+
+func TestIntegratedSystemPublishingHTMLDenseContentUnderTheCapIsAccepted(t *testing.T) {
+	body := strings.Replace(directMessage, "<p>x</p>", strings.Repeat("<>&", 100_000), 1) // 300 KB, 1.8 MB if escaped
+
+	if w := postDirectMessage(&portstest.Publisher{}, publishKey, body); w.Code != http.StatusAccepted {
+		t.Errorf("status %d, want 202", w.Code)
 	}
 }
 

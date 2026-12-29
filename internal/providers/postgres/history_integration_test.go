@@ -142,6 +142,25 @@ func TestProviderErrorIsKeptUpTo1KiB(t *testing.T) {
 	}
 }
 
+func TestProviderAnsweringWithANULStillGetsTheOutcomeRecorded(t *testing.T) {
+	history, pool := historyOn(t)
+	ctx := context.Background()
+	first := firstTouch(time.Now().UTC().Truncate(time.Microsecond))
+	history.Record(ctx, first)
+	second := outcome(first, domain.StatusFailed, domain.ProviderRejected, "permanent", "bad\x00to")
+	second.Attempts[0].ProviderCode = "x\x00y"
+
+	if err := history.Record(ctx, second); err != nil {
+		t.Fatalf("erro gravando: %v", err)
+	}
+
+	var message, code string
+	pool.QueryRow(ctx, `SELECT error, provider_code FROM attempts`).Scan(&message, &code)
+	if message != "badto" || code != "xy" {
+		t.Errorf("gravou %q %q, quer sem o NUL", message, code)
+	}
+}
+
 func TestWorkerRejectingAPublicationStoresTheReasonAndErrorsWithoutTheBody(t *testing.T) {
 	history, pool := historyOn(t)
 	ctx := context.Background()

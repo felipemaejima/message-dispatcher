@@ -602,7 +602,7 @@ na fila (o `payload.json`):
 | `to` | de 1 a 1.000 Recipients |
 
 Um **Recipient** tem `external_id` (até 255 caracteres, sem caractere de controle, único no
-`to`), `addresses` (por rótulo de Address, `^[a-z][a-z0-9_]{0,63}$`, uma string não vazia) ou
+`to`), `addresses` (por rótulo de Address, `^[a-z][a-z0-9_]{0,63}$`, uma string não vazia e sem caractere de controle) ou
 os dois; `attributes` (objeto) e `save` (booleano, exige `external_id`) são validados e
 ignorados até a spec `recipients-groups`. A Publication vai até 1 MiB serializada. Na fila, um
 campo desconhecido é ignorado; na API, responde 400.

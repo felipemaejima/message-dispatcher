@@ -205,9 +205,12 @@ func readRecipients(v any, errs FieldErrors) ([]Recipient, FieldErrors) {
 				if !ValidAddressLabel(label) {
 					broken(".addresses."+label, "pattern")
 				}
-				if a, _ := addresses[label].(string); a == "" {
+				switch a, _ := addresses[label].(string); {
+				case a == "":
 					broken(".addresses."+label, "required")
-				} else {
+				case strings.ContainsFunc(a, unicode.IsControl): // Postgres text does not even take a NUL
+					broken(".addresses."+label, "control")
+				default:
 					if r.Addresses == nil {
 						r.Addresses = map[string]string{}
 					}

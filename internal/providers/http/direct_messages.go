@@ -1,6 +1,7 @@
 package http
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -45,7 +46,11 @@ func createDirectMessage(publisher ports.Publisher) gin.HandlerFunc {
 		if body.Project != nil && *body.Project != k.Project {
 			errs = append(errs, domain.FieldError{Field: "project", Rule: "eq"})
 		}
-		stamped, err := json.Marshal(struct {
+		// SetEscapeHTML(false): the html content goes as sent, not 6 bytes per < > &.
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		err := enc.Encode(struct {
 			Version    int             `json:"version"`
 			Type       string          `json:"type"`
 			Project    string          `json:"project"`
@@ -57,6 +62,7 @@ func createDirectMessage(publisher ports.Publisher) gin.HandlerFunc {
 		if err != nil {
 			return err
 		}
+		stamped := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
 		m, err := domain.ParseDirectMessage(stamped)
 		var r *domain.Rejection
 		switch {

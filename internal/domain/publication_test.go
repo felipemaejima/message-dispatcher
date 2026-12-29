@@ -107,7 +107,7 @@ func TestSystemPublishingAnInvalidDirectMessageSeesEveryBrokenFieldAtOnce(t *tes
 		m["content"] = map[string]any{"a_b": map[string]any{}, "X": "text"}
 		m["to"] = []any{
 			map[string]any{"external_id": strings.Repeat("é", 256)},
-			map[string]any{"external_id": "a\x07b", "addresses": map[string]any{"E-mail": "a@b.com", "sms": ""}},
+			map[string]any{"external_id": "a\x07b", "addresses": map[string]any{"E-mail": "a@b.com", "sms": "", "push": "a\x00b"}},
 			map[string]any{"addresses": map[string]any{"email": "a@b.com"}, "save": true, "attributes": "x"},
 			map[string]any{"external_id": "u1"},
 			map[string]any{"external_id": "u1", "save": "yes"},
@@ -128,6 +128,7 @@ func TestSystemPublishingAnInvalidDirectMessageSeesEveryBrokenFieldAtOnce(t *tes
 		{Field: "to[0].external_id", Rule: "max"},
 		{Field: "to[1].external_id", Rule: "control"},
 		{Field: "to[1].addresses.E-mail", Rule: "pattern"},
+		{Field: "to[1].addresses.push", Rule: "control"},
 		{Field: "to[1].addresses.sms", Rule: "required"},
 		{Field: "to[2].attributes", Rule: "type"},
 		{Field: "to[2].save", Rule: "external_id"},

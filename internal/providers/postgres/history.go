@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 	"unicode/utf8"
 	"uuid"
@@ -107,7 +108,9 @@ func recordAttempts(ctx context.Context, tx pgx.Tx, as []domain.AttemptRecord) e
 		if a.HTTPStatus != 0 {
 			statuses[i] = pgtype.Int4{Int32: int32(a.HTTPStatus), Valid: true}
 		}
-		messageIDs[i], codes[i], errs[i] = text(a.ProviderMessageID), text(a.ProviderCode), text(truncate(a.Error, maxError))
+		// What the Provider answered may hold a NUL, which text refuses and would requeue the Publication forever.
+		messageIDs[i], codes[i] = text(noNUL(a.ProviderMessageID)), text(noNUL(a.ProviderCode))
+		errs[i] = text(truncate(noNUL(a.Error), maxError))
 	}
 	_, err := tx.Exec(ctx, `INSERT INTO attempts (delivery_id, occurred_at, number, started_at, duration_ms, result, provider,
 			provider_message_id, http_status, provider_code, error)
@@ -192,6 +195,8 @@ func pgUUIDs(us []uuid.UUID) []pgtype.UUID {
 
 // text is s, or NULL for "".
 func text(s string) pgtype.Text { return pgtype.Text{String: s, Valid: s != ""} }
+
+func noNUL(s string) string { return strings.ReplaceAll(s, "\x00", "") }
 
 // truncate cuts s to at most n bytes, on a rune boundary.
 func truncate(s string, n int) string {
