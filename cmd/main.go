@@ -319,12 +319,13 @@ func work(ctx context.Context, args []string, getenv func(string) string, stdout
 // and a drop that gave up as a warning: the next run tries again. Any other
 // failure is the caller's.
 func reportPartitions(logger *slog.Logger, created, dropped int, err error) error {
-	if errors.Is(err, postgres.ErrDropGaveUp) {
-		logger.Warn("partition drop gave up", "created", created, "dropped", dropped, "error", err)
-		return nil
-	}
-	if err == nil && created+dropped > 0 {
+	gaveUp := errors.Is(err, postgres.ErrDropGaveUp)
+	if (err == nil || gaveUp) && created+dropped > 0 {
 		logger.Info("partitions maintained", "created", created, "dropped", dropped)
+	}
+	if gaveUp {
+		logger.Warn("partition drop gave up", "error", err)
+		return nil
 	}
 	return err
 }
