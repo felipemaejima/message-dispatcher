@@ -288,8 +288,8 @@ Fora do v2: limitador global entre réplicas, reprocessar a dead-letter pela API
   - a classificação: `transient` e `rate_limited` com Attempts restantes viram `retrying`, e na última viram `attempts_exhausted`;
   - o desfecho: `retry(attempt, n)` com o maior número de Attempt da volta, a precedência entre os casos, e `ack` quando tudo fica final;
   - o máximo do Provider: um `MaxAttempts` 3 termina a Delivery na terceira Attempt, um Channel repontado para ele termina na volta a Delivery que já passou de 3, e o registro recusa `MaxAttempts` 9 e -1;
-  - a reserva: com `rate_limit`, a cauda além de 5 s fica adiada sem linha nem Attempt, a Delivery `retrying` adiada fica como está, a primeira transação que falha cancela as reservas, e o Channel sem `rate_limit` nunca espera;
-  - a recarga do cache aplica uma taxa nova no limiter existente, e o semáforo limita as chamadas simultâneas a um Channel ao seu tamanho;
+  - a reserva: com `rate_limit`, a cauda além de 5 s fica adiada sem linha nem Attempt, a Delivery `retrying` adiada fica como está, a primeira transação que falha e o SIGTERM durante a espera cancelam as reservas, um `Send` lento não faz os seguintes saírem abaixo de 1/taxa, nem os de outra Publication, e o Channel sem `rate_limit` nunca espera;
+  - a recarga do cache aplica uma taxa nova no limiter existente e o mantém quando outra chamada varre a entrada durante a query, e o semáforo limita as chamadas simultâneas a um Channel ao seu tamanho;
   - a pausa: toda falha de Postgres no handler, inclusive a do `Reject`, devolve `retry(postgres)`;
   - o `Idempotency-Key`: o header fora da regra dá 400, as aspas do draft são removidas, a mesma chave em outro Project é outra chave, e o replay publica o mesmo objeto;
   - o adapter RabbitMQ, com um canal falso: `retry(attempt, n)` vira `reject` com `n` > `x-delivery-count` e `nack` com `n` ≤ `x-delivery-count`.
@@ -297,6 +297,6 @@ Fora do v2: limitador global entre réplicas, reprocessar a dead-letter pela API
   - o `reject` volta depois do `min_delay` com `x-delivery-count` 1;
   - o `nack` de uma mensagem nova volta depois do `min_delay`, sem incrementar o `x-delivery-count`;
   - com um `delivery-limit` baixo, a mensagem que passa dele cai na `.dead`;
-  - `retry(postgres)` faz o `Consume` retornar `ports.ErrConsumerPaused` depois de aplicar os desfechos em andamento, e a mensagem volta à fila.
-- O teste de integração do adapter Postgres de `Idempotency-Key` prova que duas tomadas simultâneas da mesma chave dão uma vitória e um em voo, que a trava vencida é retomada, que a linha com mais de 24 h é substituída, e que o job apaga só as linhas com mais de 24 h.
+  - `retry(postgres)` faz o `Consume` retornar `ports.ErrConsumerPaused` depois de aplicar os desfechos em andamento, sem cancelar os handlers, e a mensagem volta à fila.
+- O teste de integração do adapter Postgres de `Idempotency-Key` prova que duas tomadas simultâneas da mesma chave dão uma vitória e um em voo, que a trava vencida é retomada e que o `Release` da requisição que perdeu a trava não solta a da que a retomou, que a linha apagada no meio da tomada volta ao passo 1, que a linha com mais de 24 h é substituída, e que o job apaga só as linhas com mais de 24 h.
 - `make ci` passa, inclusive o drift do OpenAPI.

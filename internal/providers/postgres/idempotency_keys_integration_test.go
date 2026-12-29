@@ -94,6 +94,27 @@ func TestIntegratedSystemWhosePostOutlivedItsLockDoesNotFreeTheLockARepetitionRe
 	}
 }
 
+func TestIntegratedSystemRepeatingAPostWhoseKeyTheJobDeletesMeanwhilePublishesItAnew(t *testing.T) {
+	keys, pool := idempotencyKeysOn(t)
+	ctx := context.Background()
+	t0 := time.Now()
+	keys.Take(ctx, request("order-42", "body"), t0)
+	// The job deletes the row after the INSERT met it and before the lock reaches it.
+	if _, err := pool.Exec(ctx, `
+		CREATE FUNCTION vanish() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN DELETE FROM idempotency_keys WHERE project = OLD.project AND key = OLD.key; RETURN NULL; END $$;
+		CREATE TRIGGER vanish BEFORE UPDATE ON idempotency_keys FOR EACH ROW EXECUTE FUNCTION vanish()`); err != nil {
+		t.Fatal(err)
+	}
+	again := request("order-42", "body")
+
+	id, _, replayed, err := keys.Take(ctx, again, t0.Add(31*time.Second))
+
+	if err != nil || replayed || id != again.ID {
+		t.Errorf("com a linha apagada: %s, replayed %v, %v; quer a chave nova com %s: ninguém está publicando", id, replayed, err, again.ID)
+	}
+}
+
 func TestIntegratedSystemReusingAKeyAfter24HoursPublishesANewPublication(t *testing.T) {
 	keys, _ := idempotencyKeysOn(t)
 	ctx := context.Background()
