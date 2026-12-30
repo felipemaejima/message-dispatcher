@@ -364,7 +364,7 @@ func TestSaveWhoseRecipientIsDeletedInTheMiddleFailsToBeRetriedInsteadOfDropping
 		saved <- recipients.SaveRecipients(ctx, "acme", patches, time.Now().UTC().Truncate(time.Microsecond))
 	}()
 	for waiting := 0; waiting == 0; time.Sleep(10 * time.Millisecond) {
-		if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_locks WHERE NOT granted`).Scan(&waiting); err != nil {
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
 	}

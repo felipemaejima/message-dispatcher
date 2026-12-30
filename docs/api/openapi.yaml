@@ -901,8 +901,9 @@ paths:
         required, type (tipo JSON errado), pattern (chave de content fora de ^[a-z0-9-]{1,64}$,
         rotulo de addresses fora de ^[a-z][a-z0-9_]{0,63}$), min e max (content com pelo menos
         1 Channel; to de 1 a 1000; external_id vazio ou acima de 255 caracteres), control
-        (external_id ou Address com caractere de controle), unique (external_id repetido no to), required
-        num Address vazio, external_id em save true sem external_id, e required no Recipient
+        (external_id ou Address com caractere de controle), unique (external_id repetido no to), nul
+        (NUL em alguma chave ou string de to[i].attributes, com ou sem save), required num
+        Address vazio, external_id em save true sem external_id, e required no Recipient
         sem external_id nem addresses. 413 payload-too-large para um body acima de 1 MiB ou um
         objeto carimbado acima de 1 MiB. 500 internal se o broker nao confirma em 5 s, recusa
         ou nao tem rota, ou se o Postgres das Idempotency-Keys esta fora: repetir e seguro para

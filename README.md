@@ -516,7 +516,8 @@ publisher confirms. Responde 202 com `{id, occurred_at}` e
 da chave responde 400 (`{"field": "project", "rule": "eq"}`); `id`, `occurred_at`, `version`
 e `type` no body respondem 400, como campo desconhecido. A validação lista todos os erros de
 uma vez, com o caminho JSON (`to[3].external_id`) e a regra (`required`, `type`, `pattern`,
-`min`, `max`, `control`, `unique`, `external_id` para um `save` sem `external_id`). Um objeto
+`min`, `max`, `control`, `unique`, `nul` para um NUL em `to[i].attributes`, `external_id` para um
+`save` sem `external_id`). Um objeto
 que passa de 1 MiB depois do carimbo responde 413. A API não confere os Channels nem o
 conteúdo: isso é do worker, porque a configuração pode mudar até a entrega. Se o broker cair,
 recusar ou não confirmar em 5 s, a resposta é 500 `internal`, e o resto da API segue de pé; a
