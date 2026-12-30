@@ -360,7 +360,9 @@ func TestSaveWhoseRecipientIsDeletedInTheMiddleFailsToBeRetriedInsteadOfDropping
 		patches[id] = domain.RecipientPatch{Attributes: &attributes}
 	}
 	saved := make(chan error, 1)
-	go func() { saved <- recipients.SaveRecipients(ctx, "acme", patches, time.Now().UTC().Truncate(time.Microsecond)) }()
+	go func() {
+		saved <- recipients.SaveRecipients(ctx, "acme", patches, time.Now().UTC().Truncate(time.Microsecond))
+	}()
 	for waiting := 0; waiting == 0; time.Sleep(10 * time.Millisecond) {
 		if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_locks WHERE NOT granted`).Scan(&waiting); err != nil {
 			t.Fatal(err)
