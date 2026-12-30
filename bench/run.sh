@@ -10,7 +10,7 @@ scenarios="  s1  Direct message, drenagem (PRELOAD 300000 x WORKERS)
   s5  Direct message, 1 Recipient x 3 Channels, drenagem (PRELOAD 100000 x WORKERS)
   s6  o S2 com error_rate 0.1: o custo do retry (RATE 1000, WARMUP 480 s, PLATEAU 600 s)
   s7  chegada acima do rate limit: 100 Recipients por Publication, rate_limit 100, depois a drenagem (RATE 200, PLATEAU 600 s)
-  s8  Postgres sob carga longa: o S2 com Idempotency-Key (RATE obrigatorio, 90% do teto do S1; PLATEAU 3900 s)
+  s8  Postgres sob carga longa: o S2 com Idempotency-Key (RATE obrigatorio, 90% da taxa do gate; PLATEAU 3900 s)
   s9  GET /v1/publications/{id} de uma Publication com 2M Deliveries
   INDEXES=pk em qualquer cenario: sem os tres indices secundarios de deliveries (o custo dos indices, no S1)"
 case "${S:-}" in
@@ -20,7 +20,7 @@ case "${S:-}" in
 esac
 
 if [ "$S" = s8 ]; then
-  [ -n "${RATE:-}" ] || { echo "o S8 pede RATE: 90% do teto do S1 medido" >&2; exit 2; }
+  [ -n "${RATE:-}" ] || { echo "o S8 pede RATE: 90% da taxa que o gate sustenta" >&2; exit 2; }
   PLATEAU=${PLATEAU:-3900}
 fi
 INDEXES=${INDEXES:-all}

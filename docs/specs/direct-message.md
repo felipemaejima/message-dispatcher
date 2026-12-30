@@ -195,7 +195,7 @@ Toda rejeição dos passos 1 a 3 passa antes pelo registro em `rejected_publicat
 11. **Desfecho**: `ack`, `retry(attempt, n)` se alguma Delivery foi para `retrying`, ou `retry(rate_limit)` se nenhuma foi e alguma foi adiada, pela [precedência](delivery-guarantees.md#port-consumer).
 
 - Uma falha de Postgres em qualquer passo devolve `retry(postgres)`, que pausa o consumo até o Postgres responder (ver [Pausa por pane de Postgres](delivery-guarantees.md#pausa-por-pane-de-postgres)).
-- **O lote é a Publication**: duas transações por Publication, e o prefetch dá a concorrência entre elas. Commits concorrentes já se agrupam no flush do WAL. `// ponytail: uma transação por Publication; juntar Publications num commit se o S1 acusar o Postgres.` O [S1 e o S2](benchmark.md#constantes-e-atalhos-que-o-benchmark-decide) decidem.
+- **O lote é a Publication**: duas transações por Publication, e o prefetch dá a concorrência entre elas. Commits concorrentes já se agrupam no flush do WAL. `// ponytail: uma transação por Publication; juntar Publications num commit se o S1 acusar o Postgres.` O [S1 e o S2](benchmark.md#constantes-e-atalhos-que-o-benchmark-decide) decidem: o S1 ([calibração](../benchmarks/2026-12-29-s1-prefetch.md)) e o [gate](../benchmarks/2026-12-29-s2.md) mostram o flush do WAL como o recurso perto da saturação, mas o gate passa.
 - **Duas réplicas com a mesma Publication** (uma republicação concorrente) podem enviar em dobro. É a janela aceita pela [pesquisa](https://github.com/felipemaejima/message-dispatcher/blob/research/historico-postgres-alto-volume/docs/research/historico-postgres-alto-volume.md), e a chave de idempotência do Provider é a camada extra.
 
 ### Checagem do conteúdo
