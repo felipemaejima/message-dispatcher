@@ -31,7 +31,7 @@ Cada spec acrescenta aqui os `type`s que usa.
 }
 ```
 
-JSON malformado (sintaxe, tipo errado, corpo vazio, algo depois do valor) vem como um erro só, sem `field`: `{"rule": "json"}`. Campo desconhecido também, com `rule` `unknown`. Um valor fora do formato exigido (o slug de um Project, o `name` e o `address_label` de um Channel) vem com `rule` `pattern`, um valor fora da lista permitida (o `scope` de uma Project key) com `rule` `oneof`, e um número que precisa ser maior que zero (o `rate_limit` de um Channel) com `rule` `gt`. Em `POST /v1/direct-messages`, um header `Idempotency-Key` fora da regra (vazio, repetido, acima de 255 caracteres, ou com caractere fora de ASCII 0x20–0x7E, aspas ou barra invertida) vem nos `errors` com `field` `Idempotency-Key` e `rule` `pattern`. Num `PATCH /v1/channels/{name}` com `provider`, os `settings` e as `credentials` que faltam vêm com `rule` `required`, e o `name` no corpo é um campo desconhecido.
+JSON malformado (sintaxe, tipo errado, corpo vazio, algo depois do valor) vem como um erro só, sem `field`: `{"rule": "json"}`. Campo desconhecido também, com `rule` `unknown`. Um valor fora do formato exigido (o slug de um Project, o `name` e o `address_label` de um Channel) vem com `rule` `pattern`, um valor fora da lista permitida (o `scope` de uma Project key) com `rule` `oneof`, e um número que precisa ser maior que zero (o `rate_limit` de um Channel) com `rule` `gt`. Em `POST /v1/direct-messages`, um header `Idempotency-Key` fora da regra (vazio, repetido, acima de 255 caracteres, ou com caractere fora de ASCII 0x20–0x7E, aspas ou barra invertida) vem nos `errors` com `field` `Idempotency-Key` e `rule` `pattern`. Num `PATCH /v1/channels/{name}` com `provider`, os `settings` e as `credentials` que faltam vêm com `rule` `required`, e o `name` no corpo é um campo desconhecido. Num Template, o `content` vazio ou ausente vem com `rule` `min`, uma fonte com o caractere NUL com `rule` `control` em `content.<channel>.<campo>`, um caminho do `required` fora da forma com `rule` `pattern` e um repetido com `rule` `unique` em `required[i]`; no `PUT /v1/templates/{key}`, a `key` no corpo é um campo desconhecido.
 
 ## unauthorized
 
@@ -77,7 +77,13 @@ JSON malformado (sintaxe, tipo errado, corpo vazio, algo depois do valor) vem co
 - só no `PATCH`, as credenciais atuais, que o pedido não traz, ilegíveis com as chaves do processo: `errors` com `{"field": "credentials", "rule": "unreadable"}`. Mandar `credentials` novas resolve. No `PATCH`, o `provider` fora do registro também vale para o Provider atual do Channel;
 - a validação do próprio Provider (um `from` que não é e-mail): a mensagem no `detail`, sem `errors`. Ela nunca ecoa o valor de uma credencial.
 
-`templates` e `flows` reaproveitam este `type`.
+Em `POST /v1/templates` e `PUT /v1/templates/{key}`, sobre o conteúdo de cada Channel:
+
+- o Channel inexistente no Project, ou com Provider fora do registro: `errors` com `{"field": "content.<channel>", "rule": "unknown"}`, sem checar os campos dele;
+- a checagem declarativa contra o `content` que o Provider declara: `unknown` (campo não declarado) ou `required` (obrigatório ausente ou vazio), com o caminho no `field` (`content.email.subject`);
+- as regras estruturais: `too_large` (fonte acima de 64 KiB), `syntax` (não compila, ou usa uma função fora dos builtins), `forbidden` (`define`, `template`, `block`, `call`, `range` que não é sobre uma cadeia de campos, mais de 2 `range` aninhados) e `escape` (no campo `html`, um erro de escape do `html/template`). As mensagens do compilador de `syntax` e `escape` vão no `detail`, uma por linha, com o caminho do campo; elas trazem a linha e um trecho da fonte, que é do próprio autor.
+
+`flows` reaproveita este `type`.
 
 ## idempotency-key-reused
 

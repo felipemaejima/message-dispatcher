@@ -57,7 +57,8 @@ message-dispatcher/
 │   │   ├── direct_messages.go              # Handler da Direct message no worker: Deliveries, envio e histórico
 │   │   ├── instance_keys.go                # Cria, lista e revoga Instance keys
 │   │   ├── project_keys.go                 # Emite, lista e revoga Project keys (com a linha de auditoria)
-│   │   └── projects.go                     # Cria (com a linha de auditoria) e lista os Projects
+│   │   ├── projects.go                     # Cria (com a linha de auditoria) e lista os Projects
+│   │   └── templates.go                    # Cria, versiona e apaga (soft delete) os Templates, compilando cada conteúdo
 │   ├── domain/
 │   │   ├── audit.go                        # Entrada e item da auditoria, e o ator de uma escrita
 │   │   ├── channel.go                      # Channel e as regras de name e address_label
@@ -67,7 +68,8 @@ message-dispatcher/
 │   │   ├── key.go                          # Formato, hash, prefix e escopo das chaves
 │   │   ├── project.go                      # Project e a regra do slug
 │   │   ├── provider.go                     # Campos que um Provider declara, a checagem declarativa e a do conteúdo
-│   │   └── publication.go                  # Envelope v2, validação da Direct message e motivos de dead-letter
+│   │   ├── publication.go                  # Envelope v2, validação da Direct message e motivos de dead-letter
+│   │   └── template.go                     # Versão de Template, o schema required e a compilação (CompileContent)
 │   ├── ports/
 │   │   ├── audit_log.go                    # Interface: leitura da auditoria
 │   │   ├── channels.go                     # Interface: persistência dos Channels
@@ -77,6 +79,7 @@ message-dispatcher/
 │   │   ├── notifier.go                     # Interface: Provider de disparo
 │   │   ├── projects.go                     # Interface: persistência dos Projects
 │   │   ├── publisher.go                    # Interface: publicação na fila, com confirm
+│   │   ├── templates.go                    # Interface: persistência dos Templates e das versões
 │   │   └── portstest/                      # Fakes em memória dos ports, para os testes unitários
 │   └── providers/
 │       ├── http/                           # A API (Gin), subcomando serve
@@ -100,6 +103,7 @@ message-dispatcher/
 │           ├── history_reader.go           # Leituras do histórico: por id e a listagem por período
 │           ├── keys.go                     # Pool (pgxpool) e implementação do port de chaves
 │           ├── projects.go                 # Implementação do port de Projects
+│           ├── templates.go                # Implementação do port de Templates: versões numeradas na transação
 │           ├── migrations/                 # Migrations SQL embutidas no binário
 │           ├── queries/                    # Queries SQL que o sqlc lê
 │           └── db/                         # Código gerado pelo sqlc (commitado, não edite)
@@ -392,6 +396,81 @@ troca o nonce. Lê as mesmas variáveis do `serve`.
 **A credencial do broker equivale a acesso total** ([ADR 0001](docs/adr/0001-multi-project-tenancy.md)):
 publicar direto na fila não passa pela API nem por chave, e o payload pode afirmar qualquer
 `project`. Guarde-a como a do Postgres.
+
+### Templates
+
+Um **Template** é o conteúdo cadastrado que um Flow envia (Flows chegam numa spec futura; até
+lá o Template só é cadastrado). Ele traz um conteúdo para cada Channel do Project que declara,
+e cada conteúdo tem os campos que o Provider do Channel lista em `content` no
+`GET /v1/providers` (no fake e no Resend, `subject` e `html` obrigatórios e `text`
+opcional). Cada campo é a fonte de um template Go. Com uma Project key `manage` ou `admin`
+(403 para a `publish`):
+
+```bash
+curl -H "Authorization: Bearer $project_key" -d '{"key": "welcome", "required": ["data.name"],
+  "content": {"email": {"subject": "Oi {{.data.name}}", "html": "<p>Olá, {{.data.name}}</p>"}}}' \
+  localhost:8080/v1/templates                                                       # cria a versão 1
+curl -X PUT -H "Authorization: Bearer $project_key" -d '{"content": {"email": {"subject": "Oi",
+  "html": "<p>Olá</p>"}}}' localhost:8080/v1/templates/welcome                      # cria a versão 2
+curl -H "Authorization: Bearer $project_key" localhost:8080/v1/templates            # lista, por key
+curl -H "Authorization: Bearer $project_key" localhost:8080/v1/templates/welcome    # a versão atual
+curl -H "Authorization: Bearer $project_key" localhost:8080/v1/templates/welcome/versions     # as versões
+curl -H "Authorization: Bearer $project_key" localhost:8080/v1/templates/welcome/versions/1   # uma versão
+curl -X DELETE -H "Authorization: Bearer $project_key" localhost:8080/v1/templates/welcome    # soft delete
+```
+
+- **Versões**: toda edição (`PUT`, com `content` e `required` inteiros) cria uma versão nova,
+  numerada e imutável. Um `PUT` igual à versão atual responde 200 com ela, sem versão nova e
+  sem auditoria, então repetir um `PUT` não infla a numeração. A leitura traz
+  `{key, version, required, content, created_at}`, com as fontes como foram enviadas; a
+  listagem de Templates e a de versões trazem só `{key, version, created_at}`.
+- **A numeração nunca reinicia**: ela é por `key` no Project. Depois do soft delete de
+  `welcome` v3, um `POST` com `welcome` cria um Template novo em v4.
+- **Soft delete**: o `DELETE` responde 204, e o Template some da leitura, do `PUT`, da
+  listagem e de `/versions`; a `key` fica livre na hora. As versões nunca são apagadas:
+  `/versions/{n}` lê qualquer versão que já existiu sob a `key`, inclusive de um Template
+  apagado.
+- **`required`**: lista opcional de caminhos que a versão exige nos dados (`data.<k>`,
+  `data.a.b`, `recipient.external_id`, `recipient.attributes.<k>`,
+  `recipient.addresses.<rótulo>`). A API só confere a forma; o que acontece no envio chega com
+  os Flows.
+- **Erros**: `key` fora de `^[a-z0-9-]{1,64}$`, `content` vazio, nome de Channel fora da regra,
+  fonte que não é string ou com NUL, caminho do `required` fora da forma ou repetido, ou a
+  `key` no corpo do `PUT`: 400 `validation`. `key` de um Template não apagado do Project: 409
+  `already-exists` (outro Project pode usá-la). Template de outro Project, apagado ou que nunca
+  existiu: 404, também no `PUT` (criar é sempre `POST`).
+
+**Validação no cadastro**: o `POST` e o `PUT` compilam cada conteúdo contra o Provider atual
+do Channel e respondem 422 `invalid-configuration` com todos os erros de uma vez, cada um com
+o caminho (`content.email.html`) e a regra:
+
+| Regra | Recusa |
+|---|---|
+| `unknown` | Channel inexistente no Project ou com Provider fora do registro (em `content.<channel>`); campo que o Provider não declara |
+| `required` | campo obrigatório ausente ou vazio |
+| `too_large` | fonte acima de 64 KiB |
+| `syntax` | não compila: `html/template` no campo `html`, `text/template` nos `text` e `line`; uma função fora dos builtins do Go também cai aqui |
+| `forbidden` | `define`, `template`, `block` ou `call`; `range` sobre algo que não é uma cadeia de campos (`{{range 10}}`, `{{range $n}}`, `{{range (index .data "x")}}`); mais de 2 `range` aninhados |
+| `escape` | no campo `html`, um erro de escape do `html/template`, como `<a href="{{.data.u}}` sem fechar as aspas |
+
+As mensagens do compilador dos erros `syntax` e `escape` vêm no `detail`, uma por linha, com o
+caminho do campo. Todo template roda com `missingkey=error`. Para um valor opcional, use
+`{{with index .data "x"}}…{{end}}`.
+
+**Comentários condicionais do Outlook**: o `html/template` remove todo comentário HTML, mas no
+campo `html` as tampas `<!--[if …]>` (opcionalmente com `<!-->` logo depois) e `<![endif]-->`
+(opcionalmente com `<!--` logo antes) saem como foram escritas. O que fica entre elas é
+template como o resto, com o escape por contexto: no botão VML abaixo, um `link`
+`javascript:alert(1)` sai `#ZgotmplZ`. Os outros comentários continuam sendo removidos, e uma
+condição com `{{…}}` não é tampa.
+
+```html
+<!--[if mso]><v:roundrect href="{{.data.link}}">Pagar</v:roundrect><![endif]-->
+```
+
+Cada escrita grava a sua linha de auditoria (`resource_type` `template`, `resource_id` a
+`key`) só com `{key, version}`: o conteúdo de qualquer linha se lê em `/versions/{n}`. A fonte
+de um template nunca entra em log.
 
 ### Direct messages
 

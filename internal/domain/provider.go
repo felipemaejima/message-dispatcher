@@ -101,19 +101,37 @@ func (p ProviderFields) CheckContent(content map[string]any) (map[string]string,
 	out := map[string]string{}
 	for name, v := range content {
 		s, ok := v.(string)
-		i := slices.IndexFunc(p.Content, func(f Field) bool { return f.Name == name })
-		if !ok || i < 0 {
+		if !ok {
 			return nil, false
-		}
-		if p.Content[i].Kind == KindLine {
-			s = lineBreaks.Replace(s)
 		}
 		out[name] = s
 	}
 	for _, f := range p.Content {
-		if f.Required && out[f.Name] == "" {
-			return nil, false
+		if s, ok := out[f.Name]; ok && f.Kind == KindLine {
+			out[f.Name] = lineBreaks.Replace(s)
 		}
 	}
+	if checkContent(p.Content, out) != nil {
+		return nil, false
+	}
 	return out, true
+}
+
+// checkContent is the declarative check of a content, the Direct message's and
+// the Template's: required for a required field absent or empty, unknown for an
+// undeclared one. Each field gets at most one error: declared fields in order,
+// then the undeclared ones by name.
+func checkContent(declared []Field, content map[string]string) FieldErrors {
+	var errs FieldErrors
+	for _, f := range declared {
+		if f.Required && content[f.Name] == "" {
+			errs = append(errs, FieldError{Field: f.Name, Rule: "required"})
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(content)) {
+		if !slices.ContainsFunc(declared, func(f Field) bool { return f.Name == name }) {
+			errs = append(errs, FieldError{Field: name, Rule: "unknown"})
+		}
+	}
+	return errs
 }

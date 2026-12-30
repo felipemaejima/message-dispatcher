@@ -124,8 +124,9 @@ func (k *Keys) ProjectKey(ctx context.Context, project, id string) (domain.Key, 
 	return keyOf(db.KeyByHashRow(r)), nil
 }
 
-// errUnchanged rolls back the audit row of a revocation that found the key already revoked.
-var errUnchanged = errors.New("key already revoked")
+// errUnchanged rolls back the audit row of a write that found nothing to change:
+// a key already revoked, a PUT of the current Template version.
+var errUnchanged = errors.New("nothing to change")
 
 func (k *Keys) RevokeProjectKey(ctx context.Context, key domain.Key, audit domain.AuditEntry) error {
 	params := db.RevokeProjectKeyParams{Project: pgtype.Text{String: key.Project, Valid: true},

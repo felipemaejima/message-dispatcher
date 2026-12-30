@@ -26,7 +26,7 @@ Termos em [`GLOSSARY.md`](../../GLOSSARY.md) (**Template**, **Channel**, **Provi
 
 O épico começa depois do ticket do gate de [`benchmark`](benchmark.md), que o bloqueia. São quatro tickets:
 
-1. **Templates**: a migration `<n>_templates.sql`, a compilação com a validação do cadastro (`domain.CompileContent`), a validação do `required`, as sete rotas, as linhas de auditoria e a parte do OpenAPI, do `problems.md` e do README que cabe a elas.
+1. **Templates**: a migration `007_templates.sql`, a compilação com a validação do cadastro (`domain.CompileContent`), a validação do `required`, as sete rotas, as linhas de auditoria e a parte do OpenAPI, do `problems.md` e do README que cabe a elas.
 2. **Renderização**, bloqueado pelo 1: os dados do template, o `Render`, o `MissingPaths` e o cache de versões compiladas.
 3. **Channel em uso**, bloqueado pelo 1: o 409 `in-use` ao apagar ou repontar um Channel.
 4. **Teto de elementos**, bloqueado pelos tickets "Recipients" e "Direct message com cadastro" de [`recipients-groups`](recipients-groups.md#fatias): a função `domain.CheckItemLimit` e a sua conferência nos `attributes` do envelope, nas rotas de Recipient e no `save` da Direct message.
@@ -58,7 +58,7 @@ Apagar um Template marca o Template como apagado: ele some das rotas de leitura,
 
 ## Validação no cadastro
 
-O `POST` e o `PUT` compilam o conteúdo de cada Channel por `domain.CompileContent(content, fields)`, contra o `Fields().Content` do Provider **atual** do Channel. A mesma função roda no 409 de repontar ([Channel em uso](#channel-em-uso)) e roda de novo no envio, contra o Provider atual, quando `flows` a ligar. Ela devolve todos os erros de uma vez, cada um com o caminho e a regra.
+O `POST` e o `PUT` compilam o conteúdo de cada Channel por `domain.CompileContent(content, fields)`, contra o `Fields().Content` do Provider **atual** do Channel. A mesma função roda no 409 de repontar ([Channel em uso](#channel-em-uso)) e roda de novo no envio, contra o Provider atual, quando `flows` a ligar. Ela devolve todos os erros de uma vez, cada um com o caminho e a regra: primeiro os da checagem declarativa (`required` na ordem declarada, `unknown` por nome), depois os estruturais dos campos declarados, na ordem declarada, com no máximo um erro por campo.
 
 ### Campos declarados
 
@@ -99,6 +99,7 @@ O `html/template` remove todo comentário HTML, inclusive o `<!--[if mso]>…<![
 
   Com `link` = `javascript:alert(1)`, o `href` sai `#ZgotmplZ`, como fora do comentário. Emitir o comentário inteiro literal entregaria `{{.data.link}}` cru ao Outlook, e recusar ações dentro dele impediria o botão dinâmico.
 - **O miolo é fonte**: passa pelas mesmas regras estruturais e pelo mesmo `missingkey=error`.
+- **A condição de uma tampa** não tem `]`, `{`, `}`, `<` nem `>`. Assim `<!--[if {{.data.c}}]>` não é tampa, a fonte nunca sai crua como `template.HTML`, e o comentário que ela abre não fecha: 422 `escape`.
 - **A troca é do compilador**, depois das regras estruturais rodarem sobre a fonte original, com uma função interna que a fonte do autor não alcança. O cadastro guarda e devolve a fonte original.
 - Os outros comentários continuam sendo removidos.
 
@@ -110,7 +111,7 @@ Lista opcional de caminhos que a versão exige nos dados, sem tipos e sem JSON S
 "required": ["data.order_id", "data.customer.name", "recipient.attributes.first_name"]
 ```
 
-- **Caminhos aceitos**: `data.<k>(.<k>)*`, `recipient.external_id`, `recipient.attributes.<k>(.<k>)*` e `recipient.addresses.<rótulo>`, com o rótulo na regra de `address_label` de [`channels`](channels.md#channel). Cada `<k>` é um segmento não vazio, sem ponto. `// ponytail: chave com ponto não é expressável no caminho; sintaxe de escape se alguém precisar.`
+- **Caminhos aceitos**: `data.<k>(.<k>)*`, `recipient.external_id`, `recipient.attributes.<k>(.<k>)*` e `recipient.addresses.<rótulo>`, com o rótulo na regra de `address_label` de [`channels`](channels.md#channel). Cada `<k>` é um segmento não vazio, sem ponto e sem NUL. `// ponytail: chave com ponto não é expressável no caminho; sintaxe de escape se alguém precisar.`
 - Caminho fora dessa forma, ou repetido, responde 400 com o `field` `required[i]`.
 - **A API não confere o schema** contra dados: ela não resolve Flows, e quem publica direto na fila não passa por ela. Não há conferência cruzada entre a árvore do template e o schema no v2.
 - O que o schema faz no envio está em [Renderização](#renderização).
@@ -221,7 +222,7 @@ Todas sob `/v1`, com as regras gerais de [`foundation`](foundation.md#api-regras
 
 | Caso | Status | `type` |
 |---|---|---|
-| forma; `key` ou nome de Channel fora da regra; `content` vazio, que não é objeto ou com fonte que não é string; caminho do `required` fora da regra ou repetido; campo desconhecido | 400 | `validation` |
+| forma; `key` ou nome de Channel fora da regra; `content` vazio, que não é objeto ou com fonte que não é string; fonte com o caractere NUL (`control`), que o `jsonb` não guarda; caminho do `required` fora da regra ou repetido; campo desconhecido | 400 | `validation` |
 | chave `publish` | 403 | `forbidden` |
 | Template ou versão inexistente | 404 | `not-found` |
 | `key` já existe num Template não apagado | 409 | `already-exists` |
@@ -229,9 +230,12 @@ Todas sob `/v1`, com as regras gerais de [`foundation`](foundation.md#api-regras
 | body acima de 1 MiB | 413 | `payload-too-large` |
 | Channel inexistente ou com Provider fora do registro; campo não declarado ou obrigatório ausente; `too_large`, `syntax`, `forbidden`, `escape` | 422 | `invalid-configuration` |
 
+- **Regras do 400**: `pattern` (`key`, nome de Channel em `content.<channel>`, caminho em `required[i]`), `min` (`content` vazio ou ausente), `control` (`content.<channel>.<campo>` com NUL), `unique` (o segundo caminho repetido em `required[i]`), `json` (forma, como `content` que não é objeto ou fonte que não é string) e `unknown` (campo desconhecido).
+- **Ordem**: os 400 vêm antes dos 422 da compilação. No `PUT`, a `key` sem Template não apagado responde 404 depois do 400 e do 422 do corpo, e uma `key` da rota fora da regra é 404 sem ir ao banco.
+
 ## Postgres
 
-**Migration `<n>_templates.sql`** (ticket 1), com `<n>` o próximo número livre na `main` quando o ticket for implementado (`007` se as duas de `recipients-groups` já tiverem entrado). Os dois épicos correm em paralelo, e o goose recusa por padrão aplicar uma migration de número menor que a última aplicada, então o número não é reservado de antemão:
+**Migration `007_templates.sql`** (ticket 1). O `005` e o `006` são as duas de `recipients-groups`, que corre em paralelo: o goose recusa por padrão aplicar uma migration de número menor que a última aplicada, então `templates` entra depois delas na `main`:
 - `templates`: `id` bigint identity PK, `project` (FK para `projects`), `key` text `COLLATE "C"` com `check` do formato, `current_version` int, `created_at` e `deleted_at` nulo. Índice único parcial (`project`, `key`) `WHERE deleted_at IS NULL`.
 - `template_versions`: `project`, `key` (`COLLATE "C"`), `version` int, `template_id` (FK para `templates`), `required` text[] `not null default '{}'`, `content` jsonb e `created_at`. Chave primária (`project`, `key`, `version`), e um índice (`template_id`, `version`) para a listagem de versões.
 
