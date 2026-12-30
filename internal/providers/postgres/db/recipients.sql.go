@@ -11,6 +11,27 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const createMissingRecipients = `-- name: CreateMissingRecipients :exec
+INSERT INTO recipients (project, external_id, created_at, updated_at)
+SELECT $1, t.external_id, $2, $2
+FROM unnest($3::text[]) WITH ORDINALITY AS t (external_id, n)
+ORDER BY t.n
+ON CONFLICT DO NOTHING
+`
+
+type CreateMissingRecipientsParams struct {
+	Project     string
+	At          pgtype.Timestamptz
+	ExternalIds []string
+}
+
+// The save: the Recipients missing, created empty, in the order given, which
+// is byte order, so two saves wait on each other's new rows in the same order.
+func (q *Queries) CreateMissingRecipients(ctx context.Context, arg CreateMissingRecipientsParams) error {
+	_, err := q.db.Exec(ctx, createMissingRecipients, arg.Project, arg.At, arg.ExternalIds)
+	return err
+}
+
 const createRecipient = `-- name: CreateRecipient :exec
 INSERT INTO recipients (project, external_id, addresses, attributes, created_at, updated_at)
 VALUES ($1, $2, $3, $4, $5, $6)
@@ -124,6 +145,48 @@ func (q *Queries) LockRecipient(ctx context.Context, arg LockRecipientParams) (R
 	return i, err
 }
 
+const lockRecipients = `-- name: LockRecipients :many
+SELECT project, external_id, addresses, attributes, created_at, updated_at
+FROM recipients
+WHERE project = $1 AND external_id = ANY ($2::text[])
+ORDER BY external_id
+FOR UPDATE
+`
+
+type LockRecipientsParams struct {
+	Project     string
+	ExternalIds []string
+}
+
+// The save merges under these locks, taken in byte order (external_id is
+// COLLATE "C"), so two saves never deadlock. One deleted meanwhile is absent.
+func (q *Queries) LockRecipients(ctx context.Context, arg LockRecipientsParams) ([]Recipient, error) {
+	rows, err := q.db.Query(ctx, lockRecipients, arg.Project, arg.ExternalIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Recipient
+	for rows.Next() {
+		var i Recipient
+		if err := rows.Scan(
+			&i.Project,
+			&i.ExternalID,
+			&i.Addresses,
+			&i.Attributes,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const recipient = `-- name: Recipient :one
 SELECT project, external_id, addresses, attributes, created_at, updated_at
 FROM recipients
@@ -147,6 +210,43 @@ func (q *Queries) Recipient(ctx context.Context, arg RecipientParams) (Recipient
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const recipientAddresses = `-- name: RecipientAddresses :many
+SELECT external_id, addresses
+FROM recipients
+WHERE project = $1 AND external_id = ANY ($2::text[])
+`
+
+type RecipientAddressesParams struct {
+	Project     string
+	ExternalIds []string
+}
+
+type RecipientAddressesRow struct {
+	ExternalID string
+	Addresses  []byte
+}
+
+// The Addresses of a Direct message's external_ids, in one query.
+func (q *Queries) RecipientAddresses(ctx context.Context, arg RecipientAddressesParams) ([]RecipientAddressesRow, error) {
+	rows, err := q.db.Query(ctx, recipientAddresses, arg.Project, arg.ExternalIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RecipientAddressesRow
+	for rows.Next() {
+		var i RecipientAddressesRow
+		if err := rows.Scan(&i.ExternalID, &i.Addresses); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const updateRecipient = `-- name: UpdateRecipient :one
@@ -185,4 +285,33 @@ func (q *Queries) UpdateRecipient(ctx context.Context, arg UpdateRecipientParams
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const updateRecipients = `-- name: UpdateRecipients :exec
+UPDATE recipients AS r
+SET addresses = u.addresses::jsonb, attributes = u.attributes::jsonb, updated_at = $1
+FROM (SELECT unnest($2::text[]) AS external_id, unnest($3::text[]) AS addresses,
+             unnest($4::text[]) AS attributes) AS u
+WHERE r.project = $5 AND r.external_id = u.external_id
+  AND NOT (r.addresses = u.addresses::jsonb AND r.attributes = u.attributes::jsonb)
+`
+
+type UpdateRecipientsParams struct {
+	UpdatedAt   pgtype.Timestamptz
+	ExternalIds []string
+	Addresses   []string
+	Attributes  []string
+	Project     string
+}
+
+// The save's merges, as jsonb text; a row equal as jsonb compares it stays.
+func (q *Queries) UpdateRecipients(ctx context.Context, arg UpdateRecipientsParams) error {
+	_, err := q.db.Exec(ctx, updateRecipients,
+		arg.UpdatedAt,
+		arg.ExternalIds,
+		arg.Addresses,
+		arg.Attributes,
+		arg.Project,
+	)
+	return err
 }

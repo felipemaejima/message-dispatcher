@@ -5,6 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
+	"slices"
+	"time"
 
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
 	"github.com/felipemaejima/message-dispatcher/internal/ports"
@@ -110,6 +113,61 @@ func (r *Recipients) DeleteRecipient(ctx context.Context, project, externalID st
 	return audited(ctx, r.pool, audit, func(q *db.Queries) error {
 		return found(q.DeleteRecipient(ctx, db.DeleteRecipientParams{Project: project, ExternalID: externalID}))
 	})
+}
+
+// SaveRecipients is one transaction: the missing rows created empty, the
+// locks of all in byte order, the merges and one UPDATE of those that changed.
+func (r *Recipients) SaveRecipients(ctx context.Context, project string, patches map[string]domain.RecipientPatch, at time.Time) error {
+	ids := slices.Sorted(maps.Keys(patches)) // byte order, as external_id's COLLATE "C"
+	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		q := db.New(tx)
+		if err := q.CreateMissingRecipients(ctx, db.CreateMissingRecipientsParams{Project: project, At: timestamptz(at), ExternalIds: ids}); err != nil {
+			return err
+		}
+		rows, err := q.LockRecipients(ctx, db.LockRecipientsParams{Project: project, ExternalIds: ids})
+		if err != nil {
+			return err
+		}
+		update := db.UpdateRecipientsParams{Project: project, UpdatedAt: timestamptz(at)}
+		for _, row := range rows { // one deleted meanwhile is not among them
+			current, err := recipientOf(row, nil)
+			if err != nil {
+				return err
+			}
+			merged, changed := current.Patched(patches[row.ExternalID], at)
+			if !changed {
+				continue
+			}
+			addresses, attributes, err := recipientColumns(merged)
+			if err != nil {
+				return err
+			}
+			update.ExternalIds = append(update.ExternalIds, row.ExternalID)
+			update.Addresses = append(update.Addresses, string(addresses))
+			update.Attributes = append(update.Attributes, string(attributes))
+		}
+		if len(update.ExternalIds) == 0 {
+			return nil
+		}
+		return q.UpdateRecipients(ctx, update)
+	})
+	return unstorable(err)
+}
+
+func (r *Recipients) RecipientAddresses(ctx context.Context, project string, externalIDs []string) (map[string]map[string]string, error) {
+	rows, err := db.New(r.pool).RecipientAddresses(ctx, db.RecipientAddressesParams{Project: project, ExternalIds: externalIDs})
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]map[string]string, len(rows))
+	for _, row := range rows {
+		var addresses map[string]string
+		if err := json.Unmarshal(row.Addresses, &addresses); err != nil {
+			return nil, err
+		}
+		out[row.ExternalID] = addresses
+	}
+	return out, nil
 }
 
 // recipientColumns are the addresses and attributes of recipient as jsonb.

@@ -20,20 +20,21 @@ import (
 // Publication, makes its Deliveries, sends them through each Channel's Provider
 // and records the outcomes, in two transactions. Safe for concurrent use.
 type DirectMessages struct {
-	history   ports.History
-	projects  ports.Projects
-	channels  *ChannelCache
-	notifiers map[string]ports.Notifier // the Provider registry, by Provider name
-	retention time.Duration             // HISTORY_RETENTION_DAYS
-	logger    *slog.Logger
+	history    ports.History
+	projects   ports.Projects
+	recipients ports.Recipients
+	channels   *ChannelCache
+	notifiers  map[string]ports.Notifier // the Provider registry, by Provider name
+	retention  time.Duration             // HISTORY_RETENTION_DAYS
+	logger     *slog.Logger
 
 	mu    sync.Mutex
 	known map[string]bool // Projects found: never deleted in v2, so kept without expiry
 }
 
-func NewDirectMessages(history ports.History, projects ports.Projects, channels *ChannelCache,
+func NewDirectMessages(history ports.History, projects ports.Projects, recipients ports.Recipients, channels *ChannelCache,
 	notifiers map[string]ports.Notifier, retentionDays int, logger *slog.Logger) *DirectMessages {
-	return &DirectMessages{history: history, projects: projects, channels: channels, notifiers: notifiers,
+	return &DirectMessages{history: history, projects: projects, recipients: recipients, channels: channels, notifiers: notifiers,
 		retention: time.Duration(retentionDays) * 24 * time.Hour, logger: logger, known: map[string]bool{}}
 }
 
@@ -97,9 +98,47 @@ func (h *DirectMessages) Handle(ctx context.Context, body []byte) domain.Outcome
 	if len(states) == len(ids) && !slices.ContainsFunc(slices.Collect(maps.Values(states)), func(s domain.DeliveryState) bool { return !s.Status.Final() }) {
 		return domain.Ack
 	}
+	if len(states) == 0 { // the save runs only before any Delivery is stored: a later round would undo a PATCH made in between
+		patches := map[string]domain.RecipientPatch{}
+		for _, r := range m.To {
+			if r.Save {
+				patches[r.ExternalID] = r.Patch()
+			}
+		}
+		if len(patches) > 0 {
+			var unstorable domain.FieldErrors
+			switch err := h.recipients.SaveRecipients(db, m.Project, patches, at); {
+			case errors.As(err, &unstorable): // the same on every redelivery: rejected, not retried
+				for i := range unstorable {
+					unstorable[i].Field = "to." + unstorable[i].Field
+				}
+				return h.reject(db, log, m, domain.Rejection{Reason: domain.ReasonInvalid, Errors: unstorable})
+			case err != nil:
+				return failed(log, err)
+			}
+		}
+	}
 	routes, err := h.routes(db, m, names)
 	if err != nil {
 		return failed(log, err)
+	}
+	// The registry is read only for the external_ids missing an inline Address in some Channel's label.
+	var labels, lookup []string
+	for _, rt := range routes {
+		if rt.refused == "" {
+			labels = append(labels, rt.channel.AddressLabel)
+		}
+	}
+	for _, r := range m.To {
+		if r.ExternalID != "" && slices.ContainsFunc(labels, func(label string) bool { _, inline := r.Addresses[label]; return !inline }) {
+			lookup = append(lookup, r.ExternalID)
+		}
+	}
+	var registered map[string]map[string]string
+	if len(lookup) > 0 {
+		if registered, err = h.recipients.RecipientAddresses(db, m.Project, lookup); err != nil {
+			return failed(log, err)
+		}
 	}
 
 	// ponytail: uma transação por Publication; juntar Publications num commit se o S1 acusar o Postgres.
@@ -120,14 +159,13 @@ func (h *DirectMessages) Handle(ctx context.Context, body []byte) domain.Outcome
 			rt := routes[name]
 			d := domain.DeliveryRecord{ID: id, OccurredAt: m.OccurredAt, Project: m.Project, PublicationID: m.ID, Channel: name,
 				RecipientExternalID: r.ExternalID, AttemptCount: state.AttemptCount, At: at}
-			address, hasAddress := r.Addresses[rt.channel.AddressLabel]
+			addresses, found := registered[r.ExternalID]
+			address, skipped := domain.AddressOn(rt.channel.AddressLabel, r.Addresses, addresses, found)
 			switch {
 			case rt.refused != "":
 				d.Status, d.Reason = domain.StatusFailed, rt.refused
-			case len(r.Addresses) == 0: // interim until recipients-groups: no registry to look the external_id up
-				d.Status, d.Reason = domain.StatusSkipped, domain.RecipientNotFound
-			case !hasAddress:
-				d.Status, d.Reason = domain.StatusSkipped, domain.MissingAddress
+			case skipped != "":
+				d.Status, d.Reason = domain.StatusSkipped, skipped
 			case state.AttemptCount >= rt.maxAttempts:
 				d.Status, d.Reason = domain.StatusFailed, domain.AttemptsExhausted
 			case deferred[name]: // no row for a new one, an existing one stays as it is

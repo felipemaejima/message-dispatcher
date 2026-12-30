@@ -122,3 +122,21 @@ func sameJSON(a, b map[string]any) bool {
 	y, _ := json.Marshal(b)
 	return len(a) == 0 && len(b) == 0 || bytes.Equal(x, y)
 }
+
+// AddressOn is the Address a Recipient gets on a Channel that reads label: its
+// inline one in label, else its registered one in label; without either, the
+// reason its Delivery is skipped. registered is its Addresses in the registry,
+// and found whether it is registered at all. The Direct message and the
+// flow_batch of flows choose by it.
+func AddressOn(label string, inline, registered map[string]string, found bool) (string, DeliveryReason) {
+	if a, ok := inline[label]; ok {
+		return a, ""
+	}
+	if a, ok := registered[label]; ok {
+		return a, ""
+	}
+	if !found && len(inline) == 0 {
+		return "", RecipientNotFound
+	}
+	return "", MissingAddress
+}

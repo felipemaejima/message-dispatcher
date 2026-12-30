@@ -226,3 +226,22 @@ func TestTheSystemPublishingWithTheNilUUIDAsIDHasThePublicationRefused(t *testin
 		t.Errorf("reason %q, errors %v, want invalid %v", reason, errs, want)
 	}
 }
+
+func TestSystemSavingARecipientThroughAPublicationHasItsAttributesReadWithEveryDigit(t *testing.T) {
+	body := []byte(`{"version": 2.0, "type": "direct_message", "project": "acme", "id": "0f8e2a4c-1b3d-4e5f-8a9b-0c1d2e3f4a5b",
+		"occurred_at": "2026-12-27T14:03:00Z", "content": {"email": {"subject": "Oi"}},
+		"to": [{"external_id": "u1", "save": true, "attributes": {"account": 12345678901234567890, "plan": null}}, {"external_id": "u2"}]}`)
+
+	got, err := ParseDirectMessage(body)
+
+	if err != nil {
+		t.Fatalf("refused: %v", err)
+	}
+	want := []Recipient{
+		{ExternalID: "u1", Save: true, Attributes: map[string]any{"account": json.Number("12345678901234567890"), "plan": nil}},
+		{ExternalID: "u2"},
+	}
+	if !reflect.DeepEqual(got.To, want) {
+		t.Errorf("to %+v, want %+v", got.To, want)
+	}
+}

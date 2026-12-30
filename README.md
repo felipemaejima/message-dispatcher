@@ -438,6 +438,19 @@ resultado é igual ao atual (pela igualdade do jsonb: `1e2` é `100`), a respost
 Recipient, sem escrita e sem linha de auditoria. A resposta traz o Recipient como gravado, com
 os números na forma do jsonb.
 
+**O `save` de uma Publication** é o caminho em lote para cadastrar Recipients, até 1.000 por
+Publication, inclusive com a Project key `publish`: cada Recipient do `to` com `"save": true`
+é criado se falta e recebe, pelo mesmo Merge Patch, os seus `addresses` e `attributes`
+(`null` em `attributes` remove a chave; em `addresses` a Publication recusa o `null`, então só o
+`PATCH` remove um Address). O worker faz isso numa transação só, na primeira volta da
+Publication, antes de gravar qualquer Delivery: uma volta de retry não repete o merge, e um
+`PATCH` feito entre as voltas continua valendo. Os números de `attributes` chegam com todos os
+dígitos. O `save` é escrita do worker e não grava linha de auditoria. Um NUL ou um número que o
+`numeric` não comporta em `attributes` faz o worker rejeitar a Publication inteira
+(dead-letter `invalid`, com `{"field": "to.attributes", "rule": "nul"}` ou `"range"` em
+`GET /v1/rejected-publications`), sem Delivery nem Recipient gravados; a API responde 202 e não
+confere isso antes.
+
 O `DELETE` responde 204 e apaga de vez: o `external_id` fica livre na hora. **O histórico
 fica**: as Deliveries guardam o `external_id` como texto e continuam em
 `GET /v1/deliveries?recipient=…`. Nem o `external_id`, nem os Addresses, nem os `attributes`
@@ -543,8 +556,8 @@ aparece depois que o worker consome a mensagem.
 | `sent` | o Provider aceitou; a Attempt guarda o id da mensagem nele, quando ele dá um |
 | `failed` `channel_not_configured` | o Project não tem o Channel, ou as credenciais dele estão ilegíveis, ou o Provider saiu do registro |
 | `failed` `invalid_content` | o conteúdo do Channel tem campo que o Provider não declara, obrigatório ausente ou vazio, ou valor que não é string |
-| `skipped` `recipient_not_found` | o Recipient só tem `external_id`: o cadastro de Recipients chega com `recipients-groups` |
-| `skipped` `missing_address` | o Recipient não tem Address no rótulo do Channel (`address_label`) |
+| `skipped` `recipient_not_found` | o `external_id` não está cadastrado e o Recipient não traz Address inline |
+| `skipped` `missing_address` | o Recipient não tem Address no rótulo do Channel (`address_label`): nem inline, nem no cadastro |
 | `failed` `provider_rejected` | erro permanente do Provider (no Resend, um 4xx fora o 409 e o 429, inclusive chave errada) |
 | `retrying` | erro transitório ou rate limit (no Resend, 409 de outra chamada em andamento com o mesmo `Idempotency-Key`, 429, 5xx, rede, timeout) com Attempts restantes: a Publication volta pela fila e a Delivery é tentada de novo |
 | `failed` `attempts_exhausted` | o mesmo erro na última Attempt, ou uma Delivery achada na volta com as Attempts já gastas |
@@ -973,8 +986,12 @@ na fila (o `payload.json`):
 
 Um **Recipient** tem `external_id` (até 255 caracteres, sem caractere de controle, único no
 `to`), `addresses` (por rótulo de Address, `^[a-z][a-z0-9_]{0,63}$`, uma string não vazia e sem caractere de controle) ou
-os dois; `attributes` (objeto) e `save` (booleano, exige `external_id`) são validados e
-ignorados até a spec `recipients-groups`. A Publication vai até 1 MiB serializada. Na fila, um
+os dois; `attributes` (objeto) e `save` (booleano, exige `external_id`) vão para o cadastro
+pelo `save` (ver [Recipients](#recipients)). Em cada Channel, o Recipient recebe o Address inline
+no rótulo do Channel; sem ele, o Address cadastrado do seu `external_id` nesse rótulo. O inline
+vence o cadastrado só no rótulo que traz, e a Delivery guarda em `address` o valor usado. O
+worker só consulta o cadastro, numa query por Publication, pelos `external_id` sem Address
+inline em algum rótulo, e um Recipient sem `external_id` nunca o consulta. A Publication vai até 1 MiB serializada. Na fila, um
 campo desconhecido é ignorado; na API, responde 400.
 
 ---
