@@ -117,7 +117,7 @@ Uma linha por escrita da API de gestão, gravada **na mesma transação** da esc
   - Ordem na transação: o dado primeiro, a linha depois (`audit_log.project` tem chave estrangeira para `projects.slug`). Falhou qualquer uma das duas, nenhuma fica.
   - `before` de uma criação (e `after` de uma remoção) é SQL `NULL`, não o jsonb `null`.
   - Unique violation da chave natural da escrita (aqui, a PK `projects_pkey`, o slug) vira o erro de chave natural repetida do port, que a API responde 409 `already-exists` em qualquer rota. Outra unique violation (colisão de `id` ou de `hash` de chave) continua erro interno, 500.
-  - Desvio, no `PATCH` de Recipient ([`recipients-groups`](recipients-groups.md#merge-sob-lock)): a `application` monta o ator, a ação e o recurso, e o adapter preenche o `before`/`after` com a linha travada e o resultado do merge, porque o merge só é correto sob o lock da linha, e o lock não atravessa o port.
+  - Desvio, no `PATCH` de Recipient ([`recipients-groups`](recipients-groups.md#merge-sob-lock)): a `application` monta o ator, a ação e o recurso, e o adapter preenche o `before`/`after` com a linha travada e o resultado do merge, porque o merge só é correto sob o lock da linha, e o lock não atravessa o port. O mesmo vale para os membros em lote de um Group ([`recipients-groups`](recipients-groups.md#membros)): o adapter preenche o `after` (`add_members`) ou o `before` (`remove_members`) com os `external_id` que mudaram sob os locks.
   - O `occurred_at` vem do relógio da API, não do `now()` do Postgres: a `application` carimba a entrada com o mesmo instante que o `after` leva (o `created_at` numa criação, o `revoked_at` numa revogação), e o adapter o grava. Assim o instante que o `after` leva e o `occurred_at` da mesma linha nunca divergem.
 
 ### `GET /v1/audit-log`
@@ -169,7 +169,7 @@ Nenhuma variável nova: o `serve` e o `instance-key` usam o `DATABASE_URL` que `
 | `project` obrigatório no payload, carimbado pela API, e dead-letter de Publication com Project ausente ou inexistente | `direct-message` |
 | Rotas de publicação e de consulta do histórico, com os seus escopos | `direct-message` |
 | Linhas de auditoria de Channels, com as credenciais redigidas | `channels` |
-| Linhas de auditoria de Recipients, Groups, Templates e Flows | `recipients-groups`, `templates`, `flows` |
+| Linhas de auditoria de Templates e Flows | `templates`, `flows` |
 | Rota de webhook fora do Bearer | `delivery-reports` |
 
 Fora do v2: login humano, JWT/OAuth, gestão de Instance keys pela API, leitura da auditoria pela Instance key, emissão de chave pelo `admin`, expiração de chave, renomear ou apagar Project e rate limit da API (fica com o proxy do operador).

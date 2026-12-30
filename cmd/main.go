@@ -295,6 +295,7 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 			AuditLog:        postgres.NewAuditLog(pool),
 			Channels:        application.NewChannels(channels, registry),
 			Recipients:      application.NewRecipients(postgres.NewRecipients(pool)),
+			Groups:          application.NewGroups(postgres.NewGroups(pool)),
 			Notifiers:       registry,
 			Publisher:       broker,
 			IdempotencyKeys: postgres.NewIdempotencyKeys(pool),

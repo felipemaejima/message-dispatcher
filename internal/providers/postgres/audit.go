@@ -56,7 +56,7 @@ func auditParams(entry domain.AuditEntry) (db.CreateAuditEntryParams, error) {
 
 // naturalKeys are the unique constraints a client picks the value of; later
 // specs add theirs.
-var naturalKeys = map[string]bool{"projects_pkey": true, "channels_pkey": true, "recipients_pkey": true}
+var naturalKeys = map[string]bool{"projects_pkey": true, "channels_pkey": true, "recipients_pkey": true, "groups_pkey": true}
 
 // jsonb is v as JSON, or SQL NULL for nil (never the jsonb null).
 func jsonb(v any) ([]byte, error) {

@@ -1,6 +1,6 @@
 # Spec: recipients-groups
 
-Status: planejada
+Status: implementada
 
 Oitava das 12 specs do v2, depois de [`benchmark`](benchmark.md). Ela entrega o cadastro de quem recebe:
 - o recurso **Recipient**, com `addresses` e `attributes`, alterado por JSON Merge Patch;
@@ -93,7 +93,7 @@ Todas sob `/v1`, com as regras gerais de [`foundation`](foundation.md#api-regras
 - **Corpos**: `POST /recipients` recebe `{external_id, addresses, attributes}`; `POST /groups` recebe `{key}`; `PATCH /recipients/{external_id}` recebe `{addresses, attributes}`. O `external_id` não é campo do `PATCH`, então mandá-lo responde 400 como campo desconhecido.
 - **Content-Type do `PATCH`**: o corpo é lido como JSON qualquer que seja o header. A doc e o OpenAPI declaram `application/merge-patch+json` e `application/json`.
 - **`external_id` no caminho**: vai URL-escaped, e o `Location` o escapa com `url.PathEscape` (`a/b` vira `a%2Fb`). O roteador o devolve ao handler sem escape (`UseRawPath` de [`foundation`](foundation.md#api-regras-gerais)). No caminho, um valor fora da regra responde 404, porque não pode existir.
-- **404**: Recipient ou Group inexistente no Project da chave, inclusive quando existe em outro Project. Nas rotas de membros, o Group é conferido antes da lista.
+- **404**: Recipient ou Group inexistente no Project da chave, inclusive quando existe em outro Project. Nas rotas de membros, o Group é conferido antes da lista: Group inexistente (ou `key` fora da regra no caminho) responde 404 antes de qualquer 400 da lista ou 422, e o `GET` de membros de um Group inexistente responde 404, não uma página vazia.
 
 ### Status
 
@@ -163,6 +163,8 @@ Uma transação por chamada:
 1. `SELECT … FOR KEY SHARE` do Group (inexistente responde 404) e dos Recipients da lista. Assim, nem o Group nem os Recipients podem ser apagados no meio;
 2. os que faltam são a lista menos os encontrados. Se faltar algum, a transação é desfeita e a resposta é 422;
 3. `INSERT … ON CONFLICT DO NOTHING RETURNING` ou `DELETE … RETURNING`. A linha de auditoria leva só os `external_id` que mudaram, e nenhuma linha é gravada se nada mudou.
+
+A lista vai ordenada por `external_id`, então duas chamadas concorrentes travam as linhas na mesma ordem, e `missing` e os `external_id` da auditoria saem em ordem de bytes. Como no [desvio do `PATCH`](#merge-sob-lock), a `application` monta o ator, a ação e o recurso, e o adapter preenche o `after` (`add_members`) ou o `before` (`remove_members`): só sob os locks se sabe quem mudou.
 
 ### Ports
 

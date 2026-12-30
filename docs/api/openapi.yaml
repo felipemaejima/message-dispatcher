@@ -673,6 +673,217 @@ paths:
           $ref: "#/components/responses/Problem"
         "404":
           $ref: "#/components/responses/Problem"
+  /groups:
+    post:
+      summary: Cria um Group no Project da chave
+      description: |
+        So Project key manage ou admin. Grava a linha de auditoria (action create,
+        resource_type group, resource_id a key, after {key, created_at}) na mesma transacao.
+        key fora do pattern: 400 validation (field key, rule pattern). key que o Project ja tem:
+        409 already-exists; a mesma key em outro Project e aceita. A key e imutavel.
+      security:
+        - bearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [key]
+              properties:
+                key:
+                  type: string
+                  pattern: "^[a-z0-9-]{1,64}$"
+      responses:
+        "201":
+          description: O Group criado
+          headers:
+            Location:
+              description: /v1/groups/{key}
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Group"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "409":
+          $ref: "#/components/responses/Problem"
+    get:
+      summary: Lista os Groups do Project da chave, por key
+      description: |
+        So Project key manage ou admin. Ordem por key asc, byte a byte. Um cursor cuja chave nao
+        e uma key valida: 400 validation.
+      security:
+        - bearer: []
+      parameters:
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/cursor"
+      responses:
+        "200":
+          description: Pagina de Groups
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - properties:
+                      data:
+                        items:
+                          $ref: "#/components/schemas/Group"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+  /groups/{key}:
+    parameters:
+      - $ref: "#/components/parameters/groupKey"
+    get:
+      summary: Le um Group do Project da chave
+      description: |
+        So Project key manage ou admin. Group inexistente no Project da chave, inclusive quando a
+        key existe em outro Project ou esta fora do pattern: 404.
+      security:
+        - bearer: []
+      responses:
+        "200":
+          description: O Group, sem contagem de membros
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Group"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+    delete:
+      summary: Apaga um Group do Project da chave, com os membros
+      description: |
+        So Project key manage ou admin. Exclusao fisica: os membros saem junto, na mesma
+        transacao, e a key fica livre na hora. Grava a linha de auditoria (action delete, before
+        {key, created_at}, after null), que nao lista os membros. Group inexistente no Project
+        da chave: 404.
+      security:
+        - bearer: []
+      responses:
+        "204":
+          description: Apagado
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+  /groups/{key}/members:
+    parameters:
+      - $ref: "#/components/parameters/groupKey"
+    post:
+      summary: Adiciona Recipients cadastrados ao Group, em lote, tudo ou nada
+      description: |
+        So Project key manage ou admin. Ordem das recusas: 400 validation de forma (JSON
+        malformado, campo desconhecido); 404 para Group inexistente no Project da chave, antes de
+        olhar a lista; 400 validation da lista (vazia ou ausente, field external_ids, rule min;
+        acima de 1.000, rule max; um external_id fora da regra, field external_ids[i], rule min,
+        max ou control; repetido, rule unique); 422 unknown-recipients, com missing, quando algum
+        external_id nao tem Recipient cadastrado no Project, e nada e gravado. Adicionar quem ja
+        e membro nao muda nada. Grava uma linha de auditoria por chamada (action add_members,
+        before null, after {"external_ids": [...]} so com os que entraram, em ordem asc), e
+        nenhuma quando nada mudou.
+      security:
+        - bearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MemberList"
+      responses:
+        "204":
+          description: Todos sao membros
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+    delete:
+      summary: Remove Recipients cadastrados do Group, em lote, tudo ou nada
+      description: |
+        So Project key manage ou admin. As recusas e a ordem delas sao as do POST, inclusive o 422
+        unknown-recipients para um external_id sem Recipient cadastrado, sem remover nada.
+        Remover um Recipient cadastrado que nao e membro nao muda nada. Grava uma linha de
+        auditoria por chamada (action remove_members, before {"external_ids": [...]} so com os
+        que sairam, em ordem asc, after null), e nenhuma quando nada mudou.
+      security:
+        - bearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MemberList"
+      responses:
+        "204":
+          description: Nenhum e membro
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+    get:
+      summary: Lista os membros do Group, por external_id
+      description: |
+        So Project key manage ou admin. Ordem por external_id asc, byte a byte. Group inexistente
+        no Project da chave: 404, nunca uma pagina vazia. Um cursor cuja chave nao e um
+        external_id valido: 400 validation.
+      security:
+        - bearer: []
+      parameters:
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/cursor"
+      responses:
+        "200":
+          description: Pagina de membros
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - properties:
+                      data:
+                        items:
+                          type: object
+                          required: [external_id]
+                          properties:
+                            external_id:
+                              type: string
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
   /direct-messages:
     post:
       summary: Publica uma Direct message no Project da chave
@@ -1015,6 +1226,13 @@ components:
       scheme: bearer
       description: A Instance key (mdi_...) ou uma Project key (mdk_...)
   parameters:
+    groupKey:
+      name: key
+      in: path
+      required: true
+      description: A key do Group; fora do pattern responde 404
+      schema:
+        type: string
     project:
       name: project
       in: path
@@ -1130,6 +1348,31 @@ components:
         updated_at:
           type: string
           format: date-time
+    Group:
+      type: object
+      description: Group do Project, pela key. E tambem o before/after da auditoria de create e delete.
+      required: [key, created_at]
+      properties:
+        key:
+          type: string
+          pattern: "^[a-z0-9-]{1,64}$"
+        created_at:
+          type: string
+          format: date-time
+    MemberList:
+      type: object
+      additionalProperties: false
+      required: [external_ids]
+      properties:
+        external_ids:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+            maxLength: 255
     RecipientPatch:
       type: object
       additionalProperties: false
@@ -1236,7 +1479,7 @@ components:
               format: uuid
         action:
           type: string
-          description: create, revoke, update, delete
+          description: create, revoke, update, delete, add_members, remove_members
         resource_type:
           type: string
         resource_id:
@@ -1331,6 +1574,11 @@ components:
           items:
             type: string
             format: date-time
+        missing:
+          type: array
+          description: So no type unknown-recipients; os external_ids da lista sem Recipient cadastrado, em ordem asc
+          items:
+            type: string
         errors:
           type: array
           description: So nos types validation e invalid-configuration; um erro por campo

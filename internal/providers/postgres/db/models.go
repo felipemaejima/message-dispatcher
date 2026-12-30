@@ -63,6 +63,18 @@ type Delivery struct {
 	UpdatedAt           pgtype.Timestamptz
 }
 
+type Group struct {
+	Project   string
+	Key       string
+	CreatedAt pgtype.Timestamptz
+}
+
+type GroupMember struct {
+	Project    string
+	GroupKey   string
+	ExternalID string
+}
+
 type IdempotencyKey struct {
 	Project       string
 	Key           string

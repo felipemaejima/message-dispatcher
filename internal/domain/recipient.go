@@ -28,6 +28,21 @@ func ExternalIDRule(id string) string {
 	return ""
 }
 
+// ExternalIDInListRule is the rule id breaks as an external_id of a list in
+// which seen holds the valid ones before it: ExternalIDRule's, or unique for
+// one seen already. A valid id joins seen.
+func ExternalIDInListRule(id string, seen map[string]bool) string {
+	rule := ExternalIDRule(id)
+	switch {
+	case rule != "":
+	case seen[id]:
+		rule = "unique"
+	default:
+		seen[id] = true
+	}
+	return rule
+}
+
 // AddressRule is the rule v, as encoding/json decodes it into any, breaks as the
 // value of an Address, or "" when it keeps them all: type (not a string),
 // required (empty or null) or control (a control character).

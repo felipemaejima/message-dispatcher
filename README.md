@@ -55,6 +55,7 @@ message-dispatcher/
 │   │   ├── channel_cache.go                # Cache de Channels do worker: 30 s por réplica, uma query por miss, bucket e semáforo
 │   │   ├── channels.go                     # Cria, altera e apaga (com a linha de auditoria), lê e lista os Channels
 │   │   ├── direct_messages.go              # Handler da Direct message no worker: Deliveries, envio e histórico
+│   │   ├── groups.go                       # Cria e apaga Groups, adiciona e remove membros em lote (com a linha de auditoria), lê e lista
 │   │   ├── instance_keys.go                # Cria, lista e revoga Instance keys
 │   │   ├── project_keys.go                 # Emite, lista e revoga Project keys (com a linha de auditoria)
 │   │   ├── projects.go                     # Cria (com a linha de auditoria) e lista os Projects
@@ -64,6 +65,7 @@ message-dispatcher/
 │   │   ├── channel.go                      # Channel e as regras de name e address_label
 │   │   ├── delivery.go                     # Id da Delivery (UUID v5), status, motivos, Attempt, desfecho e erro do Provider
 │   │   ├── field_errors.go                 # Erros de entrada por campo e a configuração que o Provider recusa
+│   │   ├── group.go                        # Group, o teto de membros por chamada e os membros que a auditoria guarda
 │   │   ├── history.go                      # Publication com as contagens e Delivery, como a API as lê
 │   │   ├── key.go                          # Formato, hash, prefix e escopo das chaves
 │   │   ├── project.go                      # Project e a regra do slug
@@ -74,6 +76,7 @@ message-dispatcher/
 │   │   ├── audit_log.go                    # Interface: leitura da auditoria
 │   │   ├── channels.go                     # Interface: persistência dos Channels
 │   │   ├── consumer.go                     # Interface: consumo da fila, com o desfecho por mensagem
+│   │   ├── groups.go                       # Interface: persistência dos Groups e dos membros, e os external_ids sem Recipient
 │   │   ├── history.go                      # Interfaces: gravação e leitura do histórico, e o id ambíguo
 │   │   ├── keys.go                         # Interface: persistência das chaves
 │   │   ├── notifier.go                     # Interface: Provider de disparo
@@ -99,6 +102,7 @@ message-dispatcher/
 │           ├── audit.go                    # Escrita + linha de audit_log numa transação; leitura da auditoria
 │           ├── channels.go                 # Implementação do port de Channels e a rotação das credenciais
 │           ├── credentials.go              # Cifragem AES-256-GCM das credenciais de Channel
+│           ├── groups.go                   # Implementação do port de Groups, com os membros sob o lock do Group e dos Recipients
 │           ├── history.go                  # Implementação do port do histórico e o job de partições e retenção
 │           ├── history_reader.go           # Leituras do histórico: por id e a listagem por período
 │           ├── keys.go                     # Pool (pgxpool) e implementação do port de chaves
@@ -451,10 +455,44 @@ dígitos. O `save` é escrita do worker e não grava linha de auditoria. Um NUL 
 `GET /v1/rejected-publications`), sem Delivery nem Recipient gravados; a API responde 202 e não
 confere isso antes.
 
-O `DELETE` responde 204 e apaga de vez: o `external_id` fica livre na hora. **O histórico
-fica**: as Deliveries guardam o `external_id` como texto e continuam em
-`GET /v1/deliveries?recipient=…`. Nem o `external_id`, nem os Addresses, nem os `attributes`
-entram em log.
+O `DELETE` responde 204 e apaga de vez: o `external_id` fica livre na hora, e o Recipient sai de
+todos os Groups, sem linha de auditoria para essa saída. **O histórico fica**: as Deliveries
+guardam o `external_id` como texto e continuam em `GET /v1/deliveries?recipient=…`. Nem o
+`external_id`, nem os Addresses, nem os `attributes` entram em log.
+
+### Groups
+
+Um **Group** é um conjunto de Recipients cadastrados, os membros, listados um a um (não há
+segmento por regra), pela `key`, um slug imutável (`^[a-z0-9-]{1,64}$`) único no Project. Um
+Recipient pode estar em vários Groups. Com uma Project key `manage` ou `admin` (403 para a
+`publish`):
+
+```bash
+curl -H "Authorization: Bearer $project_key" -d '{"key": "vip"}' localhost:8080/v1/groups   # cria
+curl -H "Authorization: Bearer $project_key" localhost:8080/v1/groups             # lista, por key
+curl -H "Authorization: Bearer $project_key" localhost:8080/v1/groups/vip         # um
+curl -H "Authorization: Bearer $project_key" -d '{"external_ids": ["u1", "u2"]}' localhost:8080/v1/groups/vip/members   # adiciona
+curl -X DELETE -H "Authorization: Bearer $project_key" -d '{"external_ids": ["u2"]}' localhost:8080/v1/groups/vip/members   # remove
+curl -H "Authorization: Bearer $project_key" localhost:8080/v1/groups/vip/members # membros, por external_id
+curl -X DELETE -H "Authorization: Bearer $project_key" localhost:8080/v1/groups/vip   # apaga, com os membros
+```
+
+A criação responde 201 com `Location: /v1/groups/{key}`; a leitura, a listagem e a auditoria
+trazem `{key, created_at}`, sem contagem de membros. `key` fora da regra responde 400
+`validation`, e `key` repetida no Project, 409 `already-exists` (a mesma em outro Project é
+aceita). Group de outro Project, ou `key` fora da regra no caminho, responde 404. O `DELETE`
+responde 204, leva os membros junto e deixa a `key` livre na hora.
+
+Os **membros vão em lote**, `{"external_ids": [...]}`, de 1 a 1.000 por chamada, cada um na
+regra do `external_id`, sem repetição (senão, 400 `validation`). A chamada é **tudo ou nada**:
+se algum `external_id` não tem Recipient cadastrado no Project, a resposta é 422
+`unknown-recipients`, com a extensão `missing` listando os que faltam, em ordem, e nada é
+gravado nem criado; vale para o `POST` e para o `DELETE`. Cadastre antes os Recipients que
+faltam. Adicionar quem já é membro, ou remover um Recipient que não é membro, não muda nada, e
+as duas respondem 204. Nas rotas de membros, o Group é conferido primeiro: Group inexistente
+responde 404 antes de qualquer 400 da lista. Cada chamada que muda algo grava uma linha de
+auditoria só (`add_members` com `after` `{"external_ids": [...]}` dos que entraram,
+`remove_members` com `before` dos que saíram); nenhuma quando nada mudou.
 
 ### Direct messages
 
