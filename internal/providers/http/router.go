@@ -48,6 +48,7 @@ type Services struct {
 	AuditLog        ports.AuditLog
 	Channels        *application.Channels
 	Recipients      *application.Recipients
+	Groups          *application.Groups
 	Notifiers       map[string]ports.Notifier // the Provider registry, keyed by Provider name
 	Publisher       ports.Publisher           // the broker POST /v1/direct-messages publishes to
 	IdempotencyKeys ports.IdempotencyKeys     // the Idempotency-Key of POST /v1/direct-messages
@@ -84,6 +85,14 @@ func router(logger *slog.Logger, s Services) *gin.Engine {
 	recipients.GET("/:external_id", getRecipient(s.Recipients))
 	recipients.PATCH("/:external_id", patchRecipient(s.Recipients))
 	recipients.DELETE("/:external_id", deleteRecipient(s.Recipients))
+	groups := v1.Group("/groups", authenticate(s.Keys), projectKeyCovering(domain.ScopeManage))
+	groups.POST("", createGroup(s.Groups))
+	groups.GET("", listGroups(s.Groups))
+	groups.GET("/:key", getGroup(s.Groups))
+	groups.DELETE("/:key", deleteGroup(s.Groups))
+	groups.POST("/:key/members", changeMembers((*application.Groups).AddMembers, s.Groups))
+	groups.DELETE("/:key/members", changeMembers((*application.Groups).RemoveMembers, s.Groups))
+	groups.GET("/:key/members", listMembers(s.Groups))
 	v1.GET("/providers", authenticate(s.Keys), projectKeyCovering(domain.ScopeManage), listProviders(s.Notifiers))
 	v1.POST("/direct-messages", authenticate(s.Keys), projectKeyCovering(domain.ScopePublish), createDirectMessage(s.Publisher, s.IdempotencyKeys))
 	v1.GET("/publications/:id", authenticate(s.Keys), projectKeyCovering(domain.ScopePublish, domain.ScopeManage), getPublication(s.HistoryReader))

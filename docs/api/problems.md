@@ -47,7 +47,7 @@ JSON malformado (sintaxe, tipo errado, corpo vazio, algo depois do valor) vem co
 
 ## already-exists
 
-**409.** A chave natural do que o request cria já existe (em `POST /v1/projects`, o slug; em `POST /v1/channels`, o `name` no Project da chave). Nada é gravado. As criações das specs seguintes reaproveitam este `type`.
+**409.** A chave natural do que o request cria já existe (em `POST /v1/projects`, o slug; em `POST /v1/channels`, o `name` no Project da chave; em `POST /v1/recipients`, o `external_id`; em `POST /v1/groups`, a `key`). Nada é gravado. As criações das specs seguintes reaproveitam este `type`.
 
 ## ambiguous-id
 
@@ -78,6 +78,21 @@ JSON malformado (sintaxe, tipo errado, corpo vazio, algo depois do valor) vem co
 - a validação do próprio Provider (um `from` que não é e-mail): a mensagem no `detail`, sem `errors`. Ela nunca ecoa o valor de uma credencial.
 
 `templates` e `flows` reaproveitam este `type`.
+
+## unknown-recipients
+
+**422.** Em `POST` ou `DELETE /v1/groups/{key}/members`, algum `external_id` da lista não tem Recipient cadastrado no Project da chave. A chamada é tudo ou nada: nada foi gravado nem removido, e nenhum Recipient foi criado. A extensão `missing` lista os `external_id` que faltam, em ordem crescente (byte a byte); são os que o próprio cliente mandou:
+
+```json
+{
+  "type": "https://github.com/felipemaejima/message-dispatcher/blob/main/docs/api/problems.md#unknown-recipients",
+  "title": "Unprocessable Entity",
+  "status": 422,
+  "detail": "some external_ids have no Recipient: nothing was written",
+  "request_id": "0b9e6c1e-6f0d-4c1a-9d4e-3f1f1d2a7c55",
+  "missing": ["u999"]
+}
+```
 
 ## idempotency-key-reused
 

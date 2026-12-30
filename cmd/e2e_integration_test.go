@@ -198,3 +198,63 @@ func TestIntegratedSystemReachesARecipientWithASlashAtItsLocationAndDeletingItKe
 		t.Errorf("GET %s depois do DELETE: %d Deliveries, quer a mesma 1", deliveries, n)
 	}
 }
+
+// TestIntegratedSystemFillsAGroupOf999AllOrNothingAndDeletingARecipientTakesItOut
+// runs against the api of the make up.
+func TestIntegratedSystemFillsAGroupOf999AllOrNothingAndDeletingARecipientTakesItOut(t *testing.T) {
+	project := newProjectWithEmailChannel(t)
+	ids := make([]string, 999)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("u%03d", i)
+		call(t, http.MethodPost, "/v1/recipients", project.Key, `{"external_id": "`+ids[i]+`"}`, http.StatusCreated, nil)
+	}
+	call(t, http.MethodPost, "/v1/groups", project.Key, `{"key": "vip"}`, http.StatusCreated, nil)
+	members := func() []string {
+		out := []string{}
+		for path := "/v1/groups/vip/members?limit=500"; ; {
+			var page struct {
+				Data []struct {
+					ExternalID string `json:"external_id"`
+				} `json:"data"`
+				NextCursor *string `json:"next_cursor"`
+			}
+			call(t, http.MethodGet, path, project.Key, "", http.StatusOK, &page)
+			for _, m := range page.Data {
+				out = append(out, m.ExternalID)
+			}
+			if page.NextCursor == nil {
+				return out
+			}
+			path = "/v1/groups/vip/members?limit=500&cursor=" + *page.NextCursor
+		}
+	}
+	list := func(ids ...string) string {
+		b, _ := json.Marshal(map[string][]string{"external_ids": ids})
+		return string(b)
+	}
+
+	var unknown struct {
+		Type    string   `json:"type"`
+		Missing []string `json:"missing"`
+	}
+	call(t, http.MethodPost, "/v1/groups/vip/members", project.Key, list(append(slices.Clone(ids), "u999")...), http.StatusUnprocessableEntity, &unknown)
+
+	if !strings.HasSuffix(unknown.Type, "#unknown-recipients") || !slices.Equal(unknown.Missing, []string{"u999"}) {
+		t.Errorf("422 %+v, quer unknown-recipients com missing [u999]", unknown)
+	}
+	if got := members(); len(got) != 0 {
+		t.Fatalf("membros depois do 422: %d, quer o Group vazio", len(got))
+	}
+
+	call(t, http.MethodPost, "/v1/groups/vip/members", project.Key, list(ids...), http.StatusNoContent, nil)
+
+	if got := members(); !slices.Equal(got, ids) {
+		t.Fatalf("membros: %d, quer os 999 em ordem", len(got))
+	}
+
+	call(t, http.MethodDelete, "/v1/recipients/u500", project.Key, "", http.StatusNoContent, nil)
+
+	if got := members(); len(got) != 998 || slices.Contains(got, "u500") {
+		t.Errorf("membros depois de apagar u500: %d, quer 998 sem u500", len(got))
+	}
+}
