@@ -1,8 +1,10 @@
 // S2, o gate (docs/specs/benchmark.md, S2): Direct messages pela API a RATE Publications/s, 1 Recipient x 1 Channel,
 // em dois scenarios: warmup (WARMUP s, padrao 120) e plateau (PLATEAU s, padrao 600). Sem Idempotency-Key.
-import http from 'k6/http';
-import { check } from 'k6';
-import { API, handleSummary as writeJSON, payloadHTML, setupBench } from './lib.js';
+import {
+  checksPassed, handleSummary as writeJSON, metricValues, payloadHTML, postDirectMessage, summaryTrendStats,
+} from './lib.js';
+
+export { setupBench as setup } from './lib.js';
 
 const rate = Number(__ENV.RATE);
 const warmup = Number(__ENV.WARMUP || 120);
@@ -25,7 +27,7 @@ const api = 'http_req_duration{scenario:plateau,expected_response:true}';
 export const options = {
   scenarios: { warmup: arrival(0, warmup), plateau: arrival(warmup, plateau) },
   thresholds: { [dropped]: ['count==0'], [api]: ['p(99)<100'] },
-  summaryTrendStats: ['avg', 'min', 'med', 'max', 'p(90)', 'p(95)', 'p(99)'],
+  summaryTrendStats,
 };
 
 export const body = JSON.stringify({
@@ -33,25 +35,17 @@ export const body = JSON.stringify({
   to: [{ addresses: { email: 'bench@example.com' } }],
 });
 
-export function setup() {
-  return setupBench();
-}
-
 export default function (data) {
-  const res = http.post(`${API}/direct-messages`, body, {
-    headers: { Authorization: `Bearer ${data.key}`, 'Content-Type': 'application/json' },
-  });
-  check(res, { accepted: (r) => r.status === 202 });
+  postDirectMessage(data.key, body);
 }
 
 // Alem do JSON, as leituras do gate em k6.txt, chave=valor, para o run.sh nao depender de jq.
 // Sem iteracao perdida, o k6 pode nao trazer a submetrica: conta 0.
 export function handleSummary(data) {
-  const values = (name) => (data.metrics[name] || {}).values || {};
-  const p99 = values(api)['p(99)'];
+  const p99 = metricValues(data, api)['p(99)'];
   return {
     ...writeJSON(data),
-    [`${__ENV.OUT}/k6.txt`]: `dropped=${values(dropped).count || 0}\n` +
-      `api_p99_ms=${p99 === undefined ? '' : p99.toFixed(1)}\naccepted=${values('checks').passes || 0}\n`,
+    [`${__ENV.OUT}/k6.txt`]: `dropped=${metricValues(data, dropped).count || 0}\n` +
+      `api_p99_ms=${p99 === undefined ? '' : p99.toFixed(1)}\naccepted=${checksPassed(data)}\n`,
   };
 }

@@ -11,7 +11,9 @@ NR > 1 && (from == "" || ($1 >= from && $1 < to)) {
 
 END {
   if (!n || !(sent + 0 > 0)) { print "- -"; exit }
+  # ponytail: sem secs, uma amostra vale 10 s, o intervalo do run.sh; uma amostra que atrasa (docker stats lento
+  # sob carga) fica contada como 10 s. Usar o intervalo real entre os timestamps se o desvio pesar.
   if (secs == "") secs = n * 10
-  f = secs * 1000 / sent / n / 100 # % somado das amostras -> ms de CPU por Delivery
-  printf "%.2f %.2f\n", w * f, p * f
+  ms_per_pct = secs * 1000 / sent / n / 100 # % somado das amostras -> ms de CPU por Delivery
+  printf "%.2f %.2f\n", w * ms_per_pct, p * ms_per_pct
 }

@@ -39,9 +39,11 @@ gate: reprovado (throughput queue)'
 # Cada criterio reprova logo depois do limite, e um valor ausente nunca aprova.
 expect "um passo alem do limite e o dado ausente reprovam" \
 '1 yes 600000 989.9 1001 1 1000 100 600000
-2 yes 600000 995 10 0 - - 600000' \
+2 yes 600000 995 10 0 - - 600000
+3 yes 600000 995 10 1 400 9 600000' \
 '1 fail fail fail fail fail
 2 pass pass pass fail fail
+3 pass pass fail pass pass
 median pass pass fail fail fail
 gate: reprovado (open_model e2e api)'
 
@@ -55,11 +57,22 @@ expect "uma rodada valida sem o dado tira o criterio da mediana" \
 median pass pass pass fail pass
 gate: reprovado (e2e)'
 
-expect "sem rodada valida, a mediana reprova tudo" \
+expect "sem rodada valida, a mediana reprova tudo e o gate fica inconclusivo" \
 '1 no 0 - - - - - 0' \
 '1 fail fail fail fail fail
 median fail fail fail fail fail
-gate: reprovado (throughput queue open_model e2e api)'
+gate: inconclusivo (0 rodada(s) valida(s); o gate vale na mediana de 3)'
+
+# Quem roda menos de 3 rodadas validas (um smoke, ou rodadas perdidas) nao le aprovado: o gate vale na mediana de 3.
+expect "duas rodadas validas que passam em tudo nao aprovam" \
+'1 yes 600000 995 10 0 400 9 600000
+2 no 1 - - - - - 1
+3 yes 600000 996 12 0 420 9.5 600000' \
+'1 pass pass pass pass pass
+2 fail fail fail fail fail
+3 pass pass pass pass pass
+median pass pass pass pass pass
+gate: inconclusivo (2 rodada(s) valida(s); o gate vale na mediana de 3)'
 
 [ "$fail" = 0 ] && echo ok
 exit "$fail"

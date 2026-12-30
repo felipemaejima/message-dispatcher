@@ -3,9 +3,9 @@ import http from 'k6/http';
 import { check } from 'k6';
 import { randomBytes } from 'k6/crypto';
 import encoding from 'k6/encoding';
-import { payloadHTML, setupBench } from './lib.js';
+import { payloadHTML } from './lib.js';
 
-export { handleSummary } from './lib.js';
+export { handleSummary, setupBench as setup } from './lib.js';
 
 export const options = {
   scenarios: {
@@ -29,10 +29,6 @@ function uuid4() {
   b[8] = (b[8] & 0x3f) | 0x80;
   const h = Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
-}
-
-export function setup() {
-  return setupBench();
 }
 
 export default function (data) {
