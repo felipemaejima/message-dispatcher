@@ -14,6 +14,7 @@ import (
 
 	"github.com/felipemaejima/message-dispatcher/internal/application"
 	"github.com/felipemaejima/message-dispatcher/internal/providers/postgres"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // call sends body to the API of the make up with key, decodes the answer into
@@ -152,35 +153,14 @@ func TestSystemPublishingThroughTheAPIGetsItsDirectMessageSentByTheWorkerAndReco
 // runs the first two scenarios of docs/specs/templates.md against the api of the
 // make up, with a manage key and a Channel on the fake Provider.
 func TestIntegratedSystemVersioningATemplateThroughTheAPIGetsTheNumberingThatNeverRestarts(t *testing.T) {
-	if testing.Short() {
-		t.Skip("integracao: exige o make up")
-	}
-	if os.Getenv("API_URL") == "" || os.Getenv("DATABASE_URL") == "" {
-		t.Skip("integracao: sem API_URL e DATABASE_URL no ambiente")
-	}
 	ctx := context.Background()
-	pool, err := postgres.Open(ctx, os.Getenv("DATABASE_URL"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
-	instanceKey, err := application.NewInstanceKeys(postgres.NewKeys(pool)).Create(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	project := fmt.Sprintf("e2e-tpl-%d", time.Now().UnixNano())
-	call(t, http.MethodPost, "/v1/projects", instanceKey, `{"slug": "`+project+`"}`, http.StatusCreated, nil)
-	var key struct {
-		Key string `json:"key"`
-	}
-	call(t, http.MethodPost, "/v1/projects/"+project+"/keys", instanceKey, `{"scope": "manage"}`, http.StatusCreated, &key)
-	call(t, http.MethodPost, "/v1/channels", key.Key, `{"name": "email", "provider": "fake", "address_label": "email"}`, http.StatusCreated, nil)
+	pool, project, key := templateProject(t)
 	type version struct {
 		Version int `json:"version"`
 	}
 	var page struct{ Data []version }
 	versions := func() []int {
-		call(t, http.MethodGet, "/v1/templates/welcome/versions", key.Key, "", http.StatusOK, &page)
+		call(t, http.MethodGet, "/v1/templates/welcome/versions", key, "", http.StatusOK, &page)
 		var out []int
 		for _, v := range page.Data {
 			out = append(out, v.Version)
@@ -196,31 +176,81 @@ func TestIntegratedSystemVersioningATemplateThroughTheAPIGetsTheNumberingThatNev
 	}
 
 	var v version
-	if loc := call(t, http.MethodPost, "/v1/templates", key.Key, `{"key": "welcome", "content": {"email": {"subject": "Oi", "html": "<p>1</p>"}}}`,
+	if loc := call(t, http.MethodPost, "/v1/templates", key, `{"key": "welcome", "content": {"email": {"subject": "Oi", "html": "<p>1</p>"}}}`,
 		http.StatusCreated, &v).Get("Location"); loc != "/v1/templates/welcome" || v.Version != 1 {
 		t.Fatalf("POST: Location %q, versão %d, quer /v1/templates/welcome e 1", loc, v.Version)
 	}
 	edit := `{"content": {"email": {"subject": "Oi", "html": "<p>2</p>"}}}`
-	if call(t, http.MethodPut, "/v1/templates/welcome", key.Key, edit, http.StatusOK, &v); v.Version != 2 {
+	if call(t, http.MethodPut, "/v1/templates/welcome", key, edit, http.StatusOK, &v); v.Version != 2 {
 		t.Errorf("PUT: versão %d, quer 2", v.Version)
 	}
 	if got := versions(); !slices.Equal(got, []int{1, 2}) {
 		t.Errorf("versões %v, quer 1 e 2", got)
 	}
-	if call(t, http.MethodPut, "/v1/templates/welcome", key.Key, edit, http.StatusOK, &v); v.Version != 2 || audited() != 2 {
+	if call(t, http.MethodPut, "/v1/templates/welcome", key, edit, http.StatusOK, &v); v.Version != 2 || audited() != 2 {
 		t.Errorf("PUT repetido: versão %d, %d linhas de auditoria, quer 2 e 2", v.Version, audited())
 	}
 
-	call(t, http.MethodDelete, "/v1/templates/welcome", key.Key, "", http.StatusNoContent, nil)
-	call(t, http.MethodGet, "/v1/templates/welcome", key.Key, "", http.StatusNotFound, nil)
-	if call(t, http.MethodGet, "/v1/templates/welcome/versions/2", key.Key, "", http.StatusOK, &v); v.Version != 2 {
+	call(t, http.MethodDelete, "/v1/templates/welcome", key, "", http.StatusNoContent, nil)
+	call(t, http.MethodGet, "/v1/templates/welcome", key, "", http.StatusNotFound, nil)
+	if call(t, http.MethodGet, "/v1/templates/welcome/versions/2", key, "", http.StatusOK, &v); v.Version != 2 {
 		t.Errorf("versão 2 depois do soft delete: %d", v.Version)
 	}
-	if call(t, http.MethodPost, "/v1/templates", key.Key, `{"key": "welcome", "content": {"email": {"subject": "Oi", "html": "<p>3</p>"}}}`,
+	if call(t, http.MethodPost, "/v1/templates", key, `{"key": "welcome", "content": {"email": {"subject": "Oi", "html": "<p>3</p>"}}}`,
 		http.StatusCreated, &v); v.Version != 3 {
 		t.Errorf("POST depois do soft delete: versão %d, quer 3", v.Version)
 	}
 	if got := versions(); !slices.Equal(got, []int{3}) {
 		t.Errorf("versões %v, quer só a 3", got)
 	}
+}
+
+// templateProject skips unless the make up is reachable, and returns a pool on
+// its database, a new Project and a manage key of it, with a Channel email on
+// the fake Provider. The pool closes at the end of the test.
+func templateProject(t *testing.T) (*pgxpool.Pool, string, string) {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("integracao: exige o make up")
+	}
+	if os.Getenv("API_URL") == "" || os.Getenv("DATABASE_URL") == "" {
+		t.Skip("integracao: sem API_URL e DATABASE_URL no ambiente")
+	}
+	ctx := context.Background()
+	pool, err := postgres.Open(ctx, os.Getenv("DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	instanceKey, err := application.NewInstanceKeys(postgres.NewKeys(pool)).Create(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := fmt.Sprintf("e2e-tpl-%d", time.Now().UnixNano())
+	call(t, http.MethodPost, "/v1/projects", instanceKey, `{"slug": "`+project+`"}`, http.StatusCreated, nil)
+	var key struct {
+		Key string `json:"key"`
+	}
+	call(t, http.MethodPost, "/v1/projects/"+project+"/keys", instanceKey, `{"scope": "manage"}`, http.StatusCreated, &key)
+	call(t, http.MethodPost, "/v1/channels", key.Key, `{"name": "email", "provider": "fake", "address_label": "email"}`, http.StatusCreated, nil)
+	return pool, project, key.Key
+}
+
+// TestIntegratedSystemDeletingAChannelATemplateDeclaresThroughTheAPIGets409UntilTheTemplateIsDeleted
+// runs the Channel em uso scenario of docs/specs/templates.md against the api of
+// the make up, with a manage key and a Channel on the fake Provider.
+func TestIntegratedSystemDeletingAChannelATemplateDeclaresThroughTheAPIGets409UntilTheTemplateIsDeleted(t *testing.T) {
+	_, _, key := templateProject(t)
+	call(t, http.MethodPost, "/v1/templates", key, `{"key": "welcome", "content": {"email": {"subject": "Oi", "html": "<p>1</p>"}}}`, http.StatusCreated, nil)
+
+	var problem struct {
+		Type      string   `json:"type"`
+		Templates []string `json:"templates"`
+	}
+	if call(t, http.MethodDelete, "/v1/channels/email", key, "", http.StatusConflict, &problem); !strings.HasSuffix(problem.Type, "#in-use") ||
+		!slices.Equal(problem.Templates, []string{"welcome"}) {
+		t.Errorf("409 %+v, quer in-use com welcome em templates", problem)
+	}
+	call(t, http.MethodDelete, "/v1/templates/welcome", key, "", http.StatusNoContent, nil)
+	call(t, http.MethodDelete, "/v1/channels/email", key, "", http.StatusNoContent, nil)
 }

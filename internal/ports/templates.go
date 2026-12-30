@@ -41,4 +41,7 @@ type Templates interface {
 	// TemplateVersion returns the version of key in project, of whichever
 	// Template, live or deleted, had it, or ErrNotFound.
 	TemplateVersion(ctx context.Context, project, key string, version int) (domain.Template, error)
+	// CurrentVersionsDeclaring returns the current version of each live
+	// Template of project whose content declares channel, by key in byte order.
+	CurrentVersionsDeclaring(ctx context.Context, project, channel string) ([]domain.Template, error)
 }

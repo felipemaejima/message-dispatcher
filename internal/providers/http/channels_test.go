@@ -64,7 +64,7 @@ func withChannels(channels ports.Channels) *gin.Engine {
 	keys := s.Keys.(*portstest.Keys)
 	keys.Stored = append(keys.Stored, portstest.Key{Key: domain.Key{ID: "00000000-0000-0000-0000-000000000099", Project: "globex",
 		Scope: domain.ScopeManage, Prefix: domain.KeyPrefix(globexKey)}, Hash: domain.HashKey(globexKey)})
-	s.Channels = application.NewChannels(channels, testNotifiers())
+	s.Channels = application.NewChannels(channels, &portstest.Templates{}, testNotifiers())
 	return router(newTestLogger(), s)
 }
 
@@ -337,7 +337,7 @@ func TestPublishKeyReachesNoChannelRoute(t *testing.T) {
 func TestOperatorSeesNoCredentialNorSettingInTheLogOfChannelWrites(t *testing.T) {
 	var logs bytes.Buffer
 	s := testServices()
-	s.Channels = application.NewChannels(&portstest.Channels{}, testNotifiers())
+	s.Channels = application.NewChannels(&portstest.Channels{}, &portstest.Templates{}, testNotifiers())
 	r := router(slog.New(slog.NewJSONHandler(&logs, atDebug)), s)
 
 	for _, body := range []string{

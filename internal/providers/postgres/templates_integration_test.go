@@ -253,3 +253,54 @@ func TestIntegratedSystemListsItsProjectsTemplatesByKeyInByteOrder(t *testing.T)
 		t.Errorf("depois de e-mail, listou %v, quer %v", got, want)
 	}
 }
+
+func TestChannelInUseReadsOnlyTheCurrentVersionsOfLiveTemplatesThatDeclareIt(t *testing.T) {
+	templates, _ := templatesOn(t)
+	ctx := context.Background()
+	write := func(key string, channels ...string) domain.Template {
+		v, _ := templateWrite(key, "", "create")
+		v.Content = map[string]map[string]string{}
+		for _, ch := range channels {
+			v.Content[ch] = map[string]string{"subject": "Oi", "html": "<p>" + key + "</p>"}
+		}
+		return v
+	}
+	create := func(v domain.Template) {
+		t.Helper()
+		_, audit := templateWrite(v.Key, "", "create")
+		if _, err := templates.CreateTemplate(ctx, v, audit); err != nil {
+			t.Fatal(err)
+		}
+	}
+	create(write("zeta", "email"))
+	create(write("alpha", "email", "sms"))
+	create(write("moved", "email")) // its current version moves to sms
+	_, update := templateWrite("moved", "", "update")
+	if _, err := templates.UpdateTemplate(ctx, write("moved", "sms"), update); err != nil {
+		t.Fatal(err)
+	}
+	create(write("gone", "email")) // soft deleted
+	_, del := templateWrite("gone", "", "delete")
+	if err := templates.DeleteTemplate(ctx, "acme", "gone", del); err != nil {
+		t.Fatal(err)
+	}
+	other := write("beta", "email")
+	other.Project = "globex"
+	_, audit := templateWrite("beta", "", "create")
+	audit.Project = "globex"
+	if _, err := templates.CreateTemplate(ctx, other, audit); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := templates.CurrentVersionsDeclaring(ctx, "acme", "email")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keys []string
+	for _, v := range got {
+		keys = append(keys, v.Key)
+	}
+	if !slices.Equal(keys, []string{"alpha", "zeta"}) || got[0].Version != 1 || got[0].Content["email"]["html"] != "<p>alpha</p>" {
+		t.Errorf("leu %+v, quer as versões atuais de alpha e zeta, com o conteúdo", got)
+	}
+}

@@ -116,6 +116,21 @@ func (s *Templates) TemplateVersion(_ context.Context, project, key string, vers
 	return domain.Template{}, ports.ErrNotFound
 }
 
+func (s *Templates) CurrentVersionsDeclaring(ctx context.Context, project, channel string) ([]domain.Template, error) {
+	sorted := slices.SortedFunc(slices.Values(s.live), func(a, b liveTemplate) int { return strings.Compare(a.key, b.key) })
+	var out []domain.Template
+	for _, l := range sorted {
+		if l.project != project {
+			continue
+		}
+		v, _ := s.TemplateVersion(ctx, project, l.key, l.current)
+		if _, ok := v.Content[channel]; ok {
+			out = append(out, v)
+		}
+	}
+	return out, nil
+}
+
 func (s *Templates) store(id int, t domain.Template) {
 	s.Versions = append(s.Versions, t)
 	s.ids = append(s.ids, id)

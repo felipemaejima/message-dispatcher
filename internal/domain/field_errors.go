@@ -28,3 +28,12 @@ type InvalidConfiguration struct {
 func (e InvalidConfiguration) Error() string {
 	return fmt.Sprintf("invalid configuration: %v %s", []FieldError(e.Errors), e.Detail)
 }
+
+// InUse refuses a write that would leave a resource others cite without
+// service: Templates are the keys of the Templates that cite it. Nothing was
+// written.
+type InUse struct {
+	Templates []string
+}
+
+func (e InUse) Error() string { return fmt.Sprintf("in use by templates %v", e.Templates) }
