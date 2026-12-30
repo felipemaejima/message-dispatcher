@@ -201,7 +201,7 @@ Toda rejeição dos passos 1 a 3 passa antes pelo registro em `rejected_publicat
 ### Checagem do conteúdo
 
 Roda uma vez por Channel da Publication, contra o `Fields().Content` do Provider atual do Channel ([`channels`](channels.md#fields-o-que-o-provider-declara)):
-- campo não declarado, campo `required` ausente ou vazio, ou valor que não é string: `invalid_content` em todas as Deliveries daquele Channel. Os outros Channels seguem;
+- campo não declarado, campo `required` ausente ou vazio, ou valor que não é string: `invalid_content` em todas as Deliveries daquele Channel. Os outros Channels seguem. A checagem declarativa (campo não declarado `unknown`, obrigatório ausente ou vazio `required`) é a mesma função que `domain.CompileContent` usa no cadastro do Template ([`templates`](templates.md#campos-declarados));
 - um campo `line` tem CR e LF removidos antes do `Send`, o mesmo tratamento que `templates` dá depois de renderizar. Assim o Provider nunca recebe quebra de linha num campo de uma linha.
 
 ### Attempts

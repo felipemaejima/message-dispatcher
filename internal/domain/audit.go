@@ -30,6 +30,7 @@ const (
 	ResourceProject    = "project"
 	ResourceProjectKey = "project_key"
 	ResourceChannel    = "channel"
+	ResourceTemplate   = "template"
 
 	ActorInstanceKey = "instance_key"
 	ActorProjectKey  = "project_key"

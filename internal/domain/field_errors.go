@@ -7,6 +7,9 @@ import "fmt"
 type FieldError struct {
 	Field string `json:"field,omitempty"`
 	Rule  string `json:"rule"`
+	// Message is the template compiler's own words on a syntax or escape error,
+	// for the detail of the answer; never in errors[].
+	Message string `json:"-"`
 }
 
 // FieldErrors is the error the core returns when its input breaks an invariant.

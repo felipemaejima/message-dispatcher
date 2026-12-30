@@ -491,6 +491,247 @@ paths:
           $ref: "#/components/responses/Problem"
         "404":
           $ref: "#/components/responses/Problem"
+  /templates:
+    post:
+      summary: Cria um Template no Project da chave
+      description: |
+        So Project key manage ou admin. Cria a versao seguinte a maior que a key ja teve no
+        Project (1 numa key nova; depois de um soft delete de welcome v3, o novo welcome nasce
+        em v4). Grava a linha de auditoria (action create, resource_type template, resource_id a
+        key, after {key, version}) na mesma transacao. Cada conteudo compila contra o
+        Fields().Content do Provider atual do Channel (GET /v1/providers) e contra as regras
+        estruturais. Ordem das recusas: 400 validation (key fora do pattern, rule pattern;
+        content vazio ou ausente, rule min; nome de Channel fora da regra, content.<channel> com
+        rule pattern; fonte com NUL, content.<channel>.<campo> com rule control; caminho do
+        required fora da regra, required[i] com rule pattern, ou repetido, rule unique; content
+        que nao e objeto ou fonte que nao e string, rule json; campo desconhecido, rule unknown),
+        depois 422 invalid-configuration (Channel inexistente no Project ou com Provider fora do
+        registro, content.<channel> com rule unknown; a checagem declarativa, rule unknown ou
+        required; as regras estruturais, rule too_large, syntax, forbidden ou escape, com as
+        mensagens do compilador de syntax e escape no detail, uma por linha, com o caminho do
+        campo), por ultimo 409 already-exists para uma key que um Template nao apagado do
+        Project ja tem. A mesma key em outro Project e aceita.
+      security:
+        - bearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [key, content]
+              properties:
+                key:
+                  type: string
+                  pattern: "^[a-z0-9-]{1,64}$"
+                content:
+                  $ref: "#/components/schemas/TemplateContent"
+                required:
+                  $ref: "#/components/schemas/TemplateRequired"
+      responses:
+        "201":
+          description: A versao criada
+          headers:
+            Location:
+              description: /v1/templates/{key}
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Template"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "409":
+          $ref: "#/components/responses/Problem"
+        "413":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+    get:
+      summary: Lista os Templates nao apagados do Project da chave, por key
+      description: |
+        So Project key manage ou admin. Ordem por key asc, byte a byte. Cada item e a versao atual
+        sem content: o conteudo vem so na leitura de uma versao. Um cursor cuja chave nao e uma
+        key valida: 400 validation.
+      security:
+        - bearer: []
+      parameters:
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/cursor"
+      responses:
+        "200":
+          description: Pagina de Templates
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - properties:
+                      data:
+                        items:
+                          $ref: "#/components/schemas/TemplateItem"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+  /templates/{key}:
+    parameters:
+      - $ref: "#/components/parameters/templateKey"
+    get:
+      summary: Le a versao atual de um Template
+      description: |
+        So Project key manage ou admin. Template inexistente ou apagado no Project da chave,
+        inclusive quando a key existe em outro Project ou esta fora do pattern: 404.
+      security:
+        - bearer: []
+      responses:
+        "200":
+          description: A versao atual
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Template"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+    put:
+      summary: Cria a proxima versao de um Template
+      description: |
+        So Project key manage ou admin. A versao nova traz o conteudo inteiro, numerada
+        current_version + 1; dois PUT concorrentes ganham versoes seguidas. Com content e required
+        iguais aos da versao atual, responde 200 com ela, sem versao nova e sem auditoria. Grava a
+        linha de auditoria (action update, before e after {key, version} da versao anterior e da
+        nova) na mesma transacao. key nao e campo: 400 validation com rule unknown. Ordem das
+        recusas: key da rota fora do pattern, 404 sem consultar o banco; os 400 e os 422 do POST;
+        404 para uma key sem Template nao apagado no Project da chave (criar e sempre POST).
+      security:
+        - bearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [content]
+              properties:
+                content:
+                  $ref: "#/components/schemas/TemplateContent"
+                required:
+                  $ref: "#/components/schemas/TemplateRequired"
+      responses:
+        "200":
+          description: A versao nova, ou a atual se nada mudou
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Template"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "413":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+    delete:
+      summary: Apaga um Template (soft delete)
+      description: |
+        So Project key manage ou admin. O Template some das leituras, do PUT e da listagem, e a key
+        fica livre para um Template novo, que continua a numeracao. As versoes continuam legiveis
+        em /templates/{key}/versions/{n}. Grava a linha de auditoria (action delete, before
+        {key, version} da versao atual, after null) na mesma transacao. Template inexistente ou
+        apagado no Project da chave: 404.
+      security:
+        - bearer: []
+      responses:
+        "204":
+          description: Apagado
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+  /templates/{key}/versions:
+    parameters:
+      - $ref: "#/components/parameters/templateKey"
+    get:
+      summary: Lista as versoes do Template nao apagado, por version
+      description: |
+        So Project key manage ou admin. So as versoes do Template nao apagado, por version asc,
+        sem content; as de um Template apagado com a mesma key ficam de fora e seguem legiveis
+        uma a uma. Template inexistente ou apagado no Project da chave: 404.
+      security:
+        - bearer: []
+      parameters:
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/cursor"
+      responses:
+        "200":
+          description: Pagina de versoes
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - properties:
+                      data:
+                        items:
+                          $ref: "#/components/schemas/TemplateItem"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+  /templates/{key}/versions/{n}:
+    parameters:
+      - $ref: "#/components/parameters/templateKey"
+      - name: n
+        in: path
+        required: true
+        description: O numero da versao; um valor que nao e inteiro positivo responde 404
+        schema:
+          type: integer
+          minimum: 1
+    get:
+      summary: Le uma versao de um Template, de qualquer encarnacao
+      description: |
+        So Project key manage ou admin. Le qualquer versao que ja existiu sob a key no Project,
+        inclusive de um Template apagado. Versao que nunca existiu sob a key no Project da chave: 404.
+      security:
+        - bearer: []
+      responses:
+        "200":
+          description: A versao
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Template"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
   /direct-messages:
     post:
       summary: Publica uma Direct message no Project da chave
@@ -854,6 +1095,13 @@ components:
       description: O next_cursor da pagina anterior, so com os mesmos filtros
       schema:
         type: string
+    templateKey:
+      name: key
+      in: path
+      required: true
+      description: A key do Template
+      schema:
+        type: string
     historyId:
       name: id
       in: path
@@ -951,6 +1199,63 @@ components:
           type: string
           format: date-time
         updated_at:
+          type: string
+          format: date-time
+    TemplateContent:
+      type: object
+      minProperties: 1
+      description: |
+        Do nome do Channel ao conteudo daquele Channel; o conteudo vai do nome do campo, como o
+        Provider do Channel declara em GET /v1/providers, a fonte do template. Cada fonte tem ate
+        64 KiB, compila (html/template no kind html, text/template em text e line, com
+        missingkey=error), nao usa define, template, block nem call, faz range so sobre uma cadeia
+        de campos e aninha no maximo 2 range.
+      propertyNames:
+        pattern: "^[a-z0-9-]{1,64}$"
+      additionalProperties:
+        type: object
+        additionalProperties:
+          type: string
+          maxLength: 65536
+    TemplateRequired:
+      type: [array, "null"]
+      description: |
+        Caminhos que a versao exige nos dados, sem repeticao; omitido ou null vale []. Formas:
+        data.<k>(.<k>)*, recipient.external_id, recipient.attributes.<k>(.<k>)* e
+        recipient.addresses.<rotulo>, com cada <k> nao vazio, sem ponto e sem NUL.
+      uniqueItems: true
+      items:
+        type: string
+    Template:
+      type: object
+      description: Uma versao de um Template; created_at e o da versao, e content volta como foi enviado.
+      required: [key, version, required, content, created_at]
+      properties:
+        key:
+          type: string
+          pattern: "^[a-z0-9-]{1,64}$"
+        version:
+          type: integer
+          minimum: 1
+        required:
+          type: array
+          items:
+            type: string
+        content:
+          $ref: "#/components/schemas/TemplateContent"
+        created_at:
+          type: string
+          format: date-time
+    TemplateItem:
+      type: object
+      description: Uma versao de Template numa listagem, sem content
+      required: [key, version, created_at]
+      properties:
+        key:
+          type: string
+        version:
+          type: integer
+        created_at:
           type: string
           format: date-time
     Provider:

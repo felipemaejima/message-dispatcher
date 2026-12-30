@@ -158,12 +158,12 @@ func TestSystemPublishingWithoutContentOrRecipientsOrWithTooManyHasItRefused(t *
 			delete(m, "id")
 			delete(m, "occurred_at")
 		},
-			FieldErrors{{"project", "required"}, {"id", "required"}, {"occurred_at", "required"}, {"content", "required"}, {"to", "required"}}},
+			FieldErrors{{Field: "project", Rule: "required"}, {Field: "id", Rule: "required"}, {Field: "occurred_at", Rule: "required"}, {Field: "content", Rule: "required"}, {Field: "to", Rule: "required"}}},
 		{func(m map[string]any) { m["content"] = map[string]any{}; m["to"] = []any{} },
-			FieldErrors{{"content", "min"}, {"to", "min"}}},
+			FieldErrors{{Field: "content", Rule: "min"}, {Field: "to", Rule: "min"}}},
 		{func(m map[string]any) { m["content"] = []any{}; m["to"] = map[string]any{} },
-			FieldErrors{{"content", "type"}, {"to", "type"}}},
-		{func(m map[string]any) { m["to"] = many }, FieldErrors{{"to", "max"}}},
+			FieldErrors{{Field: "content", Rule: "type"}, {Field: "to", Rule: "type"}}},
+		{func(m map[string]any) { m["to"] = many }, FieldErrors{{Field: "to", Rule: "max"}}},
 	} {
 		reason, errs := rejection(t, directMessage(t, tc.change))
 		if reason != ReasonInvalid || !reflect.DeepEqual(errs, tc.want) {
