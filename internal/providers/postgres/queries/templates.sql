@@ -1,11 +1,16 @@
 -- name: CreateTemplate :one
--- The version after the highest the key has had in the Project. Two POSTs of a
--- live key meet at the partial unique index: the second waits for the first and fails.
+-- current_version is set once the version is numbered. Two POSTs of a live key
+-- meet at the partial unique index: the second waits for the first and fails.
 INSERT INTO templates (project, key, current_version, created_at)
-SELECT sqlc.arg(project), sqlc.arg(key), coalesce(max(version), 0) + 1, sqlc.arg(created_at)
+VALUES ($1, $2, 0, $3)
+RETURNING id;
+
+-- name: NextTemplateVersion :one
+-- The version after the highest the key has had in the Project, read after the
+-- insert holds the key, so no write of an earlier Template races it.
+SELECT (coalesce(max(version), 0) + 1)::int
 FROM template_versions
-WHERE project = sqlc.arg(project) AND key = sqlc.arg(key)
-RETURNING id, current_version;
+WHERE project = $1 AND key = $2;
 
 -- name: CreateTemplateVersion :exec
 INSERT INTO template_versions (project, key, version, template_id, required, content, created_at)

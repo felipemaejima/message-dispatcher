@@ -13,10 +13,8 @@ import (
 
 const createTemplate = `-- name: CreateTemplate :one
 INSERT INTO templates (project, key, current_version, created_at)
-SELECT $1, $2, coalesce(max(version), 0) + 1, $3
-FROM template_versions
-WHERE project = $1 AND key = $2
-RETURNING id, current_version
+VALUES ($1, $2, 0, $3)
+RETURNING id
 `
 
 type CreateTemplateParams struct {
@@ -25,18 +23,13 @@ type CreateTemplateParams struct {
 	CreatedAt pgtype.Timestamptz
 }
 
-type CreateTemplateRow struct {
-	ID             int64
-	CurrentVersion int32
-}
-
-// The version after the highest the key has had in the Project. Two POSTs of a
-// live key meet at the partial unique index: the second waits for the first and fails.
-func (q *Queries) CreateTemplate(ctx context.Context, arg CreateTemplateParams) (CreateTemplateRow, error) {
+// current_version is set once the version is numbered. Two POSTs of a live key
+// meet at the partial unique index: the second waits for the first and fails.
+func (q *Queries) CreateTemplate(ctx context.Context, arg CreateTemplateParams) (int64, error) {
 	row := q.db.QueryRow(ctx, createTemplate, arg.Project, arg.Key, arg.CreatedAt)
-	var i CreateTemplateRow
-	err := row.Scan(&i.ID, &i.CurrentVersion)
-	return i, err
+	var id int64
+	err := row.Scan(&id)
+	return id, err
 }
 
 const createTemplateVersion = `-- name: CreateTemplateVersion :exec
@@ -156,6 +149,26 @@ func (q *Queries) ListTemplates(ctx context.Context, arg ListTemplatesParams) ([
 		return nil, err
 	}
 	return items, nil
+}
+
+const nextTemplateVersion = `-- name: NextTemplateVersion :one
+SELECT (coalesce(max(version), 0) + 1)::int
+FROM template_versions
+WHERE project = $1 AND key = $2
+`
+
+type NextTemplateVersionParams struct {
+	Project string
+	Key     string
+}
+
+// The version after the highest the key has had in the Project, read after the
+// insert holds the key, so no write of an earlier Template races it.
+func (q *Queries) NextTemplateVersion(ctx context.Context, arg NextTemplateVersionParams) (int32, error) {
+	row := q.db.QueryRow(ctx, nextTemplateVersion, arg.Project, arg.Key)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const setTemplateVersion = `-- name: SetTemplateVersion :exec

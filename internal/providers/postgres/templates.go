@@ -22,13 +22,20 @@ func NewTemplates(pool *pgxpool.Pool) *Templates { return &Templates{pool} }
 
 func (s *Templates) CreateTemplate(ctx context.Context, t domain.Template, audit domain.AuditEntry) (domain.Template, error) {
 	err := auditedBy(ctx, s.pool, func(q *db.Queries) (domain.AuditEntry, error) {
-		r, err := q.CreateTemplate(ctx, db.CreateTemplateParams{Project: t.Project, Key: t.Key, CreatedAt: timestamptz(t.CreatedAt)})
+		id, err := q.CreateTemplate(ctx, db.CreateTemplateParams{Project: t.Project, Key: t.Key, CreatedAt: timestamptz(t.CreatedAt)})
 		if err != nil {
 			return audit, err
 		}
-		t.Version = int(r.CurrentVersion)
+		next, err := q.NextTemplateVersion(ctx, db.NextTemplateVersionParams{Project: t.Project, Key: t.Key})
+		if err != nil {
+			return audit, err
+		}
+		t.Version = int(next)
 		audit.After = domain.TemplateRef{Key: t.Key, Version: t.Version}
-		return audit, createVersion(ctx, q, r.ID, t)
+		if err := createVersion(ctx, q, id, t); err != nil {
+			return audit, err
+		}
+		return audit, q.SetTemplateVersion(ctx, db.SetTemplateVersionParams{ID: id, CurrentVersion: next})
 	})
 	if err != nil {
 		return domain.Template{}, err

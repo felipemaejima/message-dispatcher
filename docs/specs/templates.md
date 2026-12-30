@@ -58,7 +58,7 @@ Apagar um Template marca o Template como apagado: ele some das rotas de leitura,
 
 ## Validação no cadastro
 
-O `POST` e o `PUT` compilam o conteúdo de cada Channel por `domain.CompileContent(content, fields)`, contra o `Fields().Content` do Provider **atual** do Channel. A mesma função roda no 409 de repontar ([Channel em uso](#channel-em-uso)) e roda de novo no envio, contra o Provider atual, quando `flows` a ligar. Ela devolve todos os erros de uma vez, cada um com o caminho e a regra.
+O `POST` e o `PUT` compilam o conteúdo de cada Channel por `domain.CompileContent(content, fields)`, contra o `Fields().Content` do Provider **atual** do Channel. A mesma função roda no 409 de repontar ([Channel em uso](#channel-em-uso)) e roda de novo no envio, contra o Provider atual, quando `flows` a ligar. Ela devolve todos os erros de uma vez, cada um com o caminho e a regra: primeiro os da checagem declarativa (`required` na ordem declarada, `unknown` por nome), depois os estruturais dos campos declarados, na ordem declarada, com no máximo um erro por campo.
 
 ### Campos declarados
 
@@ -99,6 +99,7 @@ O `html/template` remove todo comentário HTML, inclusive o `<!--[if mso]>…<![
 
   Com `link` = `javascript:alert(1)`, o `href` sai `#ZgotmplZ`, como fora do comentário. Emitir o comentário inteiro literal entregaria `{{.data.link}}` cru ao Outlook, e recusar ações dentro dele impediria o botão dinâmico.
 - **O miolo é fonte**: passa pelas mesmas regras estruturais e pelo mesmo `missingkey=error`.
+- **A condição de uma tampa** não tem `]`, `{`, `}`, `<` nem `>`. Assim `<!--[if {{.data.c}}]>` não é tampa, a fonte nunca sai crua como `template.HTML`, e o comentário que ela abre não fecha: 422 `escape`.
 - **A troca é do compilador**, depois das regras estruturais rodarem sobre a fonte original, com uma função interna que a fonte do autor não alcança. O cadastro guarda e devolve a fonte original.
 - Os outros comentários continuam sendo removidos.
 
