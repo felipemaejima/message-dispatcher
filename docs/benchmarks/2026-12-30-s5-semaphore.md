@@ -128,3 +128,5 @@ Por que um semáforo menor custa tanto:
 ### O que muda
 
 - **O semáforo por Channel fica em 400, igual ao `prefetch`, agora calibrado.** A spec [`delivery-guarantees`](../specs/delivery-guarantees.md#semáforo-por-channel), a tabela [Constantes e atalhos](../specs/benchmark.md#constantes-e-atalhos-que-o-benchmark-decide) e o `ponytail:` do `channelSlots` (`internal/application/channel_cache.go`) apontam para este registro.
+
+> **Nota (30/12, depois da escala refeita)**: o S1 de 1 réplica no mesmo commit deu 2.429,0/s às 10h27 e 1.402,1/s às 12h18, com o flush do NVMe ficando ~2,4 vezes mais lento entre as duas ([registro de escala](2026-12-30-s1-scale.md)). O host varia mais que a diferença medida aqui, e qualquer comparação de teto entre janelas diferentes deste registro fica sob essa ressalva.
