@@ -80,18 +80,22 @@ func deleteGroup(groups *application.Groups) gin.HandlerFunc {
 	})
 }
 
-// changeMembers is POST or DELETE /v1/groups/{key}/members, by change: 204,
-// the external_ids all added or removed, or none.
-func changeMembers(change func(*application.Groups, context.Context, domain.Key, string, string, []string) error, groups *application.Groups) gin.HandlerFunc {
+// changeMembers is POST or DELETE /v1/groups/{key}/members, by change, one of
+// groups' methods: 204, the external_ids all added or removed, or none. A
+// missing Group is the 404 before any 400 of the body.
+func changeMembers(groups *application.Groups, change func(context.Context, domain.Key, string, string, []string) error) gin.HandlerFunc {
 	return handle(func(c *gin.Context) error {
+		actor, _ := principal(c)
+		if _, err := groups.Get(c.Request.Context(), actor.Project, c.Param("key")); err != nil {
+			return err
+		}
 		var body struct {
 			ExternalIDs []string `json:"external_ids"`
 		}
 		if err := bind(c, &body); err != nil {
 			return err
 		}
-		actor, _ := principal(c)
-		if err := change(groups, c.Request.Context(), actor, actor.Project, c.Param("key"), body.ExternalIDs); err != nil {
+		if err := change(c.Request.Context(), actor, actor.Project, c.Param("key"), body.ExternalIDs); err != nil {
 			return err
 		}
 		c.Status(http.StatusNoContent)
@@ -100,12 +104,16 @@ func changeMembers(change func(*application.Groups, context.Context, domain.Key,
 }
 
 // listMembers is GET /v1/groups/{key}/members: the page of the Group's members
-// by external_id.
+// by external_id. A missing Group is the 404 before any 400 of limit or cursor.
 func listMembers(groups *application.Groups) gin.HandlerFunc {
 	type member struct {
 		ExternalID string `json:"external_id"`
 	}
 	return handle(func(c *gin.Context) error {
+		k, _ := principal(c)
+		if _, err := groups.Get(c.Request.Context(), k.Project, c.Param("key")); err != nil {
+			return err
+		}
 		var after string
 		limit, err := readPage(c, &after)
 		if err != nil {
@@ -114,7 +122,6 @@ func listMembers(groups *application.Groups) gin.HandlerFunc {
 		if after != "" && domain.ExternalIDRule(after) != "" { // the cursor is not signed
 			return newProblem(http.StatusBadRequest, slugValidation, "cursor does not decode")
 		}
-		k, _ := principal(c)
 		ids, err := groups.Members(c.Request.Context(), k.Project, c.Param("key"), after, limit+1)
 		if err != nil {
 			return err
