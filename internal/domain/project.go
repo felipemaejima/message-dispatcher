@@ -11,7 +11,7 @@ type Project struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-var projectSlug = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
+var slug = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
 
-// ValidProjectSlug says whether slug may name a Project.
-func ValidProjectSlug(slug string) bool { return projectSlug.MatchString(slug) }
+// ValidSlug says whether s is a slug: what names a Project, a Channel or a Group.
+func ValidSlug(s string) bool { return slug.MatchString(s) }

@@ -117,7 +117,7 @@ func ParseDirectMessage(body []byte) (DirectMessage, error) {
 		broken("project", "required")
 	case !ok:
 		broken("project", "type")
-	case !ValidProjectSlug(p):
+	case !ValidSlug(p):
 		broken("project", "pattern")
 	default:
 		m.Project = p
@@ -172,7 +172,7 @@ func readContent(v any, errs FieldErrors) (map[string]map[string]any, FieldError
 	}
 	content := map[string]map[string]any{}
 	for _, name := range slices.Sorted(maps.Keys(obj)) {
-		if !ValidChannelName(name) {
+		if !ValidSlug(name) {
 			errs = append(errs, FieldError{Field: "content." + name, Rule: "pattern"})
 		}
 		fields, ok := obj[name].(map[string]any)

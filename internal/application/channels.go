@@ -23,7 +23,7 @@ func NewChannels(channels ports.Channels, notifiers map[string]ports.Notifier) *
 // Get returns the Channel name of project, or ports.ErrNotFound, without asking
 // the database about a name out of the rule, which it may not even store (a NUL).
 func (s *Channels) Get(ctx context.Context, project, name string) (domain.Channel, error) {
-	if !domain.ValidChannelName(name) {
+	if !domain.ValidSlug(name) {
 		return domain.Channel{}, ports.ErrNotFound
 	}
 	return s.channels.Channel(ctx, project, name)
@@ -40,7 +40,7 @@ func (s *Channels) List(ctx context.Context, project, after string, limit int) (
 // ports.ErrAlreadyExists for a name taken in the Project.
 func (s *Channels) Create(ctx context.Context, actor domain.Key, channel domain.Channel) (domain.Channel, error) {
 	var broken domain.FieldErrors
-	if !domain.ValidChannelName(channel.Name) {
+	if !domain.ValidSlug(channel.Name) {
 		broken = append(broken, domain.FieldError{Field: "name", Rule: "pattern"})
 	}
 	if broken = append(broken, outOfRule(&channel.AddressLabel, channel.RateLimit)...); broken != nil {
@@ -114,7 +114,7 @@ type ChannelPatch struct {
 // unreadable. When another write lands between its read and its write, it
 // starts over from the fresh Channel, until it writes or ctx ends.
 func (s *Channels) Update(ctx context.Context, actor domain.Key, project, name string, patch ChannelPatch) (domain.Channel, error) {
-	if !domain.ValidChannelName(name) {
+	if !domain.ValidSlug(name) {
 		return domain.Channel{}, ports.ErrNotFound
 	}
 	if broken := outOfRule(patch.AddressLabel, patch.RateLimit); broken != nil {

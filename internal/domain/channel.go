@@ -23,13 +23,7 @@ type Channel struct {
 	Unreadable bool `json:"-"`
 }
 
-var (
-	channelName  = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
-	addressLabel = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
-)
-
-// ValidChannelName says whether name may name a Channel.
-func ValidChannelName(name string) bool { return channelName.MatchString(name) }
+var addressLabel = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 
 // ValidAddressLabel says whether label may be an Address label: an identifier,
 // for {{.recipient.addresses.e-mail}} does not compile.

@@ -92,7 +92,7 @@ func (c *ChannelCache) Channels(ctx context.Context, project string, names []str
 	for _, name := range slices.Compact(slices.Sorted(slices.Values(names))) {
 		e, ok := c.entries[channelKey{project, name}]
 		switch {
-		case !domain.ValidChannelName(name): // not even stored (a NUL): no query, no entry
+		case !domain.ValidSlug(name): // not even stored (a NUL): no query, no entry
 		case !ok || now.Sub(e.loadedAt) >= channelTTL:
 			missing = append(missing, name)
 			expired[name] = e.CachedChannel
