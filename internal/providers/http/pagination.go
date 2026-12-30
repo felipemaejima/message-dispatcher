@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/felipemaejima/message-dispatcher/internal/domain"
 	"github.com/gin-gonic/gin"
 )
 
@@ -58,6 +59,33 @@ func readPage(c *gin.Context, after any) (limit int, err error) {
 	}
 	return limit, nil
 }
+
+// pageByKey answers the page of rows by a string key, whose cursor valid
+// checks, for it is not signed: list reads up to limit rows after after, and
+// key is a row's position.
+func pageByKey[T any](c *gin.Context, valid func(string) bool, list func(after string, limit int) ([]T, error), key func(T) any) error {
+	var after string
+	limit, err := readPage(c, &after)
+	if err != nil {
+		return err
+	}
+	if after != "" && !valid(after) {
+		return newProblem(http.StatusBadRequest, slugValidation, "cursor does not decode")
+	}
+	rows, err := list(after, limit+1)
+	if err != nil {
+		return err
+	}
+	p, err := newPage(c, rows, limit, key)
+	if err != nil {
+		return err
+	}
+	c.JSON(http.StatusOK, p)
+	return nil
+}
+
+// validExternalID says whether id keeps the rule of an external_id.
+func validExternalID(id string) bool { return domain.ExternalIDRule(id) == "" }
 
 // decodeCursor fills after from s; false when s is not a cursor with a key.
 func decodeCursor(s string, after any) (cursor, bool) {

@@ -6,6 +6,7 @@ import (
 	"maps"
 	"math"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -47,6 +48,8 @@ type Services struct {
 	ProjectKeys     *application.ProjectKeys
 	AuditLog        ports.AuditLog
 	Channels        *application.Channels
+	Recipients      *application.Recipients
+	Groups          *application.Groups
 	Notifiers       map[string]ports.Notifier // the Provider registry, keyed by Provider name
 	Publisher       ports.Publisher           // the broker POST /v1/direct-messages publishes to
 	IdempotencyKeys ports.IdempotencyKeys     // the Idempotency-Key of POST /v1/direct-messages
@@ -59,9 +62,9 @@ func New(logger *slog.Logger, s Services) http.Handler { return router(logger, s
 // router applies the auth per route group: each group takes one kind of key.
 func router(logger *slog.Logger, s Services) *gin.Engine {
 	r := gin.New()
-	r.UseRawPath = true // a%2Fb is one segment (external_id), unescaped to a/b
-	r.UnescapePathValues = true
-	r.Use(recovery(logger), requestID, logRequests(logger), limitBody)
+	r.UseEscapedPath = true // a%2Fb is one segment (external_id); unescapeParams makes it a/b
+	r.UnescapePathValues = false
+	r.Use(recovery(logger), requestID, logRequests(logger), limitBody, unescapeParams)
 	v1 := r.Group("/v1")
 	v1.GET("/openapi.yaml", func(c *gin.Context) { c.Data(http.StatusOK, "application/yaml", api.OpenAPI) })
 	projects := v1.Group("/projects", authenticate(s.Keys), onlyInstanceKey)
@@ -77,6 +80,20 @@ func router(logger *slog.Logger, s Services) *gin.Engine {
 	channels.GET("/:name", getChannel(s.Channels))
 	channels.PATCH("/:name", patchChannel(s.Channels))
 	channels.DELETE("/:name", deleteChannel(s.Channels))
+	recipients := v1.Group("/recipients", authenticate(s.Keys), projectKeyCovering(domain.ScopeManage))
+	recipients.POST("", createRecipient(s.Recipients))
+	recipients.GET("", listRecipients(s.Recipients))
+	recipients.GET("/:external_id", getRecipient(s.Recipients))
+	recipients.PATCH("/:external_id", patchRecipient(s.Recipients))
+	recipients.DELETE("/:external_id", deleteRecipient(s.Recipients))
+	groups := v1.Group("/groups", authenticate(s.Keys), projectKeyCovering(domain.ScopeManage))
+	groups.POST("", createGroup(s.Groups))
+	groups.GET("", listGroups(s.Groups))
+	groups.GET("/:key", getGroup(s.Groups))
+	groups.DELETE("/:key", deleteGroup(s.Groups))
+	groups.POST("/:key/members", changeMembers(s.Groups, s.Groups.AddMembers))
+	groups.DELETE("/:key/members", changeMembers(s.Groups, s.Groups.RemoveMembers))
+	groups.GET("/:key/members", listMembers(s.Groups))
 	v1.GET("/providers", authenticate(s.Keys), projectKeyCovering(domain.ScopeManage), listProviders(s.Notifiers))
 	v1.POST("/direct-messages", authenticate(s.Keys), projectKeyCovering(domain.ScopePublish), createDirectMessage(s.Publisher, s.IdempotencyKeys))
 	v1.GET("/publications/:id", authenticate(s.Keys), projectKeyCovering(domain.ScopePublish, domain.ScopeManage), getPublication(s.HistoryReader))
@@ -87,6 +104,19 @@ func router(logger *slog.Logger, s Services) *gin.Engine {
 		listRejectedPublications(s.HistoryReader))
 	r.NoRoute(handle(func(*gin.Context) error { return newProblem(http.StatusNotFound, slugNotFound, "") }))
 	return r
+}
+
+// unescapeParams unescapes each path param once, as a path segment: + stays +,
+// where gin's own unescaping reads it as a query's space. A bad escape names nothing: 404.
+func unescapeParams(c *gin.Context) {
+	for i, p := range c.Params {
+		v, err := url.PathUnescape(p.Value)
+		if err != nil {
+			abort(c, newProblem(http.StatusNotFound, slugNotFound, ""))
+			return
+		}
+		c.Params[i].Value = v
+	}
 }
 
 const requestIDKey = "request_id"
@@ -157,24 +187,9 @@ func logRequests(logger *slog.Logger) gin.HandlerFunc {
 // listProjects is GET /v1/projects: the page of Projects by slug.
 func listProjects(projects *application.Projects) gin.HandlerFunc {
 	return handle(func(c *gin.Context) error {
-		var after string
-		limit, err := readPage(c, &after)
-		if err != nil {
-			return err
-		}
-		if after != "" && !domain.ValidProjectSlug(after) { // the cursor is not signed
-			return newProblem(http.StatusBadRequest, slugValidation, "cursor does not decode")
-		}
-		rows, err := projects.List(c.Request.Context(), after, limit+1)
-		if err != nil {
-			return err
-		}
-		p, err := newPage(c, rows, limit, func(p domain.Project) any { return p.Slug })
-		if err != nil {
-			return err
-		}
-		c.JSON(http.StatusOK, p)
-		return nil
+		return pageByKey(c, domain.ValidSlug, func(after string, limit int) ([]domain.Project, error) {
+			return projects.List(c.Request.Context(), after, limit)
+		}, func(p domain.Project) any { return p.Slug })
 	})
 }
 

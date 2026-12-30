@@ -63,6 +63,18 @@ type Delivery struct {
 	UpdatedAt           pgtype.Timestamptz
 }
 
+type Group struct {
+	Project   string
+	Key       string
+	CreatedAt pgtype.Timestamptz
+}
+
+type GroupMember struct {
+	Project    string
+	GroupKey   string
+	ExternalID string
+}
+
 type IdempotencyKey struct {
 	Project       string
 	Key           string
@@ -95,6 +107,15 @@ type Publication struct {
 	Type           string
 	RecipientCount int32
 	ReceivedAt     pgtype.Timestamptz
+}
+
+type Recipient struct {
+	Project    string
+	ExternalID string
+	Addresses  []byte
+	Attributes []byte
+	CreatedAt  pgtype.Timestamptz
+	UpdatedAt  pgtype.Timestamptz
 }
 
 type RejectedPublication struct {

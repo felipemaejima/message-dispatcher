@@ -55,28 +55,34 @@ message-dispatcher/
 │   │   ├── channel_cache.go                # Cache de Channels do worker: 30 s por réplica, uma query por miss, bucket e semáforo
 │   │   ├── channels.go                     # Cria, altera e apaga (com a linha de auditoria), lê e lista os Channels
 │   │   ├── direct_messages.go              # Handler da Direct message no worker: Deliveries, envio e histórico
+│   │   ├── groups.go                       # Cria e apaga Groups, adiciona e remove membros em lote (com a linha de auditoria), lê e lista
 │   │   ├── instance_keys.go                # Cria, lista e revoga Instance keys
 │   │   ├── project_keys.go                 # Emite, lista e revoga Project keys (com a linha de auditoria)
-│   │   └── projects.go                     # Cria (com a linha de auditoria) e lista os Projects
+│   │   ├── projects.go                     # Cria (com a linha de auditoria) e lista os Projects
+│   │   └── recipients.go                   # Cadastra, altera por Merge Patch e apaga (com a linha de auditoria), lê e lista os Recipients
 │   ├── domain/
 │   │   ├── audit.go                        # Entrada e item da auditoria, e o ator de uma escrita
 │   │   ├── channel.go                      # Channel e as regras de name e address_label
 │   │   ├── delivery.go                     # Id da Delivery (UUID v5), status, motivos, Attempt, desfecho e erro do Provider
 │   │   ├── field_errors.go                 # Erros de entrada por campo e a configuração que o Provider recusa
+│   │   ├── group.go                        # Group, o teto de membros por chamada e os membros que a auditoria guarda
 │   │   ├── history.go                      # Publication com as contagens e Delivery, como a API as lê
 │   │   ├── key.go                          # Formato, hash, prefix e escopo das chaves
 │   │   ├── project.go                      # Project e a regra do slug
 │   │   ├── provider.go                     # Campos que um Provider declara, a checagem declarativa e a do conteúdo
-│   │   └── publication.go                  # Envelope v2, validação da Direct message e motivos de dead-letter
+│   │   ├── publication.go                  # Envelope v2, validação da Direct message e motivos de dead-letter
+│   │   └── recipient.go                    # Recipient do cadastro, o MergePatch (RFC 7396) e as regras de external_id e de Address
 │   ├── ports/
 │   │   ├── audit_log.go                    # Interface: leitura da auditoria
 │   │   ├── channels.go                     # Interface: persistência dos Channels
 │   │   ├── consumer.go                     # Interface: consumo da fila, com o desfecho por mensagem
+│   │   ├── groups.go                       # Interface: persistência dos Groups e dos membros, e os external_ids sem Recipient
 │   │   ├── history.go                      # Interfaces: gravação e leitura do histórico, e o id ambíguo
 │   │   ├── keys.go                         # Interface: persistência das chaves
 │   │   ├── notifier.go                     # Interface: Provider de disparo
 │   │   ├── projects.go                     # Interface: persistência dos Projects
 │   │   ├── publisher.go                    # Interface: publicação na fila, com confirm
+│   │   ├── recipients.go                   # Interface: persistência dos Recipients, com o merge sob o lock da linha
 │   │   └── portstest/                      # Fakes em memória dos ports, para os testes unitários
 │   └── providers/
 │       ├── http/                           # A API (Gin), subcomando serve
@@ -96,10 +102,12 @@ message-dispatcher/
 │           ├── audit.go                    # Escrita + linha de audit_log numa transação; leitura da auditoria
 │           ├── channels.go                 # Implementação do port de Channels e a rotação das credenciais
 │           ├── credentials.go              # Cifragem AES-256-GCM das credenciais de Channel
+│           ├── groups.go                   # Implementação do port de Groups, com os membros sob o lock do Group e dos Recipients
 │           ├── history.go                  # Implementação do port do histórico e o job de partições e retenção
 │           ├── history_reader.go           # Leituras do histórico: por id e a listagem por período
 │           ├── keys.go                     # Pool (pgxpool) e implementação do port de chaves
 │           ├── projects.go                 # Implementação do port de Projects
+│           ├── recipients.go               # Implementação do port de Recipients
 │           ├── migrations/                 # Migrations SQL embutidas no binário
 │           ├── queries/                    # Queries SQL que o sqlc lê
 │           └── db/                         # Código gerado pelo sqlc (commitado, não edite)
@@ -393,6 +401,104 @@ troca o nonce. Lê as mesmas variáveis do `serve`.
 publicar direto na fila não passa pela API nem por chave, e o payload pode afirmar qualquer
 `project`. Guarde-a como a do Postgres.
 
+### Recipients
+
+Um **Recipient** cadastrado é alguém que o Project conhece pelo `external_id`, o identificador
+que o sistema integrado escolhe (até 255 caracteres, sem caractere de controle, nem `.` ou `..`, único no
+Project e imutável), com os seus Addresses por rótulo (`addresses`, um por rótulo, na regra de
+`address_label` dos Channels) e `attributes` livres. Com uma Project key `manage` ou `admin`
+(403 para a `publish`, que não lê nem a lista):
+
+```bash
+curl -H "Authorization: Bearer $project_key" -d '{"external_id": "u1",
+  "addresses": {"email": "a@b.com", "phone": "+5511999999999"}, "attributes": {"plan": "free"}}' localhost:8080/v1/recipients
+curl -H "Authorization: Bearer $project_key" localhost:8080/v1/recipients       # lista, por external_id
+curl -H "Authorization: Bearer $project_key" localhost:8080/v1/recipients/u1    # um
+curl -X PATCH -H "Authorization: Bearer $project_key" -H "Content-Type: application/merge-patch+json" \
+  -d '{"addresses": {"phone": null}, "attributes": {"plan": "pro"}}' localhost:8080/v1/recipients/u1   # tira o phone
+curl -X DELETE -H "Authorization: Bearer $project_key" localhost:8080/v1/recipients/u1   # apaga
+```
+
+O cadastro responde 201 com o Recipient como gravado (um `1e2` em `attributes` volta `100`,
+como no `GET`) e `Location: /v1/recipients/{external_id}`, com o `external_id`
+escapado (`a/b` vira `/v1/recipients/a%2Fb`, e é assim que ele vai no caminho; `+` é sempre `+`,
+nunca espaço, escapado como `%2B` ou não). A leitura, a
+listagem (por `external_id`, byte a byte, sem filtro) e a auditoria trazem `{external_id,
+addresses, attributes, created_at, updated_at}`, com `addresses` e `attributes` sempre objetos.
+`external_id` fora da regra, rótulo fora de `^[a-z][a-z0-9_]{0,63}$`, valor de Address que não é
+string, vazio ou com caractere de controle, ou, em `attributes`, um NUL (`\u0000`) em qualquer
+chave ou string (regra `nul`) ou um número com mais de 100 dígitos escrito por extenso (`1e99`
+passa, `1e100` e `1e-100` não; regra `range`, porque o Postgres devolve o número por extenso em
+toda leitura), respondem 400 `validation`; `external_id` repetido no
+Project, 409 `already-exists` (o mesmo em outro Project é aceito). Recipient de outro Project, ou
+um `external_id` fora da regra no caminho, responde 404. `attributes` não tem teto próprio além
+do 1 MiB do body.
+
+O `PATCH` é uma **JSON Merge Patch** ([RFC 7396](https://www.rfc-editor.org/rfc/rfc7396)),
+lida como JSON qualquer que seja o `Content-Type`, aplicada separada sobre `addresses` e sobre
+`attributes`: uma chave com `null` remove a chave (`"phone": null` tira o Address do rótulo
+`phone`, e é o único jeito de remover um Address), um objeto mescla recursivamente e qualquer
+outro valor, array inclusive, substitui. Um campo ausente fica como está, e `"addresses": null`
+ou `"attributes": null` esvazia o campo. O `external_id` não muda: mandá-lo responde 400. O merge
+roda sob o lock da linha, então dois `PATCH` simultâneos não perdem a escrita um do outro. Se o
+resultado é igual ao atual (pela igualdade do jsonb: `1e2` é `100`), a resposta é 200 com o
+Recipient, sem escrita e sem linha de auditoria. A resposta traz o Recipient como gravado, com
+os números na forma do jsonb.
+
+**O `save` de uma Publication** é o caminho em lote para cadastrar Recipients, até 1.000 por
+Publication, inclusive com a Project key `publish`: cada Recipient do `to` com `"save": true`
+é criado se falta e recebe, pelo mesmo Merge Patch, os seus `addresses` e `attributes`
+(`null` em `attributes` remove a chave; em `addresses` a Publication recusa o `null`, então só o
+`PATCH` remove um Address). O worker faz isso numa transação só, na primeira volta da
+Publication, antes de gravar qualquer Delivery: uma volta de retry não repete o merge, e um
+`PATCH` feito entre as voltas continua valendo. Os números de `attributes` chegam com todos os
+dígitos. O `save` é escrita do worker e não grava linha de auditoria: por isso, uma Project key
+`publish` pode trocar o Address de um Recipient já cadastrado sem deixar rastro, e só deve ir para
+sistemas de confiança ([ADR 0007](docs/adr/0007-save-overwrites-registry.md)). Um NUL (`\u0000`) em
+qualquer chave ou string de `attributes`, com ou sem `save`, é recusado pela validação do
+envelope: 400 `validation` na API, com `{"field": "to[i].attributes", "rule": "nul"}`, e o mesmo
+para um número com mais de 100 dígitos por extenso, com `"rule": "range"`; o worker rejeita a
+Publication com os mesmos erros (dead-letter `invalid`).
+
+O `DELETE` responde 204 e apaga de vez: o `external_id` fica livre na hora, e o Recipient sai de
+todos os Groups, sem linha de auditoria para essa saída. **O histórico fica**: as Deliveries
+guardam o `external_id` como texto e continuam em `GET /v1/deliveries?recipient=…`. Nem o
+`external_id`, nem os Addresses, nem os `attributes` entram em log.
+
+### Groups
+
+Um **Group** é um conjunto de Recipients cadastrados, os membros, listados um a um (não há
+segmento por regra), pela `key`, um slug imutável (`^[a-z0-9-]{1,64}$`) único no Project. Um
+Recipient pode estar em vários Groups. Com uma Project key `manage` ou `admin` (403 para a
+`publish`):
+
+```bash
+curl -H "Authorization: Bearer $project_key" -d '{"key": "vip"}' localhost:8080/v1/groups   # cria
+curl -H "Authorization: Bearer $project_key" localhost:8080/v1/groups             # lista, por key
+curl -H "Authorization: Bearer $project_key" localhost:8080/v1/groups/vip         # um
+curl -H "Authorization: Bearer $project_key" -d '{"external_ids": ["u1", "u2"]}' localhost:8080/v1/groups/vip/members   # adiciona
+curl -X DELETE -H "Authorization: Bearer $project_key" -d '{"external_ids": ["u2"]}' localhost:8080/v1/groups/vip/members   # remove
+curl -H "Authorization: Bearer $project_key" localhost:8080/v1/groups/vip/members # membros, por external_id
+curl -X DELETE -H "Authorization: Bearer $project_key" localhost:8080/v1/groups/vip   # apaga, com os membros
+```
+
+A criação responde 201 com `Location: /v1/groups/{key}`; a leitura, a listagem e a auditoria
+trazem `{key, created_at}`, sem contagem de membros. `key` fora da regra responde 400
+`validation`, e `key` repetida no Project, 409 `already-exists` (a mesma em outro Project é
+aceita). Group de outro Project, ou `key` fora da regra no caminho, responde 404. O `DELETE`
+responde 204, leva os membros junto e deixa a `key` livre na hora.
+
+Os **membros vão em lote**, `{"external_ids": [...]}`, de 1 a 1.000 por chamada, cada um na
+regra do `external_id`, sem repetição (senão, 400 `validation`). A chamada é **tudo ou nada**:
+se algum `external_id` não tem Recipient cadastrado no Project, a resposta é 422
+`unknown-recipients`, com a extensão `missing` listando os que faltam, em ordem, e nada é
+gravado nem criado; vale para o `POST` e para o `DELETE`. Cadastre antes os Recipients que
+faltam. Adicionar quem já é membro, ou remover um Recipient que não é membro, não muda nada, e
+as duas respondem 204. Nas rotas de membros, o Group é conferido primeiro: Group inexistente
+responde 404 antes de qualquer 400 da lista. Cada chamada que muda algo grava uma linha de
+auditoria só (`add_members` com `after` `{"external_ids": [...]}` dos que entraram,
+`remove_members` com `before` dos que saíram); nenhuma quando nada mudou.
+
 ### Direct messages
 
 Uma **Direct message** é o mesmo conteúdo para uma lista de Recipients, por um ou mais
@@ -412,7 +518,8 @@ publisher confirms. Responde 202 com `{id, occurred_at}` e
 da chave responde 400 (`{"field": "project", "rule": "eq"}`); `id`, `occurred_at`, `version`
 e `type` no body respondem 400, como campo desconhecido. A validação lista todos os erros de
 uma vez, com o caminho JSON (`to[3].external_id`) e a regra (`required`, `type`, `pattern`,
-`min`, `max`, `control`, `unique`, `external_id` para um `save` sem `external_id`). Um objeto
+`min`, `max`, `control`, `unique`, `nul` para um NUL em `to[i].attributes`, `external_id` para um
+`save` sem `external_id`). Um objeto
 que passa de 1 MiB depois do carimbo responde 413. A API não confere os Channels nem o
 conteúdo: isso é do worker, porque a configuração pode mudar até a entrega. Se o broker cair,
 recusar ou não confirmar em 5 s, a resposta é 500 `internal`, e o resto da API segue de pé; a
@@ -493,8 +600,8 @@ aparece depois que o worker consome a mensagem.
 | `sent` | o Provider aceitou; a Attempt guarda o id da mensagem nele, quando ele dá um |
 | `failed` `channel_not_configured` | o Project não tem o Channel, ou as credenciais dele estão ilegíveis, ou o Provider saiu do registro |
 | `failed` `invalid_content` | o conteúdo do Channel tem campo que o Provider não declara, obrigatório ausente ou vazio, ou valor que não é string |
-| `skipped` `recipient_not_found` | o Recipient só tem `external_id`: o cadastro de Recipients chega com `recipients-groups` |
-| `skipped` `missing_address` | o Recipient não tem Address no rótulo do Channel (`address_label`) |
+| `skipped` `recipient_not_found` | o `external_id` não está cadastrado e o Recipient não traz Address inline |
+| `skipped` `missing_address` | o Recipient não tem Address no rótulo do Channel (`address_label`): nem inline, nem no cadastro |
 | `failed` `provider_rejected` | erro permanente do Provider (no Resend, um 4xx fora o 409 e o 429, inclusive chave errada) |
 | `retrying` | erro transitório ou rate limit (no Resend, 409 de outra chamada em andamento com o mesmo `Idempotency-Key`, 429, 5xx, rede, timeout) com Attempts restantes: a Publication volta pela fila e a Delivery é tentada de novo |
 | `failed` `attempts_exhausted` | o mesmo erro na última Attempt, ou uma Delivery achada na volta com as Attempts já gastas |
@@ -574,6 +681,9 @@ curl -H "Authorization: Bearer $project_key" "localhost:8080/v1/deliveries/$deli
   result, provider, provider_message_id, http_status, provider_code, error}]` por `number`
   (`[]` numa Delivery pulada). Um campo sem valor vem `null`, e o `duration_ms` de uma
   Attempt ainda `sending` também.
+
+O `address` vem `null` para a chave `publish`, mesmo quando a Delivery teve um: ele pode ser o
+Address do cadastro de Recipients, que a `publish` não lê. A `manage` e a `admin` veem o valor.
 
 **O histórico é eventual**: o `GET` responde 404 até o worker consumir a Publication, e
 também para um `id` inexistente, que não é UUID ou de outro Project. O `occurred_at` é
@@ -921,10 +1031,14 @@ na fila (o `payload.json`):
 | `content` | por nome de Channel (`^[a-z0-9-]{1,64}$`), um objeto com o conteúdo que o Provider do Channel declara (`GET /v1/providers`); pelo menos 1 Channel |
 | `to` | de 1 a 1.000 Recipients |
 
-Um **Recipient** tem `external_id` (até 255 caracteres, sem caractere de controle, único no
+Um **Recipient** tem `external_id` (até 255 caracteres, sem caractere de controle, nem `.` ou `..`, único no
 `to`), `addresses` (por rótulo de Address, `^[a-z][a-z0-9_]{0,63}$`, uma string não vazia e sem caractere de controle) ou
-os dois; `attributes` (objeto) e `save` (booleano, exige `external_id`) são validados e
-ignorados até a spec `recipients-groups`. A Publication vai até 1 MiB serializada. Na fila, um
+os dois; `attributes` (objeto) e `save` (booleano, exige `external_id`) vão para o cadastro
+pelo `save` (ver [Recipients](#recipients)). Em cada Channel, o Recipient recebe o Address inline
+no rótulo do Channel; sem ele, o Address cadastrado do seu `external_id` nesse rótulo. O inline
+vence o cadastrado só no rótulo que traz, e a Delivery guarda em `address` o valor usado. O
+worker só consulta o cadastro, numa query por Publication, pelos `external_id` sem Address
+inline em algum rótulo, e um Recipient sem `external_id` nunca o consulta. A Publication vai até 1 MiB serializada. Na fila, um
 campo desconhecido é ignorado; na API, responde 400.
 
 ---

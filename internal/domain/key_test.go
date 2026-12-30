@@ -26,12 +26,12 @@ func TestRouteRequiringAScopeLetsInTheKeysWhoseScopeCoversIt(t *testing.T) {
 
 func TestOperatorNamingAProjectMustUseASlug(t *testing.T) {
 	for _, slug := range []string{"acme", "a", "acme-2", "0", strings.Repeat("a", 64)} {
-		if !ValidProjectSlug(slug) {
+		if !ValidSlug(slug) {
 			t.Errorf("%q refused, want accepted", slug)
 		}
 	}
 	for _, slug := range []string{"", "Acme", "acme_2", "acme 2", "açme", strings.Repeat("a", 65), "acme\n"} {
-		if ValidProjectSlug(slug) {
+		if ValidSlug(slug) {
 			t.Errorf("%q accepted, want refused", slug)
 		}
 	}

@@ -491,6 +491,401 @@ paths:
           $ref: "#/components/responses/Problem"
         "404":
           $ref: "#/components/responses/Problem"
+  /recipients:
+    post:
+      summary: Cadastra um Recipient no Project da chave
+      description: |
+        So Project key manage ou admin. Grava a linha de auditoria (action create,
+        resource_type recipient, resource_id o external_id, after na forma de leitura) na mesma
+        transacao. external_id fora da regra (vazio, rule min; acima de 255 caracteres, rule
+        max; com caractere de controle, rule control; . ou .., rule dot), rotulo de Address fora do pattern (rule
+        pattern) ou valor de Address que nao e string (rule type), vazio ou null (rule required)
+        ou com caractere de controle (rule control), ou, em attributes, um NUL em qualquer chave
+        ou string (field attributes, rule nul) ou um numero com mais de 100 digitos escrito por
+        extenso, sem expoente (1e99 passa, 1e100 e 1e-100 nao; rule range): 400 validation, com o caminho no
+        field (addresses.email). external_id que o Project ja tem: 409 already-exists; o mesmo
+        external_id em outro Project e aceito. attributes nao tem teto alem do 1 MiB do body.
+      security:
+        - bearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [external_id]
+              properties:
+                external_id:
+                  type: string
+                  minLength: 1
+                  maxLength: 255
+                  description: Escolhido pelo sistema integrado, sem caractere de controle, nem . ou .., unico no Project e imutavel
+                addresses:
+                  type: [object, "null"]
+                  description: Por rotulo de Address, o valor; omitido ou null vale {}
+                  propertyNames:
+                    pattern: "^[a-z][a-z0-9_]{0,63}$"
+                  additionalProperties:
+                    type: string
+                    minLength: 1
+                attributes:
+                  type: [object, "null"]
+                  description: Objeto JSON livre; omitido ou null vale {}
+      responses:
+        "201":
+          description: O Recipient cadastrado, como gravado (1e2 em attributes volta 100, como no GET)
+          headers:
+            Location:
+              description: /v1/recipients/{external_id}, com o external_id URL-escaped (a/b vira a%2Fb, + fica +)
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RegisteredRecipient"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "409":
+          $ref: "#/components/responses/Problem"
+    get:
+      summary: Lista os Recipients do Project da chave, por external_id
+      description: |
+        So Project key manage ou admin. Ordem por external_id asc, byte a byte (U1 antes de u1),
+        sem filtro. Um cursor cuja chave nao e um external_id valido: 400 validation.
+      security:
+        - bearer: []
+      parameters:
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/cursor"
+      responses:
+        "200":
+          description: Pagina de Recipients
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - properties:
+                      data:
+                        items:
+                          $ref: "#/components/schemas/RegisteredRecipient"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+  /recipients/{external_id}:
+    parameters:
+      - name: external_id
+        in: path
+        required: true
+        description: |
+          O external_id, URL-escaped (a/b vai como a%2Fb), desescapado uma vez como segmento de
+          caminho: + e +, nunca espaco (a%2Fb+c e a%2Fb%2Bc sao a/b+c). Fora da regra responde 404
+        schema:
+          type: string
+    get:
+      summary: Le um Recipient do Project da chave
+      description: |
+        So Project key manage ou admin. Recipient inexistente no Project da chave, inclusive
+        quando o external_id existe em outro Project ou esta fora da regra: 404.
+      security:
+        - bearer: []
+      responses:
+        "200":
+          description: O Recipient
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RegisteredRecipient"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+    patch:
+      summary: Altera um Recipient do Project da chave por JSON Merge Patch
+      description: |
+        So Project key manage ou admin. O corpo e lido como JSON qualquer que seja o
+        Content-Type. A JSON Merge Patch (RFC 7396) roda separada sobre addresses e sobre
+        attributes: uma chave com null remove a chave, um objeto mescla recursivamente e
+        qualquer outro valor, array inclusive, substitui. Um campo ausente fica como esta, e
+        addresses null ou attributes null esvazia o campo. external_id nao e campo: 400
+        validation com rule unknown. Um resultado igual ao atual pela igualdade do jsonb (1e2 e
+        100; um corpo {} tambem) responde 200 com o Recipient, sem escrita e sem auditoria;
+        senao, updated_at muda e a linha de auditoria (action update, before e after na forma de
+        leitura) entra na mesma transacao, com o merge sob o lock da linha. A resposta traz o
+        Recipient como gravado, com os numeros na forma do jsonb.
+        Ordem das recusas: 400 validation de forma (JSON malformado, campo desconhecido,
+        addresses ou attributes que nao sao objeto nem null); external_id do caminho fora da
+        regra, 404 sem consultar o banco; 400 validation de campo (rotulo de Address fora do
+        pattern, rule pattern; valor de Address que nao e string nem null, rule type, vazio,
+        rule required, ou com caractere de controle, rule control; attributes do patch com NUL
+        ou numero acima de 100 digitos por extenso, rule nul ou range, como na criacao); 404
+        para Recipient inexistente no Project da chave.
+      security:
+        - bearer: []
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: "#/components/schemas/RecipientPatch"
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RecipientPatch"
+      responses:
+        "200":
+          description: O Recipient alterado, ou o atual quando nada mudou
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RegisteredRecipient"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+    delete:
+      summary: Apaga um Recipient do Project da chave
+      description: |
+        So Project key manage ou admin. Exclusao fisica: o external_id fica livre na hora. As
+        Deliveries continuam no historico, que guarda o external_id como texto. Grava a linha de
+        auditoria (action delete, before na forma de leitura, after null) na mesma transacao.
+        Recipient inexistente no Project da chave, inclusive quando o external_id existe em outro
+        Project ou esta fora da regra: 404.
+      security:
+        - bearer: []
+      responses:
+        "204":
+          description: Apagado
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+  /groups:
+    post:
+      summary: Cria um Group no Project da chave
+      description: |
+        So Project key manage ou admin. Grava a linha de auditoria (action create,
+        resource_type group, resource_id a key, after {key, created_at}) na mesma transacao.
+        key fora do pattern: 400 validation (field key, rule pattern). key que o Project ja tem:
+        409 already-exists; a mesma key em outro Project e aceita. A key e imutavel.
+      security:
+        - bearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [key]
+              properties:
+                key:
+                  type: string
+                  pattern: "^[a-z0-9-]{1,64}$"
+      responses:
+        "201":
+          description: O Group criado
+          headers:
+            Location:
+              description: /v1/groups/{key}
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Group"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "409":
+          $ref: "#/components/responses/Problem"
+    get:
+      summary: Lista os Groups do Project da chave, por key
+      description: |
+        So Project key manage ou admin. Ordem por key asc, byte a byte. Um cursor cuja chave nao
+        e uma key valida: 400 validation.
+      security:
+        - bearer: []
+      parameters:
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/cursor"
+      responses:
+        "200":
+          description: Pagina de Groups
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - properties:
+                      data:
+                        items:
+                          $ref: "#/components/schemas/Group"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+  /groups/{key}:
+    parameters:
+      - $ref: "#/components/parameters/groupKey"
+    get:
+      summary: Le um Group do Project da chave
+      description: |
+        So Project key manage ou admin. Group inexistente no Project da chave, inclusive quando a
+        key existe em outro Project ou esta fora do pattern: 404.
+      security:
+        - bearer: []
+      responses:
+        "200":
+          description: O Group, sem contagem de membros
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Group"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+    delete:
+      summary: Apaga um Group do Project da chave, com os membros
+      description: |
+        So Project key manage ou admin. Exclusao fisica: os membros saem junto, na mesma
+        transacao, e a key fica livre na hora. Grava a linha de auditoria (action delete, before
+        {key, created_at}, after null), que nao lista os membros. Group inexistente no Project
+        da chave: 404.
+      security:
+        - bearer: []
+      responses:
+        "204":
+          description: Apagado
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+  /groups/{key}/members:
+    parameters:
+      - $ref: "#/components/parameters/groupKey"
+    post:
+      summary: Adiciona Recipients cadastrados ao Group, em lote, tudo ou nada
+      description: |
+        So Project key manage ou admin. Ordem das recusas: 400 validation de forma (JSON
+        malformado, campo desconhecido); 404 para Group inexistente no Project da chave, antes de
+        olhar a lista; 400 validation da lista (vazia ou ausente, field external_ids, rule min;
+        acima de 1.000, rule max; um external_id fora da regra, field external_ids[i], rule min,
+        max ou control; repetido, rule unique); 422 unknown-recipients, com missing, quando algum
+        external_id nao tem Recipient cadastrado no Project, e nada e gravado. Adicionar quem ja
+        e membro nao muda nada. Grava uma linha de auditoria por chamada (action add_members,
+        before null, after {"external_ids": [...]} so com os que entraram, em ordem asc), e
+        nenhuma quando nada mudou.
+      security:
+        - bearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MemberList"
+      responses:
+        "204":
+          description: Todos sao membros
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+    delete:
+      summary: Remove Recipients cadastrados do Group, em lote, tudo ou nada
+      description: |
+        So Project key manage ou admin. As recusas e a ordem delas sao as do POST, inclusive o 422
+        unknown-recipients para um external_id sem Recipient cadastrado, sem remover nada.
+        Remover um Recipient cadastrado que nao e membro nao muda nada. Grava uma linha de
+        auditoria por chamada (action remove_members, before {"external_ids": [...]} so com os
+        que sairam, em ordem asc, after null), e nenhuma quando nada mudou.
+      security:
+        - bearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MemberList"
+      responses:
+        "204":
+          description: Nenhum e membro
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+    get:
+      summary: Lista os membros do Group, por external_id
+      description: |
+        So Project key manage ou admin. Ordem por external_id asc, byte a byte. Group inexistente
+        no Project da chave: 404, nunca uma pagina vazia. Um cursor cuja chave nao e um
+        external_id valido: 400 validation.
+      security:
+        - bearer: []
+      parameters:
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/cursor"
+      responses:
+        "200":
+          description: Pagina de membros
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - properties:
+                      data:
+                        items:
+                          type: object
+                          required: [external_id]
+                          properties:
+                            external_id:
+                              type: string
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
   /direct-messages:
     post:
       summary: Publica uma Direct message no Project da chave
@@ -508,8 +903,9 @@ paths:
         required, type (tipo JSON errado), pattern (chave de content fora de ^[a-z0-9-]{1,64}$,
         rotulo de addresses fora de ^[a-z][a-z0-9_]{0,63}$), min e max (content com pelo menos
         1 Channel; to de 1 a 1000; external_id vazio ou acima de 255 caracteres), control
-        (external_id ou Address com caractere de controle), unique (external_id repetido no to), required
-        num Address vazio, external_id em save true sem external_id, e required no Recipient
+        (external_id ou Address com caractere de controle), dot (external_id . ou ..), unique (external_id repetido no to), nul
+        (NUL em alguma chave ou string de to[i].attributes, com ou sem save), required num
+        Address vazio, external_id em save true sem external_id, e required no Recipient
         sem external_id nem addresses. 413 payload-too-large para um body acima de 1 MiB ou um
         objeto carimbado acima de 1 MiB. 500 internal se o broker nao confirma em 5 s, recusa
         ou nao tem rota, ou se o Postgres das Idempotency-Keys esta fora: repetir e seguro para
@@ -833,6 +1229,13 @@ components:
       scheme: bearer
       description: A Instance key (mdi_...) ou uma Project key (mdk_...)
   parameters:
+    groupKey:
+      name: key
+      in: path
+      required: true
+      description: A key do Group; fora do pattern responde 404
+      schema:
+        type: string
     project:
       name: project
       in: path
@@ -896,16 +1299,17 @@ components:
       type: object
       additionalProperties: false
       description: |
-        Tem external_id, addresses ou os dois. Ate recipients-groups, o Address vem so de
-        addresses (sem o rotulo do Channel, a Delivery fica skipped com missing_address; so
-        com external_id, skipped com recipient_not_found), e attributes e save sao validados
-        e ignorados.
+        Tem external_id, addresses ou os dois. Em cada Channel, o Address e o inline no rotulo
+        do Channel, senao o cadastrado do external_id nesse rotulo; sem nenhum, a Delivery fica
+        skipped com missing_address, ou com recipient_not_found se o external_id nao esta
+        cadastrado e nao veio Address inline. Com save, addresses e attributes entram no
+        cadastro por JSON Merge Patch, na primeira volta do worker, sem linha de auditoria.
       properties:
         external_id:
           type: string
           minLength: 1
           maxLength: 255
-          description: Sem caractere de controle; unico no to
+          description: Sem caractere de controle, nem . ou ..; unico no to
         addresses:
           type: object
           description: Por rotulo de Address, o valor, uma string nao vazia e sem caractere de controle
@@ -916,9 +1320,82 @@ components:
             minLength: 1
         attributes:
           type: object
+          description: |
+            Com save, mesclado nos attributes do cadastro; null remove a chave. Um NUL em
+            qualquer chave ou string, com ou sem save, e 400 validation (field to[i].attributes,
+            rule nul), e um numero com mais de 100 digitos escrito por extenso tambem (rule
+            range); o worker recusa os dois do mesmo jeito (rejected-publications).
         save:
           type: boolean
-          description: Exige external_id
+          description: Exige external_id; cadastra ou mescla o Recipient (ver RegisteredRecipient)
+    RegisteredRecipient:
+      type: object
+      description: |
+        Recipient do cadastro do Project, pelo external_id. E tambem o before/after da auditoria.
+        addresses e attributes sao sempre objetos, nunca null.
+      required: [external_id, addresses, attributes, created_at, updated_at]
+      properties:
+        external_id:
+          type: string
+          minLength: 1
+          maxLength: 255
+        addresses:
+          type: object
+          description: Por rotulo de Address, o valor
+          propertyNames:
+            pattern: "^[a-z][a-z0-9_]{0,63}$"
+          additionalProperties:
+            type: string
+            minLength: 1
+        attributes:
+          type: object
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    Group:
+      type: object
+      description: Group do Project, pela key. E tambem o before/after da auditoria de create e delete.
+      required: [key, created_at]
+      properties:
+        key:
+          type: string
+          pattern: "^[a-z0-9-]{1,64}$"
+        created_at:
+          type: string
+          format: date-time
+    MemberList:
+      type: object
+      additionalProperties: false
+      required: [external_ids]
+      properties:
+        external_ids:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+            maxLength: 255
+    RecipientPatch:
+      type: object
+      additionalProperties: false
+      description: JSON Merge Patch de addresses e de attributes; um campo ausente fica como esta
+      properties:
+        addresses:
+          type: [object, "null"]
+          description: null esvazia; dentro, null remove o Address do rotulo
+          propertyNames:
+            pattern: "^[a-z][a-z0-9_]{0,63}$"
+          additionalProperties:
+            type: [string, "null"]
+            minLength: 1
+        attributes:
+          type: [object, "null"]
+          description: null esvazia; dentro, null remove a chave e um objeto mescla
     Channel:
       type: object
       description: |
@@ -1009,7 +1486,7 @@ components:
               format: uuid
         action:
           type: string
-          description: create, revoke, update, delete
+          description: create, revoke, update, delete, add_members, remove_members
         resource_type:
           type: string
         resource_id:
@@ -1104,6 +1581,11 @@ components:
           items:
             type: string
             format: date-time
+        missing:
+          type: array
+          description: So no type unknown-recipients; os external_ids da lista sem Recipient cadastrado, em ordem asc
+          items:
+            type: string
         errors:
           type: array
           description: So nos types validation e invalid-configuration; um erro por campo
@@ -1177,7 +1659,10 @@ components:
               description: null para o Recipient so com Addresses
         address:
           type: [string, "null"]
-          description: O Address usado no envio; null quando a Delivery foi pulada ou falhou antes de ter um
+          description: |
+            O Address usado no envio; null quando a Delivery foi pulada ou falhou antes de ter um.
+            Vem null tambem para uma chave que nao cobre manage (a publish): o Address pode ser o
+            do cadastro de Recipients, que a publish nao le. manage e admin veem o valor.
         status:
           $ref: "#/components/schemas/DeliveryStatus"
         reason:

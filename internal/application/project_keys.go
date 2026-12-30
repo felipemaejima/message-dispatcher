@@ -54,7 +54,7 @@ func (s *ProjectKeys) List(ctx context.Context, project string, afterCreatedAt t
 // actor. A key already revoked keeps its revoked_at and gets no second entry. It
 // returns ports.ErrNotFound when id names no key of project.
 func (s *ProjectKeys) Revoke(ctx context.Context, actor domain.Key, project, id string) error {
-	if !domain.ValidProjectSlug(project) {
+	if !domain.ValidSlug(project) {
 		return ports.ErrNotFound
 	}
 	key, err := s.keys.ProjectKey(ctx, project, id)
@@ -71,7 +71,7 @@ func (s *ProjectKeys) Revoke(ctx context.Context, actor domain.Key, project, id 
 // exists returns ports.ErrNotFound for an unknown Project, without asking the
 // database about a slug out of the rule, which it may not even store (a NUL).
 func (s *ProjectKeys) exists(ctx context.Context, project string) error {
-	if !domain.ValidProjectSlug(project) {
+	if !domain.ValidSlug(project) {
 		return ports.ErrNotFound
 	}
 	_, err := s.projects.Project(ctx, project)

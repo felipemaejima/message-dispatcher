@@ -111,12 +111,13 @@ Uma linha por escrita da API de gestão, gravada **na mesma transação** da esc
 - **Project da linha**: o Project de que a escrita trata. A criação do Project leva o próprio slug; a emissão e a revogação de chave levam o Project da chave. Assim a coluna é `not null`, e o `manage` do Project lê também o que a Instance key fez nele.
 - **Segredos sempre redigidos**: hash de chave, chave em claro e credenciais de Channel nunca entram em `before`/`after`. A Project key aparece como `{id, prefix, scope, created_at, revoked_at}`.
 - **Revogação**: a linha `revoke` leva em `before` a chave ativa e em `after` a mesma chave com o `revoked_at`, que a `application` carimba. Revogar uma chave já revogada não muda nada e **não** grava outra linha; duas revogações concorrentes da mesma chave gravam uma linha só.
-- **Fora da auditoria**: o `save` de Recipient feito por Event e as escritas da CLI `instance-key`.
+- **Fora da auditoria**: o `save` de Recipient feito por Event ou por Direct message ([`recipients-groups`](recipients-groups.md#worker-a-direct-message-com-o-cadastro)), que é escrita do worker (o risco disso está no [ADR 0007](../adr/0007-save-overwrites-registry.md)), e as escritas da CLI `instance-key`.
 - Sem partição e sem retenção: fica fora do `HISTORY_RETENTION_DAYS`.
 - **Transação no adapter**: o port de persistência de cada escrita recebe a entrada de auditoria junto com o dado, e o adapter Postgres grava os dois numa transação. A `application` monta a entrada (ator, ação, recurso, `before`/`after` redigidos), e nenhuma transação atravessa o port.
   - Ordem na transação: o dado primeiro, a linha depois (`audit_log.project` tem chave estrangeira para `projects.slug`). Falhou qualquer uma das duas, nenhuma fica.
   - `before` de uma criação (e `after` de uma remoção) é SQL `NULL`, não o jsonb `null`.
   - Unique violation da chave natural da escrita (aqui, a PK `projects_pkey`, o slug) vira o erro de chave natural repetida do port, que a API responde 409 `already-exists` em qualquer rota. Outra unique violation (colisão de `id` ou de `hash` de chave) continua erro interno, 500.
+  - Desvio, no `PATCH` de Recipient ([`recipients-groups`](recipients-groups.md#merge-sob-lock)): a `application` monta o ator, a ação e o recurso, e o adapter preenche o `before`/`after` com a linha travada e o resultado do merge, porque o merge só é correto sob o lock da linha, e o lock não atravessa o port. No `DELETE` de Recipient, o adapter preenche o `before` com a linha que o `DELETE … RETURNING` apagou. O mesmo vale para os membros em lote de um Group ([`recipients-groups`](recipients-groups.md#membros)): o adapter preenche o `after` (`add_members`) ou o `before` (`remove_members`) com os `external_id` que mudaram sob os locks.
   - O `occurred_at` vem do relógio da API, não do `now()` do Postgres: a `application` carimba a entrada com o mesmo instante que o `after` leva (o `created_at` numa criação, o `revoked_at` numa revogação), e o adapter o grava. Assim o instante que o `after` leva e o `occurred_at` da mesma linha nunca divergem.
 
 ### `GET /v1/audit-log`
@@ -168,7 +169,7 @@ Nenhuma variável nova: o `serve` e o `instance-key` usam o `DATABASE_URL` que `
 | `project` obrigatório no payload, carimbado pela API, e dead-letter de Publication com Project ausente ou inexistente | `direct-message` |
 | Rotas de publicação e de consulta do histórico, com os seus escopos | `direct-message` |
 | Linhas de auditoria de Channels, com as credenciais redigidas | `channels` |
-| Linhas de auditoria de Recipients, Groups, Templates e Flows | `recipients-groups`, `templates`, `flows` |
+| Linhas de auditoria de Templates e Flows | `templates`, `flows` |
 | Rota de webhook fora do Bearer | `delivery-reports` |
 
 Fora do v2: login humano, JWT/OAuth, gestão de Instance keys pela API, leitura da auditoria pela Instance key, emissão de chave pelo `admin`, expiração de chave, renomear ou apagar Project e rate limit da API (fica com o proxy do operador).

@@ -24,11 +24,11 @@ type recipientsRequest struct {
 // post sends body to a route, registered only here, that binds a recipientsRequest.
 func post(body string) *httptest.ResponseRecorder {
 	r := newTestRouter()
-	r.POST("/v1/recipients", handle(func(c *gin.Context) error {
+	r.POST("/v1/test/body", handle(func(c *gin.Context) error {
 		var req recipientsRequest
 		return bind(c, &req)
 	}))
-	return do(r, httptest.NewRequest(http.MethodPost, "/v1/recipients", strings.NewReader(body)))
+	return do(r, httptest.NewRequest(http.MethodPost, "/v1/test/body", strings.NewReader(body)))
 }
 
 func TestIntegratedSystemSendingABodyOver1MiBGets413(t *testing.T) {
@@ -111,11 +111,11 @@ func TestIntegratedSystemBreakingABindingRuleGetsTheFieldByItsJSONPath(t *testin
 
 func TestIntegratedSystemBreakingADomainInvariantGetsTheSameErrorsAsABindingRule(t *testing.T) {
 	r := newTestRouter()
-	r.POST("/v1/recipients", handle(func(*gin.Context) error {
+	r.POST("/v1/test/body", handle(func(*gin.Context) error {
 		return fmt.Errorf("create recipient: %w", domain.FieldErrors{{Field: "to[3].external_id", Rule: "too_long"}, {Rule: "empty"}})
 	}))
 
-	w := do(r, httptest.NewRequest(http.MethodPost, "/v1/recipients", nil))
+	w := do(r, httptest.NewRequest(http.MethodPost, "/v1/test/body", nil))
 
 	if got := validationErrors(t, w); got != `[{"field":"to[3].external_id","rule":"too_long"},{"rule":"empty"}]` {
 		t.Errorf("errors %s, want the domain's field errors", got)
@@ -130,12 +130,12 @@ type hiddenRequest struct {
 
 func TestIntegratedSystemBreakingARuleOnAFieldKeptOutOfJSONGetsItsGoName(t *testing.T) {
 	r := newTestRouter()
-	r.POST("/v1/recipients", handle(func(c *gin.Context) error {
+	r.POST("/v1/test/body", handle(func(c *gin.Context) error {
 		var req hiddenRequest
 		return bind(c, &req)
 	}))
 
-	w := do(r, httptest.NewRequest(http.MethodPost, "/v1/recipients", strings.NewReader(`{}`)))
+	w := do(r, httptest.NewRequest(http.MethodPost, "/v1/test/body", strings.NewReader(`{}`)))
 
 	if got := validationErrors(t, w); got != `[{"field":"Hidden","rule":"required"},{"field":"-","rule":"required"}]` {
 		t.Errorf("errors %s, want Hidden by its Go name and the key \"-\"", got)

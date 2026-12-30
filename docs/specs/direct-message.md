@@ -59,23 +59,18 @@ Uma fila, um objeto JSON, com os campos no nível de cima ([Contrato da fila v2]
 | `content` | objeto indexado pelo nome do Channel, com pelo menos 1 Channel. Cada valor é um objeto, opaco para o core e checado contra o Provider no worker |
 | `to` | de 1 a 1.000 Recipients |
 
-- **Recipient**: tem `external_id`, `addresses` ou os dois. O `external_id` vai até 255 caracteres, sem caractere de controle. As chaves de `addresses` seguem a regra de `address_label` de [`channels`](channels.md#channel) (`^[a-z][a-z0-9_]{0,63}$`), e cada valor é uma string não vazia, sem caractere de controle. `attributes` é um objeto opcional. `save` é booleano e exige `external_id`.
+- **Recipient**: tem `external_id`, `addresses` ou os dois. O `external_id` vai até 255 caracteres, sem caractere de controle, e não é `.` nem `..`. As chaves de `addresses` seguem a regra de `address_label` de [`channels`](channels.md#channel) (`^[a-z][a-z0-9_]{0,63}$`), e cada valor é uma string não vazia, sem caractere de controle. `attributes` é um objeto opcional, sem NUL (`\u0000`) em chave ou string e sem número acima de 100 dígitos escrito por extenso (o [teto dos números](recipients-groups.md#teto-dos-números)), e os números do envelope são lidos com todos os dígitos, sem passar por `float64`. `save` é booleano e exige `external_id`.
 - **O mesmo `external_id` duas vezes no `to`** recusa a Publication inteira.
 - **Chaves de `content`**: seguem a regra de nome de Channel de [`channels`](channels.md#channel) (`^[a-z0-9-]{1,64}$`), pela mesma função de `internal/domain`. **Desvio**: o [Contrato da fila v2](https://github.com/felipemaejima/message-dispatcher/issues/12#issuecomment-8103531761) dava `^[a-z0-9][a-z0-9_-]{0,63}$`, mas a spec `channels`, posterior, fixou o nome do Channel em outra regra. Com duas regras, um Channel `-x` seria criável e nunca roteável, e uma chave `a_b` passaria sem poder existir como Channel.
 - **Tamanho**: até 1 MiB por Publication serializada. Acima disso, dead-letter `too_large`.
 - **Campo desconhecido**: ignorado na fila. Na API, responde 400 (`foundation`).
 - **Uma função só**: a validação estrutural fica em `internal/domain`, chamada pela API e pelo worker. Ela devolve todos os erros de uma vez, na forma `{field, rule}` de `foundation`.
-- **Regras dos erros**: `required` (campo obrigatório ausente ou `null`; Address vazio ou `null`; Recipient sem `external_id` nem `addresses`), `type` (tipo JSON errado, em qualquer campo: `project`, `id` ou `occurred_at` que não é string, Address que não é string; também `null` num campo opcional do Recipient), `pattern` (`project`, chave de `content`, rótulo de Address), `uuid` (`id`), `rfc3339` (`occurred_at`), `min` e `max` (`content` vazio; `to` vazio ou acima de 1.000; `external_id` vazio ou acima de 255 caracteres), `control` (`external_id` ou Address com caractere de controle, que o `text` do Postgres nem aceita no caso do NUL), `unique` (o segundo `external_id` repetido) e `external_id` (`save: true` sem `external_id`). O `field` é o caminho JSON (`to[3].addresses.email`). Na API, o `project` divergente da chave dá `{"field": "project", "rule": "eq"}`, junto com os demais.
+- **Regras dos erros**: `required` (campo obrigatório ausente ou `null`; Address vazio ou `null`; Recipient sem `external_id` nem `addresses`), `type` (tipo JSON errado, em qualquer campo: `project`, `id` ou `occurred_at` que não é string, Address que não é string; também `null` num campo opcional do Recipient), `pattern` (`project`, chave de `content`, rótulo de Address), `uuid` (`id`), `rfc3339` (`occurred_at`), `min` e `max` (`content` vazio; `to` vazio ou acima de 1.000; `external_id` vazio ou acima de 255 caracteres), `control` (`external_id` ou Address com caractere de controle, que o `text` do Postgres nem aceita no caso do NUL), `unique` (o segundo `external_id` repetido), `dot` (`external_id` igual a `.` ou `..`, que não teriam `Location` alcançável no cadastro), `nul` (`to[i].attributes` com NUL em alguma chave ou string, que o `jsonb` não guarda), `range` (`to[i].attributes` com número acima de 100 dígitos por extenso) e `external_id` (`save: true` sem `external_id`). O `field` é o caminho JSON (`to[3].addresses.email`). Na API, o `project` divergente da chave dá `{"field": "project", "rule": "eq"}`, junto com os demais.
 - **`occurred_at` em microssegundos**: é a precisão do `timestamptz`. O valor é truncado para microssegundos ao ler, na fila e na consulta, para que a chave de deduplicação e o `?occurred_at=` casem com o que o Postgres guarda.
 
 ### Interino até `recipients-groups`
 
-O contrato inteiro do Recipient é aceito desde já, mas não há cadastro de Recipients até `recipients-groups`:
-- o Address vem só do `addresses` inline. Um Recipient sem Address inline para o rótulo do Channel tem a Delivery `skipped` com `missing_address`;
-- um Recipient só com `external_id`, sem `addresses`, tem as Deliveries `skipped` com `recipient_not_found`, porque o cadastro ainda está vazio. É o mesmo motivo que ele terá depois de `recipients-groups` quando o `external_id` não estiver cadastrado;
-- `save` e `attributes` são validados e ignorados.
-
-`recipients-groups` liga a busca no cadastro, a precedência do Address inline sobre o cadastrado e o upsert do `save`.
+Encerrado: o cadastro de Recipients, a busca do `external_id`, a precedência do Address inline e o `save` estão em [`recipients-groups`](recipients-groups.md#worker-a-direct-message-com-o-cadastro).
 
 ### Identidade da Delivery
 
@@ -176,15 +171,16 @@ O `work` ganha nesta spec o `pgxpool` e o cache de Channels de [`channels`](chan
 
 Toda rejeição dos passos 1 a 3 passa antes pelo registro em `rejected_publications`: o handler lê o `project` do corpo, se ele é uma string, e confere se o Project existe. Se existe, grava a rejeição pelo `Reject`. Em `malformed` e `too_large`, o corpo não é lido, e não há registro. Um `Reject` que falha devolve `retry(postgres)`. Uma reentrega depois de um `Reject` gravado pode gravar uma segunda linha, porque a tabela não deduplica. `// ponytail: rejeição repetida na reentrega; chave de deduplicação se incomodar.`
 4. **Estado atual**: uma query lê, por (`id`, `occurred_at`), as Deliveries da Publication que já existem. As finais (`sent`, `failed`, `skipped`) são puladas. Se todas são finais, o handler devolve `ack` sem escrever nada.
+   - **4a. `save`**: se a Publication ainda não tem nenhuma Delivery gravada, os Recipients do `to` com `save` vão para o cadastro num upsert só (ver [`recipients-groups`](recipients-groups.md#worker-a-direct-message-com-o-cadastro)). Com Delivery já gravada, o passo é pulado. O passo 1 já recusa um número de `attributes` acima do [teto](recipients-groups.md#teto-dos-números); uma recusa do jsonb que ainda escapasse rejeita a Publication como no passo 1 (`dead_letter(invalid)`, com o registro), e uma pane de Postgres devolve `retry(postgres)`.
 5. **Channels**: o cache resolve os nomes das chaves de `content` numa query só para os que faltam.
-6. **Primeiro toque**, por Recipient × Channel, para cada Delivery ainda não final:
+   - **5a. Recipients**: uma query lê do cadastro os Addresses dos `external_id` do `to` sem Address inline no rótulo de algum Channel resolvido no passo 5. Se todos têm, não há query.
+6. **Primeiro toque**, por Recipient × Channel, para cada Delivery ainda não final. O Recipient e o seu Address seguem a [tabela de `recipients-groups`](recipients-groups.md#worker-a-direct-message-com-o-cadastro): o Address inline no rótulo do Channel, senão o cadastrado nesse rótulo, senão `skipped` com `missing_address` ou `recipient_not_found`. As demais linhas:
 
 | Situação | Delivery | Attempt |
 |---|---|---|
 | Channel inexistente, com credencial ilegível, ou com Provider fora do registro | `failed`, `channel_not_configured` | nenhuma |
 | conteúdo recusado pela checagem do Provider | `failed`, `invalid_content` | nenhuma |
-| Recipient só com `external_id` (interino até `recipients-groups`) | `skipped`, `recipient_not_found` | nenhuma |
-| sem Address inline no rótulo do Channel | `skipped`, `missing_address` | nenhuma |
+| sem Address no rótulo do Channel, pela tabela de `recipients-groups` | `skipped`, `missing_address` ou `recipient_not_found` | nenhuma |
 | `sending` ou `retrying` achada na reentrega com o máximo de Attempts do Provider atual do Channel ou mais (8 por padrão, ver [Máximo de Attempts](delivery-guarantees.md#máximo-de-attempts)) | `failed`, `attempts_exhausted` | nenhuma |
 | as demais | `sending` | uma nova, `sending` |
 
@@ -330,6 +326,7 @@ Todas sob `/v1`, com o cursor e o formato de página de [`foundation`](foundatio
 - **Publication**: `{id, type, occurred_at, received_at, recipient_count, delivery_counts: [{status, reason, count}]}`. As contagens são calculadas sob demanda. `// ponytail: contagem sob demanda; contadores agregados se o S9 pesar.` O [S9](benchmark.md#s8-e-s9) mede: numa Publication de 2M Deliveries, o `GET` leva 141,2 ms de p50 e 171,9 ms de p99, num seq scan paralelo da partição do dia que cresce com as Deliveries da Publication. É relatório, sem regra própria, e o atalho fica ([registro do S9](../benchmarks/2026-12-30-s9.md)).
 - **Delivery**: `{id, publication_id, occurred_at, channel, recipient: {external_id}, address, status, reason, created_at, updated_at}`. Em `GET /deliveries/{id}`, mais `attempts: [{number, started_at, duration_ms, result, provider, provider_message_id, http_status, provider_code, error}]`, por `number`, `[]` numa Delivery sem Attempt.
 - **`null`**: o que a coluna guarda como nulo vem `null` no JSON, nunca omitido: `reason` (inclusive na contagem), `recipient.external_id`, `address` e, na Attempt, `provider_message_id`, `http_status`, `provider_code` e `error`. O `duration_ms` é `null` enquanto a Attempt está `sending`.
+- **`address` e o escopo**: em `GET /publications/{id}/deliveries` e `GET /deliveries/{id}`, o `address` vem `null` para uma chave que não cobre `manage` (a `publish`), mesmo quando a coluna tem valor: a Delivery pode guardar o Address do cadastro, que a `publish` não lê ([`recipients-groups`](recipients-groups.md#worker-a-direct-message-com-o-cadastro)). Vale também para o Address inline. A `manage` e a `admin` veem o valor. O `reason` continua visível, e com ele a diferença entre `recipient_not_found` e `missing_address`, aceita na mesma spec.
 - **`GET /deliveries`**: `from` obrigatório, `to` com padrão "agora", ambos sobre `occurred_at` (`from` ≤ `occurred_at` < `to`, em RFC 3339, como em `GET /audit-log`), e os filtros `status`, `reason`, `channel`, `recipient` (`external_id`) e `publication` (id). Os filtros filtram dentro de (`project`, período), por igualdade, e um valor que nada guarda dá página vazia. Um `publication` que não é UUID, ou um filtro com o caractere NUL ou UTF-8 inválido, que o `text` do Postgres nem aceita, responde 400 `validation`. O item é o da Delivery, sem as Attempts. Não há busca pelo valor do Address. O filtro `flow` chega com `flows`.
 - **`GET /rejected-publications`**: `from` obrigatório e `to`, sobre `received_at` (`from` ≤ `received_at` < `to`, em RFC 3339, como em `GET /audit-log`), sem outros filtros. Item: `{id, received_at, publication_id, reason, errors}`. `publication_id` é `null` quando o `id` não veio, e `errors` é `null` fora de `invalid`. O port só de leitura é o `ports.HistoryReader`, e "`publish`, `manage`" vale para qualquer Project key (o `admin` cobre os dois).
 - Sem `from` onde ele é obrigatório: 400.
@@ -388,7 +385,6 @@ Saem `RESEND_API_KEY` e `EMAIL_FROM`. As variáveis do teste do Resend (`RESEND_
 
 | O quê | Spec dona |
 |---|---|
-| Cadastro de Recipients, busca do `external_id` (`recipient_not_found`), precedência do Address inline e `save` | `recipients-groups` |
 | `type: event`, `POST /v1/events`, `flow_batch`, Flow runs, fila `bulk`, filtro `flow` e colunas de Flow e Template em `deliveries` | `flows` |
 | `delivery_report`, colunas `*_at` e a referência opaca no `Send` | `delivery-reports` |
 | Adapter Redis Streams de `Consumer` e `Publisher` | `redis-broker` |
@@ -409,7 +405,7 @@ Fora do v2: guardar o conteúdo ou o payload, busca pelo valor do Address, reten
   - na API: 400 com `id`, `occurred_at` ou `project` divergente no body, `to: []` com a regra `min` e `to` ausente com `required`, 403 para `manage`, 413 do objeto carimbado acima de 1 MiB, e o objeto publicado igual ao validado;
   - o id da Delivery: igual para a mesma entrada, diferente entre `external_id` `"3"` e a posição 3, e diferente entre Channels;
   - os desfechos do handler: `dead_letter` para cada motivo, `ack` sem escrita quando tudo é final, `retry(postgres)` numa falha de Postgres e numa falha do `Reject`, e a linha de `rejected_publications` só quando o Project existe;
-  - o primeiro toque: `channel_not_configured`, `invalid_content` (campo desconhecido, obrigatório ausente, valor não string), `missing_address`, `recipient_not_found` para o Recipient só com `external_id`, e CR/LF removidos de um campo `line`;
+  - o primeiro toque: `channel_not_configured`, `invalid_content` (campo desconhecido, obrigatório ausente, valor não string), `missing_address`, `recipient_not_found` para o Recipient só com `external_id` (não cadastrado, desde [`recipients-groups`](recipients-groups.md#worker-a-direct-message-com-o-cadastro)), e CR/LF removidos de um campo `line`;
   - a classificação: `permanent` vira `provider_rejected`, `transient` e `rate_limited` viram `retrying` com Attempts restantes e `attempts_exhausted` na última, e um erro qualquer conta como `transient`; no Resend, 409 é `transient` e um 2xx sem `id` é sucesso;
   - a reentrega: Delivery final pulada, `sending` ou `retrying` abaixo do máximo de Attempts reenviada com a Attempt seguinte, `sending` ou `retrying` com o máximo de Attempts do Provider atual do Channel (8 por padrão) vira `attempts_exhausted`;
   - a janela de `occurred_at` nos dois limites;

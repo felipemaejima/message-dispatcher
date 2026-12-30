@@ -27,7 +27,7 @@ func (s *Projects) List(ctx context.Context, after string, limit int) ([]domain.
 // domain.FieldErrors for a slug out of the rule and ports.ErrAlreadyExists for a
 // slug taken.
 func (s *Projects) Create(ctx context.Context, actor domain.Key, slug string) (domain.Project, error) {
-	if !domain.ValidProjectSlug(slug) {
+	if !domain.ValidSlug(slug) {
 		return domain.Project{}, domain.FieldErrors{{Field: "slug", Rule: "pattern"}}
 	}
 	project := domain.Project{Slug: slug, CreatedAt: now()}
