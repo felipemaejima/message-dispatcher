@@ -883,7 +883,7 @@ func TestSystemPublishingToAChannelWithoutRateLimitHasItsDeliveriesSentWithoutWa
 	})
 }
 
-func TestSystemPublishingManyPublicationsAtOnceHasAChannelsProviderCalledAtMostChannelSlotsAtATime(t *testing.T) {
+func TestSystemPublishingMorePublicationsAtOnceThanAChannelTakesHasTheRestWaitForAFreeProviderCallAndAllSent(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorker()
 		var mu sync.Mutex

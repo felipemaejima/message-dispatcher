@@ -1,15 +1,35 @@
-// Setup e summary comuns aos cenarios (docs/specs/benchmark.md). Roda na rede do projeto dispatcher-bench.
+// Setup, POST e summary comuns aos cenarios (docs/specs/benchmark.md). Roda na rede do projeto dispatcher-bench.
 import http from 'k6/http';
+import { check } from 'k6';
 
 export const API = 'http://api:8080/v1';
 
-function call(method, path, key, body) {
-  const res = http.request(method, API + path, JSON.stringify(body), {
+export const summaryTrendStats = ['avg', 'min', 'med', 'max', 'p(90)', 'p(95)', 'p(99)'];
+
+// post cria um recurso pela API e devolve o JSON do 201; outro status aborta o setup.
+function post(path, key, body) {
+  const res = http.post(API + path, JSON.stringify(body), {
     headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
   });
-  if (res.status !== 201) throw new Error(`${method} ${path}: ${res.status} ${res.body}`);
+  if (res.status !== 201) throw new Error(`POST ${path}: ${res.status} ${res.body}`);
   return res.json();
 }
+
+// postDirectMessage manda o body a POST /v1/direct-messages com a Project key e confere o 202 no check accepted.
+// headers soma cabecalhos aos de sempre; o resto vai como params do k6 (tags).
+export function postDirectMessage(key, body, { headers = {}, ...params } = {}) {
+  const res = http.post(`${API}/direct-messages`, body, {
+    ...params,
+    headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', ...headers },
+  });
+  check(res, { accepted: (r) => r.status === 202 });
+}
+
+// metricValues devolve os values de uma metrica do summary, {} sem ela.
+export const metricValues = (data, name) => (data.metrics[name] || {}).values || {};
+
+// checksPassed devolve os checks que passaram, 0 sem nenhum.
+export const checksPassed = (data) => metricValues(data, 'checks').passes || 0;
 
 // Os Channels fake de cada cenario (S), com address_label email: nome, settings e rate_limit. Fora do mapa, o
 // Channel fake do perfil de referencia: latency 100, jitter 50, error 0, sem rate_limit.
@@ -24,11 +44,11 @@ const scenarioChannels = {
 // Devolve a Project key e os nomes dos Channels.
 export function setupBench() {
   const instanceKey = __ENV.INSTANCE_KEY;
-  call('POST', '/projects', instanceKey, { slug: 'bench' });
-  const { key } = call('POST', '/projects/bench/keys', instanceKey, { scope: 'admin' });
+  post('/projects', instanceKey, { slug: 'bench' });
+  const { key } = post('/projects/bench/keys', instanceKey, { scope: 'admin' });
   const channels = scenarioChannels[__ENV.S] || [{ name: 'fake' }];
   for (const { name, settings = reference, rate_limit = null } of channels) {
-    call('POST', '/channels', key, { name, provider: 'fake', address_label: 'email', settings, rate_limit });
+    post('/channels', key, { name, provider: 'fake', address_label: 'email', settings, rate_limit });
   }
   return { key, channels: channels.map((c) => c.name) };
 }

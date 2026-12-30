@@ -1,8 +1,6 @@
 // S8, o Postgres sob carga longa (docs/specs/benchmark.md, S8 e S9): o S2 com um Idempotency-Key novo em cada POST.
 // TICK_AT (epoch ms) e o primeiro tick do job do worker: a tag tick e yes no minuto que comeca nele.
-import http from 'k6/http';
-import { check } from 'k6';
-import { API } from './lib.js';
+import { metricValues, postDirectMessage } from './lib.js';
 import { options as s2, body, handleSummary as s2Summary } from './s2.js';
 
 export { setup } from './s2.js';
@@ -23,18 +21,13 @@ export default function (data) {
   const m = Math.floor((Date.now() - tickAt) / 60000);
   const tags = { tick: m === 0 ? 'yes' : 'no' };
   if (m >= 0 && m < 10) tags.tick_min = String(m);
-  const res = http.post(`${API}/direct-messages`, body, {
-    headers: { Authorization: `Bearer ${data.key}`, 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
-    tags,
-  });
-  check(res, { accepted: (r) => r.status === 202 });
+  postDirectMessage(data.key, body, { headers: { 'Idempotency-Key': crypto.randomUUID() }, tags });
 }
 
 // O k6.txt do S2 mais o p99 da API no minuto do tick, no resto do patamar e em cada um dos 10 minutos desde o tick.
 export function handleSummary(data) {
   const out = s2Summary(data);
-  const values = (name) => (data.metrics[name] || {}).values || {};
-  const ms = (tag) => (values(reqs(tag)).count > 0 ? values(p99(tag))['p(99)'].toFixed(1) : '');
+  const ms = (tag) => (metricValues(data, reqs(tag)).count > 0 ? metricValues(data, p99(tag))['p(99)'].toFixed(1) : '');
   out[`${__ENV.OUT}/k6.txt`] += `tick_p99_ms=${ms('tick:yes')}\nrest_p99_ms=${ms('tick:no')}\n` +
     `tick_min_p99_ms=${minutes.map((t) => ms(t) || '-').join(' ')}\n`;
   return out;

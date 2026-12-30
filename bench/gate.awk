@@ -1,4 +1,5 @@
 # Veredito do gate (docs/specs/benchmark.md, Criterio do gate), por rodada e na mediana das validas.
+# Com menos de 3 validas, a linha gate: sai inconclusiva: o gate vale na mediana de 3.
 #   awk -v rate=<RATE> -f bench/gate.awk rows
 # rows: n valid sent sent_per_s ready_max dropped p99_ms api_p99_ms accepted, com - no valor ausente.
 # O teste: bash bench/gate_test.sh
@@ -35,7 +36,7 @@ BEGIN {
 }
 
 {
-  rows++; valid[rows] = $2 == "yes"
+  rows++; valid[rows] = $2 == "yes"; nvalid += valid[rows]
   for (c = 1; c <= 8; c++) { v[rows, c] = $c; f[c] = $c }
   print line(f)
 }
@@ -45,5 +46,6 @@ END {
   for (c = 3; c <= 8; c++) f[c] = median(c)
   print line(f)
   for (c = 4; c <= 8; c++) if (verdict(c, f[c]) == "fail") bad = bad (bad ? " " : "") name[c - 3]
-  print bad ? "gate: reprovado (" bad ")" : "gate: aprovado"
+  if (nvalid < 3) printf "gate: inconclusivo (%d rodada(s) valida(s); o gate vale na mediana de 3)\n", nvalid
+  else print bad ? "gate: reprovado (" bad ")" : "gate: aprovado"
 }

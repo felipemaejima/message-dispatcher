@@ -192,7 +192,7 @@ O Go continua em container `golang:1.27`, sem nada além de Docker no host.
 | `make down` | derruba o ambiente |
 | `make logs` | acompanha os logs dos serviços |
 | `make migrate` | roda o serviço `migrate` (`run --rm`) |
-| `make test` | testes unitários (`-short -race`, sem rede) |
+| `make test` | testes unitários (`-short -race`, sem rede), e os testes dos scripts do bench (`bench/*_test.sh`, bash e awk no host) desde [`benchmark`](benchmark.md) |
 | `make test-integration` | testes de integração dos adapters, rodados na rede do Compose, com o `.env`, se existir, e as URLs que o `compose.yml` monta (as do `.env`, se definidas), para que nenhum teste pule por URL vazia |
 | `make vet`, `make tidy`, `make build`, `make shell`, `make clean` | como hoje |
 | `make ci` | tudo o que o job `check` roda, na mesma ordem (ver [CI](#ci)) |
