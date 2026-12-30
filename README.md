@@ -871,7 +871,7 @@ make bench S=s5                                  # 3 Channels por Publication, d
 make bench S=s6                                  # o S2 com 10% de erro: o custo do retry
 make bench S=s7                                  # chegada acima do rate limit, depois a drenagem
 make bench S=s1 INDEXES=pk                       # o S1 sem os três índices secundários de deliveries (o custo deles)
-make bench S=s8 RATE=1537                        # o Postgres sob carga longa, a 90% do teto do S1 (uns 95 min por rodada)
+make bench S=s8 RATE=900                         # o Postgres sob carga longa, a 90% da taxa do gate (uns 95 min por rodada)
 make bench S=s9                                  # as contagens de GET /v1/publications/{id} com 2M Deliveries
 ```
 
@@ -884,7 +884,7 @@ make bench S=s9                                  # as contagens de GET /v1/publi
 | `RUNS` | 3 | rodadas, cada uma do zero; vale a mediana das válidas |
 | `PRELOAD` | 300.000 × `WORKERS`, 100.000 × `WORKERS` no S5 (2.000 × `WORKERS` no `1m`, que o S5 recusa) | Publications pré-carregadas, nos cenários de drenagem |
 | `PAYLOAD` | `1k` | o tamanho do `content`: `1k`, `64k` ou `1m` |
-| `RATE` | 1.000 no S2 e no S6, 200 no S7; obrigatório no S8 | Deliveries/s, nos cenários de chegada (no S7, `RATE`/100 Publications/s de 100 Recipients). No S8, 90% do teto do S1, e a semente tem `RATE` × 86.400 chaves |
+| `RATE` | 1.000 no S2 e no S6, 200 no S7; obrigatório no S8 | Deliveries/s, nos cenários de chegada (no S7, `RATE`/100 Publications/s de 100 Recipients). No S8, 90% da taxa do gate (900), e a semente tem `RATE` × 86.400 chaves |
 | `WARMUP` / `PLATEAU` | 120 / 600 (480 / 600 no S6, 120 / 3.900 no S8) | segundos de aquecimento e de patamar do S2, do S6 e do S8; no S7, `PLATEAU` é a duração da chegada, sem aquecimento. Outros valores só encurtam um smoke, e o `summary.txt` avisa |
 | `INDEXES` | `all` | `pk` apaga os três índices secundários de `deliveries` depois do `migrate`, para medir o custo deles na inserção (no S1) |
 
