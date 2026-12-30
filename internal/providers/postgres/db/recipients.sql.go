@@ -178,7 +178,8 @@ type LockRecipientsParams struct {
 }
 
 // The save merges under these locks, taken in byte order (external_id is
-// COLLATE "C"), so two saves never deadlock. One deleted meanwhile is absent.
+// COLLATE "C"), so two saves never deadlock. One deleted meanwhile is absent,
+// and the adapter fails the save, to be retried.
 func (q *Queries) LockRecipients(ctx context.Context, arg LockRecipientsParams) ([]Recipient, error) {
 	rows, err := q.db.Query(ctx, lockRecipients, arg.Project, arg.ExternalIds)
 	if err != nil {

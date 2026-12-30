@@ -341,6 +341,49 @@ func TestSavesAndAPatchOnTheSameRecipientsAtOnceLoseNoWriteAndNeverDeadlock(t *t
 	}
 }
 
+func TestSaveWhoseRecipientIsDeletedInTheMiddleFailsToBeRetriedInsteadOfDroppingIt(t *testing.T) {
+	recipients, pool := recipientsOn(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	created(t, recipients, "acme", "a", "x")
+	holder, err := pool.Begin(ctx) // holds a, so the save stops between its insert and its locks
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(ctx)
+	if _, err := holder.Exec(ctx, `SELECT 1 FROM recipients WHERE project = 'acme' AND external_id = 'a' FOR UPDATE`); err != nil {
+		t.Fatal(err)
+	}
+	patches := map[string]domain.RecipientPatch{}
+	for _, id := range []string{"a", "x"} {
+		attributes := map[string]any{"saved": true}
+		patches[id] = domain.RecipientPatch{Attributes: &attributes}
+	}
+	saved := make(chan error, 1)
+	go func() { saved <- recipients.SaveRecipients(ctx, "acme", patches, time.Now().UTC().Truncate(time.Microsecond)) }()
+	for waiting := 0; waiting == 0; time.Sleep(10 * time.Millisecond) {
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_locks WHERE NOT granted`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM recipients WHERE project = 'acme' AND external_id = 'x'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	err = <-saved
+
+	var unstorable domain.FieldErrors
+	if err == nil || errors.As(err, &unstorable) {
+		t.Errorf("erro %v, quer um erro comum, que o worker repete: x sumiria do save calado", err)
+	}
+	if got, _ := recipients.Recipient(ctx, "acme", "a"); got.Attributes["saved"] != nil {
+		t.Errorf("a: attributes %v, quer nada gravado", got.Attributes)
+	}
+}
+
 func TestSaveOfAttributesJSONBCannotStoreGetsTheFieldErrorAndWritesNothing(t *testing.T) {
 	recipients, _ := recipientsOn(t)
 	ctx := context.Background()

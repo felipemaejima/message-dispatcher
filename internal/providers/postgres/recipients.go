@@ -137,6 +137,8 @@ func (r *Recipients) DeleteRecipient(ctx context.Context, project, externalID st
 
 // SaveRecipients is one transaction: the missing rows created empty, the
 // locks of all in byte order, the merges and one UPDATE of those that changed.
+// One deleted between the insert and the locks fails the save, to be retried:
+// redone, it is created again, instead of dropped without a word.
 func (r *Recipients) SaveRecipients(ctx context.Context, project string, patches map[string]domain.RecipientPatch, at time.Time) error {
 	ids := slices.Sorted(maps.Keys(patches)) // byte order, as external_id's COLLATE "C"
 	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
@@ -148,8 +150,11 @@ func (r *Recipients) SaveRecipients(ctx context.Context, project string, patches
 		if err != nil {
 			return err
 		}
+		if len(rows) < len(ids) { // a redo here, holding locks, could deadlock with another save
+			return errDeletedDuringSave
+		}
 		update := db.UpdateRecipientsParams{Project: project, UpdatedAt: timestamptz(at)}
-		for _, row := range rows { // one deleted meanwhile is not among them
+		for _, row := range rows {
 			current, err := recipientOf(row, nil)
 			if err != nil {
 				return err
@@ -173,6 +178,8 @@ func (r *Recipients) SaveRecipients(ctx context.Context, project string, patches
 	})
 	return unstorable(err)
 }
+
+var errDeletedDuringSave = errors.New("a recipient was deleted during the save")
 
 func (r *Recipients) RecipientAddresses(ctx context.Context, project string, externalIDs []string) (map[string]map[string]string, error) {
 	rows, err := db.New(r.pool).RecipientAddresses(ctx, db.RecipientAddressesParams{Project: project, ExternalIds: externalIDs})

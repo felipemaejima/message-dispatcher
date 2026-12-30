@@ -36,7 +36,8 @@ type Recipients interface {
 	// missing, and merges each patch into its Recipient under the rows' locks, by
 	// domain.RegisteredRecipient.Patched at at. A result equal to the current, as
 	// the store compares it, writes nothing. It returns domain.FieldErrors when
-	// the store cannot hold an attributes, and then writes nothing.
+	// the store cannot hold an attributes, and another error, to be retried, when
+	// a Recipient is deleted in the middle; either way it writes nothing.
 	SaveRecipients(ctx context.Context, project string, patches map[string]domain.RecipientPatch, at time.Time) error
 	// RecipientAddresses returns the Addresses of each Recipient of project among
 	// externalIDs, by external_id, in one query: one not registered has no key.

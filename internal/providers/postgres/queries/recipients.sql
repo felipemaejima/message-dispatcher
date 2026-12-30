@@ -50,7 +50,8 @@ ON CONFLICT DO NOTHING;
 
 -- name: LockRecipients :many
 -- The save merges under these locks, taken in byte order (external_id is
--- COLLATE "C"), so two saves never deadlock. One deleted meanwhile is absent.
+-- COLLATE "C"), so two saves never deadlock. One deleted meanwhile is absent,
+-- and the adapter fails the save, to be retried.
 SELECT project, external_id, addresses, attributes, created_at, updated_at
 FROM recipients
 WHERE project = sqlc.arg(project) AND external_id = ANY (sqlc.arg(external_ids)::text[])
