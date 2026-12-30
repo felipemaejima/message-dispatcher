@@ -122,7 +122,7 @@ Esta seção é entregue como funções de `internal/domain` e um cache em `inte
 
 ### Dados do template
 
-`domain.TemplateData(data, recipient)` monta o único formato que um template enxerga:
+`domain.TemplateData(data, recipient)` monta o único formato que um template enxerga. O `recipient` é um `domain.TemplateRecipient{ExternalID, Addresses, Attributes}`, já com a regra de Address e a mescla dos `attributes` que `flows` aplica no lote:
 
 ```json
 {"data": {…},
@@ -145,13 +145,15 @@ Esta seção é entregue como funções de `internal/domain` e um cache em `inte
   | `{{printf "%.2f" .data.price}}` com 19.9 | `19.90` | `%!f(…)` | `19.90` |
 
   Um inteiro acima de `int64` cai para `float64`. `printf "%.2f"` sobre um valor inteiro dá `%!f(int64=…)`, o que o autor vê no próprio teste.
+- **Cópia**: o `TemplateData` monta mapas e listas novos e não muda o `data` nem os `attributes` que recebe, porque o `data` é decodificado uma vez por lote e serve a todos os Recipients.
 
 ### `Render`
 
 `CompiledContent.Render(data)` executa cada campo do conteúdo e devolve `map[string]string`:
 - **Saída**: um writer com teto de **1 MiB** por campo. Estourar interrompe a execução com erro.
 - **`line`**: CR e LF removidos depois de renderizar, contra injeção de cabeçalho, como a Direct message já faz ([`direct-message`](direct-message.md#checagem-do-conteúdo)).
-- **Erro**: uma chave ausente (pelo `missingkey=error`), o teto estourado ou qualquer outro erro de execução devolvem `domain.ErrRender`. `flows` o grava como `failed` com `render_failed`, sem retry: é a classe de falha definitiva do [ADR 0004](../adr/0004-application-owned-retry.md).
+- **`range` sobre número**: desde o Go 1.22, o `range` itera um inteiro, e os números inteiros dos dados viram `int64`. Sem guarda, `{{range .data.n}}{{end}}` com `n` enorme giraria sem saída, sem tocar o teto de 1 MiB nem o [teto de elementos](#teto-de-elementos). O compilador põe no pipeline de cada `range`, depois das regras estruturais e como as tampas do Outlook, uma função interna que a fonte do autor não alcança e que recusa um número: `ErrRender`.
+- **Erro**: uma chave ausente (pelo `missingkey=error`), o teto estourado, um `range` sobre número ou qualquer outro erro de execução devolvem `domain.ErrRender`, sem a mensagem do motor, que traz valores dos dados. `flows` o grava como `failed` com `render_failed`, sem retry: é a classe de falha definitiva do [ADR 0004](../adr/0004-application-owned-retry.md).
 - **Valor opcional**: `{{with index .data "x"}}…{{end}}`. O `index` de uma chave ausente devolve o valor zero, sem erro, e o `with` pula o bloco. Renderizar vazio por padrão foi rejeitado, porque no `map[string]any` uma chave ausente sairia como `<no value>`.
 - O teto de 1 MiB é constante de `internal/domain`.
 

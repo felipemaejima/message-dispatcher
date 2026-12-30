@@ -58,6 +58,7 @@ message-dispatcher/
 │   │   ├── instance_keys.go                # Cria, lista e revoga Instance keys
 │   │   ├── project_keys.go                 # Emite, lista e revoga Project keys (com a linha de auditoria)
 │   │   ├── projects.go                     # Cria (com a linha de auditoria) e lista os Projects
+│   │   ├── template_cache.go               # Cache de versões compiladas, por Channel e Provider (sem chamador até os Flows)
 │   │   └── templates.go                    # Cria, versiona e apaga (soft delete) os Templates, compilando cada conteúdo
 │   ├── domain/
 │   │   ├── audit.go                        # Entrada e item da auditoria, e o ator de uma escrita
@@ -69,7 +70,7 @@ message-dispatcher/
 │   │   ├── project.go                      # Project e a regra do slug
 │   │   ├── provider.go                     # Campos que um Provider declara, a checagem declarativa e a do conteúdo
 │   │   ├── publication.go                  # Envelope v2, validação da Direct message e motivos de dead-letter
-│   │   └── template.go                     # Versão de Template, o schema required e a compilação (CompileContent)
+│   │   └── template.go                     # Versão de Template, o schema required, a compilação, os dados e a renderização
 │   ├── ports/
 │   │   ├── audit_log.go                    # Interface: leitura da auditoria
 │   │   ├── channels.go                     # Interface: persistência dos Channels
@@ -432,8 +433,8 @@ curl -X DELETE -H "Authorization: Bearer $project_key" localhost:8080/v1/templat
   apagado.
 - **`required`**: lista opcional de caminhos que a versão exige nos dados (`data.<k>`,
   `data.a.b`, `recipient.external_id`, `recipient.attributes.<k>`,
-  `recipient.addresses.<rótulo>`). A API só confere a forma; o que acontece no envio chega com
-  os Flows.
+  `recipient.addresses.<rótulo>`). A API só confere a forma, não os dados (ver
+  [Dados e envio](#dados-e-envio)).
 - **Erros**: `key` fora de `^[a-z0-9-]{1,64}$`, `content` vazio, nome de Channel fora da regra,
   fonte que não é string ou com NUL, caminho do `required` fora da forma ou repetido, ou a
   `key` no corpo do `PUT`: 400 `validation`. `key` de um Template não apagado do Project: 409
@@ -456,6 +457,38 @@ o caminho (`content.email.html`) e a regra:
 As mensagens do compilador dos erros `syntax` e `escape` vêm no `detail`, uma por linha, com o
 caminho do campo. Todo template roda com `missingkey=error`. Para um valor opcional, use
 `{{with index .data "x"}}…{{end}}`.
+
+#### Dados e envio
+
+O que segue vale quando os Flows enviarem por um Template (spec futura); a renderização já
+existe e é provada pelos testes unitários. Um template enxerga só:
+
+```json
+{"data": {…},
+ "recipient": {"external_id": "u1", "attributes": {…}, "addresses": {"email": "a@b.com"}}}
+```
+
+- **`.data`**: o `data` do Event, inteiro.
+- **`.recipient.attributes`** e **`.recipient.addresses`** (por rótulo,
+  `{{.recipient.addresses.email}}`): sempre presentes, mesmo vazios.
+  **`.recipient.external_id`**: só quando o Recipient tem um.
+- **Números**: um inteiro que cabe em `int64` chega como inteiro (`{{.data.id}}` com `1234567`
+  sai `1234567`, `{{if .data.zero}}` com `0` é falso, `{{eq .data.n 3}}` funciona), e o resto
+  como decimal (`{{printf "%.2f" .data.price}}` com `19.9` sai `19.90`; sobre um inteiro dá
+  `%!f(int64=…)`).
+- **Valor opcional**: com `missingkey=error`, uma chave ausente falha a renderização. Use
+  `{{with index .data "x"}}…{{end}}`: o `index` de uma chave ausente devolve vazio, e o `with`
+  pula o bloco.
+- **Falha de renderização**: uma chave ausente, mais de 1 MiB de saída num campo, um `range`
+  sobre um número (`{{range .data.n}}`) ou outro erro de execução. A Delivery fica `failed`
+  com `render_failed`, sem retry e sem Attempt.
+- **Campos `line`** (o `subject`): CR e LF saem depois de renderizar, como na Direct message.
+- **`required` no envio**: falta um caminho quando um segmento não existe, quando o valor é
+  `null` ou quando um segmento do meio não é objeto; uma string vazia conta como presente. Se
+  falta um caminho `data.*`, o Flow não envia nada e o seu run fica `blocked`; se falta um
+  `recipient.*`, só a Delivery daquele Recipient fica `skipped` com `missing_data`.
+- O worker compila cada versão uma vez por Channel e Provider e guarda o resultado em
+  memória: um Channel repontado para outro Provider recompila e confere o conteúdo de novo.
 
 **Comentários condicionais do Outlook**: o `html/template` remove todo comentário HTML, mas no
 campo `html` as tampas `<!--[if …]>` (opcionalmente com `<!-->` logo depois) e `<![endif]-->`

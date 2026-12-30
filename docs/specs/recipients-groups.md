@@ -220,7 +220,7 @@ Nenhuma variável nova.
 |---|---|
 | `save` do Event na expansão, o `to` do Event, a audiência paginada dos Groups do Flow e a deduplicação de `to` ∪ Groups | `flows` |
 | 409 (extensão `flows`) ao apagar um Group citado por um Flow, e 422 para um Flow com Group inexistente | `flows` |
-| `.recipient.attributes` e `.recipient.addresses` na renderização, e o `missing_data` | `templates` e `flows` |
+| A leitura de `.recipient.attributes` e `.recipient.addresses` no lote, para os [Dados do template](templates.md#dados-do-template), e o `missing_data` | `flows` |
 | Como o S4 cadastra os 100k Recipients antes dos membros do Group | `benchmark` |
 
 Fora do v2: opt-out e preferências do Recipient, segmento por regra, contagem de membros, filtro ou busca na listagem de Recipients, rota de criação de Recipients em lote (o caminho em lote é o `save`), vários device tokens por rótulo (push) e um teto próprio para `attributes`.

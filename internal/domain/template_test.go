@@ -1,6 +1,8 @@
 package domain
 
 import (
+	"encoding/json"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -42,6 +44,7 @@ func TestProjectRegisteringATemplateTheEngineRefusesSeesTheFieldAndTheRule(t *te
 		strings.Repeat("a", 64<<10+1):                      "too_large",
 		`{{.data.name`:                                     "syntax",
 		`{{lower .data.name}}`:                             "syntax",
+		`{{rangeGuard .data.n}}`:                           "syntax", // the internal function the compiler adds
 		`{{define "x"}}oi{{end}}`:                          "forbidden",
 		`{{block "x" .}}oi{{end}}`:                         "forbidden",
 		`{{template "x"}}`:                                 "forbidden",
@@ -162,5 +165,131 @@ func TestProjectDeclaringTheDataATemplateRequiresSeesEachPathOutOfTheRuleOrRepea
 		{"required[10]", "pattern"}, {"required[11]", "pattern"}, {"required[12]", "pattern"}, {"required[13]", "pattern"}, {"required[14]", "pattern"}}
 	if !reflect.DeepEqual(rules(got), want) {
 		t.Errorf("got %v, want %v", rules(got), want)
+	}
+}
+
+// render compiles content against mailContent and renders it on the template
+// data of data and recipient.
+func render(t *testing.T, content map[string]string, data map[string]any, recipient TemplateRecipient) (map[string]string, error) {
+	t.Helper()
+	compiled, errs := CompileContent(content, mailContent)
+	if errs != nil {
+		t.Fatalf("%q: got %v, want it compiled", content, errs)
+	}
+	return compiled.Render(TemplateData(data, recipient))
+}
+
+func TestRecipientGetsTheEventDataAndTheirOwnExternalIDAttributesAndAddresses(t *testing.T) {
+	got, err := render(t, map[string]string{
+		"subject": "Pedido {{.data.order_id}}",
+		"html":    "<p>{{.recipient.attributes.first_name}} {{.recipient.external_id}}</p>",
+		"text":    "{{.recipient.addresses.email}}",
+	}, map[string]any{"order_id": "A1"}, TemplateRecipient{
+		ExternalID: "u1", Attributes: map[string]any{"first_name": "Ana"}, Addresses: map[string]string{"email": "a@b.com"},
+	})
+
+	want := map[string]string{"subject": "Pedido A1", "html": "<p>Ana u1</p>", "text": "a@b.com"}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("got %q, %v; want %q", got, err, want)
+	}
+}
+
+func TestRecipientWithoutExternalIDOrAttributesStillHasAttributesAndAddresses(t *testing.T) {
+	data := TemplateData(map[string]any{}, TemplateRecipient{})
+
+	want := map[string]any{"data": map[string]any{}, "recipient": map[string]any{"attributes": map[string]any{}, "addresses": map[string]any{}}}
+	if !reflect.DeepEqual(data, want) {
+		t.Errorf("got %v, want %v", data, want)
+	}
+}
+
+func TestRecipientIsNotSentAContentWhoseDataLacksAKeyOrWhoseOutputPassesTheCap(t *testing.T) {
+	for name, html := range map[string]string{
+		"missing key":  "{{.data.absent}}",
+		"over the cap": `{{range .data.items}}{{$.data.chunk}}{{end}}`,
+	} {
+		chunk := strings.Repeat("x", 1<<10)
+		items := make([]any, MaxRenderedField/len(chunk)+1)
+		data := map[string]any{"chunk": chunk, "items": items}
+
+		if _, err := render(t, map[string]string{"subject": "s", "html": html}, data, TemplateRecipient{}); !errors.Is(err, ErrRender) {
+			t.Errorf("%s: got %v, want ErrRender", name, err)
+		}
+	}
+}
+
+func TestRecipientGetsAContentOfExactlyTheCap(t *testing.T) {
+	data := map[string]any{"chunk": strings.Repeat("x", MaxRenderedField)}
+
+	got, err := render(t, map[string]string{"subject": "s", "text": "{{.data.chunk}}", "html": "h"}, data, TemplateRecipient{})
+	if err != nil || len(got["text"]) != MaxRenderedField {
+		t.Errorf("got %d bytes, %v; want %d", len(got["text"]), err, MaxRenderedField)
+	}
+}
+
+func TestRecipientGetsALineFieldWithoutLineBreaksAndAnHTMLFieldEscaped(t *testing.T) {
+	data := map[string]any{"name": "Ana\r\nBcc: x", "bold": "<b>x</b>", "link": "javascript:alert(1)"}
+
+	got, err := render(t, map[string]string{
+		"subject": "Oi {{.data.name}}",
+		"html":    `<p>{{.data.bold}}</p><a href="{{.data.link}}">a</a>`,
+		"text":    "{{.data.name}}",
+	}, data, TemplateRecipient{})
+
+	want := map[string]string{"subject": "Oi AnaBcc: x", "html": `<p>&lt;b&gt;x&lt;/b&gt;</p><a href="#ZgotmplZ">a</a>`, "text": "Ana\r\nBcc: x"}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("got %q, %v; want %q", got, err, want)
+	}
+}
+
+func TestRecipientSeesTheNumbersOfTheDataAsThePublisherWroteThem(t *testing.T) {
+	var data map[string]any
+	d := json.NewDecoder(strings.NewReader(`{"id": 1234567, "big": 12345678901234567, "huge": 123456789012345678901234567890,
+		"zero": 0, "n": 3, "a": 9, "b": 100, "price": 19.9, "list": [{"n": 2}]}`))
+	d.UseNumber()
+	if err := d.Decode(&data); err != nil {
+		t.Fatal(err)
+	}
+
+	for text, want := range map[string]string{
+		"{{.data.id}}":                           "1234567",
+		"{{.data.big}}":                          "12345678901234567",
+		"{{.data.huge}}":                         "1.2345678901234568e+29",
+		"{{if .data.zero}}yes{{else}}no{{end}}":  "no",
+		"{{eq .data.n 3}}":                       "true",
+		"{{gt .data.a .data.b}}":                 "false",
+		`{{printf "%.2f" .data.price}}`:          "19.90",
+		"{{range .data.list}}{{eq .n 2}}{{end}}": "true",
+	} {
+		got, err := render(t, map[string]string{"subject": "s", "html": "h", "text": text}, data, TemplateRecipient{})
+		if err != nil || got["text"] != want {
+			t.Errorf("%s: got %q, %v; want %q", text, got["text"], err, want)
+		}
+	}
+}
+
+func TestRecipientIsNotSentAContentThatRangesOverANumberOfTheData(t *testing.T) {
+	data := map[string]any{"n": json.Number("3"), "list": []any{json.Number("3")}}
+	for _, content := range []map[string]string{
+		{"subject": "s", "html": "{{range .data.n}}{{end}}"},
+		{"subject": "s", "html": "h", "text": "{{range .data.list}}{{range .}}x{{end}}{{end}}"},
+		{"subject": "{{range $i, $v := .data.n}}{{end}}", "html": "h"},
+	} {
+		if _, err := render(t, content, data, TemplateRecipient{}); !errors.Is(err, ErrRender) {
+			t.Errorf("%q: got %v, want ErrRender", content, err)
+		}
+	}
+}
+
+func TestFlowSendingAVersionSeesWhichRequiredPathsTheDataLacks(t *testing.T) {
+	data := TemplateData(map[string]any{"order_id": "", "customer": map[string]any{"name": nil}, "items": []any{map[string]any{"a": 1}}, "n": json.Number("1")},
+		TemplateRecipient{Attributes: map[string]any{"first_name": "Ana"}, Addresses: map[string]string{"email": "a@b.com"}})
+
+	got := MissingPaths([]string{"data.order_id", "data.absent", "data.customer.name", "data.items.a", "data.n.x", "data.absent.x",
+		"recipient.external_id", "recipient.attributes.first_name", "recipient.addresses.email", "recipient.addresses.phone"}, data)
+
+	want := []string{"data.absent", "data.customer.name", "data.items.a", "data.n.x", "data.absent.x", "recipient.external_id", "recipient.addresses.phone"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }
