@@ -1,6 +1,6 @@
 # Spec: benchmark
 
-Status: planejada
+Status: implementada (o registro do S8 está pendente; S3/S4, S10 e S1 no Redis chegam com os tickets 6–8)
 
 Sétima das 12 specs do v2, depois de [`delivery-guarantees`](delivery-guarantees.md) e [`telemetry`](telemetry.md). Ela entrega o jeito reproduzível de medir o pipeline e a régua que decide se ele aguenta:
 - o overlay `bench/compose.bench.yml`, os scripts do k6 e o `make bench`, num projeto Compose à parte;
@@ -180,6 +180,7 @@ O `prefetch` ([`direct-message`](direct-message.md#port-consumer-v2)) e o semáf
 - O [registro da escala](../benchmarks/2026-12-30-s1-scale.md) traz duas escalas, e a escala fica **inconclusiva neste host**. A 1 réplica mediu 2.429,0/s no início da refeita e 1.402,1/s no fim, 2 h depois, com a latência de flush do NVMe mais que dobrando no meio. Contra as duas referências de 1 réplica da refeita, a eficiência de n=2 vai de 62,1% a 107,6% (de 56,6% a 107,6% contra as da primeira escala também) e cruza os 80%; a de n=4 vai de 33,8% a 58,6% (até 59,3%), com a CPU do host no teto. A CPU do host chega ao teto em n=4, nas duas escalas, e o Postgres é o maior consumidor dela, sem teto próprio. Na refeita, o flush do NVMe compartilhado já fica ocupado desde n=1; o `iostat` não separa nele o Postgres do RabbitMQ.
 - Decidir pede um host dedicado, réplicas intercaladas (1, 2, 4, 1, 2, 4…) e a temperatura e a frequência da CPU e do NVMe registradas junto com o `vmstat` e o `iostat`.
 - **Decisão do mantenedor (2026-12-30)**: o plano B não é acionado. O recurso que satura primeiro é a CPU do host, compartilhada no mesmo laptop pelo Postgres, pelo RabbitMQ e pelas réplicas, e não o Postgres sozinho. A escala fica inconclusiva neste hardware, e vale refazer o S1 com 1, 2 e 4 réplicas num host dedicado.
+- **Se o Postgres saturar no host dedicado (decisão do mantenedor, 2026-12-30)**, a ordem é: primeiro o `commit_delay` do Postgres, que é configuração; depois juntar Publications num commit, no adapter do Postgres, com cada handler esperando o próprio commit; só então o gravador separado. Um gravador separado opcional, ao lado do síncrono, foi descartado: o worker depende do `Record` síncrono para a leitura da reentrega, para a Attempt `sending` antes do Provider e para o ack depois da gravação ([`delivery-guarantees`](delivery-guarantees.md)), e dois caminhos de escrita dobrariam cada feature que toca o histórico. Para o gravador continuar barato de trocar, toda escrita do histórico, inclusive a de `flows`, passa pelo port `History`.
 - Os 10.000/s reais ficam como relatório em hardware maior, quando houver um. Esse registro não entra na condição da `v2.0.0`.
 
 ### S5, S6 e S7
