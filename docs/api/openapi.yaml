@@ -491,6 +491,183 @@ paths:
           $ref: "#/components/responses/Problem"
         "404":
           $ref: "#/components/responses/Problem"
+  /recipients:
+    post:
+      summary: Cadastra um Recipient no Project da chave
+      description: |
+        So Project key manage ou admin. Grava a linha de auditoria (action create,
+        resource_type recipient, resource_id o external_id, after na forma de leitura) na mesma
+        transacao. external_id fora da regra (vazio, rule min; acima de 255 caracteres, rule
+        max; com caractere de controle, rule control), rotulo de Address fora do pattern (rule
+        pattern) ou valor de Address que nao e string (rule type), vazio ou null (rule required)
+        ou com caractere de controle (rule control), ou um NUL em qualquer chave ou string de
+        attributes, que o Postgres nao guarda (field attributes, rule nul): 400 validation, com o
+        caminho no field (addresses.email). external_id que o Project ja tem: 409 already-exists; o mesmo
+        external_id em outro Project e aceito. attributes nao tem teto alem do 1 MiB do body.
+      security:
+        - bearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [external_id]
+              properties:
+                external_id:
+                  type: string
+                  minLength: 1
+                  maxLength: 255
+                  description: Escolhido pelo sistema integrado, sem caractere de controle, unico no Project e imutavel
+                addresses:
+                  type: [object, "null"]
+                  description: Por rotulo de Address, o valor; omitido ou null vale {}
+                  propertyNames:
+                    pattern: "^[a-z][a-z0-9_]{0,63}$"
+                  additionalProperties:
+                    type: string
+                    minLength: 1
+                attributes:
+                  type: [object, "null"]
+                  description: Objeto JSON livre; omitido ou null vale {}
+      responses:
+        "201":
+          description: O Recipient cadastrado
+          headers:
+            Location:
+              description: /v1/recipients/{external_id}, com o external_id URL-escaped (a/b vira a%2Fb)
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RegisteredRecipient"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "409":
+          $ref: "#/components/responses/Problem"
+    get:
+      summary: Lista os Recipients do Project da chave, por external_id
+      description: |
+        So Project key manage ou admin. Ordem por external_id asc, byte a byte (U1 antes de u1),
+        sem filtro. Um cursor cuja chave nao e um external_id valido: 400 validation.
+      security:
+        - bearer: []
+      parameters:
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/cursor"
+      responses:
+        "200":
+          description: Pagina de Recipients
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - properties:
+                      data:
+                        items:
+                          $ref: "#/components/schemas/RegisteredRecipient"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+  /recipients/{external_id}:
+    parameters:
+      - name: external_id
+        in: path
+        required: true
+        description: O external_id, URL-escaped (a/b vai como a%2Fb); fora da regra responde 404
+        schema:
+          type: string
+    get:
+      summary: Le um Recipient do Project da chave
+      description: |
+        So Project key manage ou admin. Recipient inexistente no Project da chave, inclusive
+        quando o external_id existe em outro Project ou esta fora da regra: 404.
+      security:
+        - bearer: []
+      responses:
+        "200":
+          description: O Recipient
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RegisteredRecipient"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+    patch:
+      summary: Altera um Recipient do Project da chave por JSON Merge Patch
+      description: |
+        So Project key manage ou admin. O corpo e lido como JSON qualquer que seja o
+        Content-Type. A JSON Merge Patch (RFC 7396) roda separada sobre addresses e sobre
+        attributes: uma chave com null remove a chave, um objeto mescla recursivamente e
+        qualquer outro valor, array inclusive, substitui. Um campo ausente fica como esta, e
+        addresses null ou attributes null esvazia o campo. external_id nao e campo: 400
+        validation com rule unknown. Um resultado igual ao atual (um corpo {} tambem) responde
+        200 com o Recipient, sem escrita e sem auditoria; senao, updated_at muda e a linha de
+        auditoria (action update, before e after na forma de leitura) entra na mesma transacao,
+        com o merge sob o lock da linha.
+        Ordem das recusas: 400 validation (forma; rotulo de Address fora do pattern, rule
+        pattern; valor de Address que nao e string nem null, rule type, vazio, rule required, ou
+        com caractere de controle, rule control; NUL em attributes, rule nul); 404 para external_id fora da regra ou
+        Recipient inexistente no Project da chave.
+      security:
+        - bearer: []
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: "#/components/schemas/RecipientPatch"
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RecipientPatch"
+      responses:
+        "200":
+          description: O Recipient alterado, ou o atual quando nada mudou
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RegisteredRecipient"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+    delete:
+      summary: Apaga um Recipient do Project da chave
+      description: |
+        So Project key manage ou admin. Exclusao fisica: o external_id fica livre na hora. As
+        Deliveries continuam no historico, que guarda o external_id como texto. Grava a linha de
+        auditoria (action delete, before na forma de leitura, after null) na mesma transacao.
+        Recipient inexistente no Project da chave, inclusive quando o external_id existe em outro
+        Project ou esta fora da regra: 404.
+      security:
+        - bearer: []
+      responses:
+        "204":
+          description: Apagado
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
   /direct-messages:
     post:
       summary: Publica uma Direct message no Project da chave
@@ -919,6 +1096,49 @@ components:
         save:
           type: boolean
           description: Exige external_id
+    RegisteredRecipient:
+      type: object
+      description: |
+        Recipient do cadastro do Project, pelo external_id. E tambem o before/after da auditoria.
+        addresses e attributes sao sempre objetos, nunca null.
+      required: [external_id, addresses, attributes, created_at, updated_at]
+      properties:
+        external_id:
+          type: string
+          minLength: 1
+          maxLength: 255
+        addresses:
+          type: object
+          description: Por rotulo de Address, o valor
+          propertyNames:
+            pattern: "^[a-z][a-z0-9_]{0,63}$"
+          additionalProperties:
+            type: string
+            minLength: 1
+        attributes:
+          type: object
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    RecipientPatch:
+      type: object
+      additionalProperties: false
+      description: JSON Merge Patch de addresses e de attributes; um campo ausente fica como esta
+      properties:
+        addresses:
+          type: [object, "null"]
+          description: null esvazia; dentro, null remove o Address do rotulo
+          propertyNames:
+            pattern: "^[a-z][a-z0-9_]{0,63}$"
+          additionalProperties:
+            type: [string, "null"]
+            minLength: 1
+        attributes:
+          type: [object, "null"]
+          description: null esvazia; dentro, null remove a chave e um objeto mescla
     Channel:
       type: object
       description: |

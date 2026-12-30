@@ -255,10 +255,13 @@ func TestOperatorReadingTheRequestLogNeverSeesTheKeyTheIdempotencyKeyTheRecipien
 		t.Fatalf("statuses %v, want %v", codes, want)
 	}
 	for _, secret := range []string{publishKey[4:], instanceKey[4:], manageKey[4:], "Bearer", "order-carol", "u-carol", "carol@example.com",
-		"gold-tier", "Secret body", "recipient=", "/v1/deliveries/u", "/v1/recipients"} {
+		"gold-tier", "Secret body", "recipient=", "/v1/deliveries/u", "/v1/recipients/u"} {
 		if strings.Contains(logs.String(), secret) {
 			t.Errorf("log leaks %q: %s", secret, logs.String())
 		}
+	}
+	if !strings.Contains(logs.String(), `"route":"/v1/recipients/:external_id"`) {
+		t.Errorf("log without the route template /v1/recipients/:external_id: %s", logs.String())
 	}
 	if n := strings.Count(logs.String(), `"msg":"request"`); n != 5 {
 		t.Errorf("%d request lines, want 5: %s", n, logs.String())
@@ -284,9 +287,9 @@ func TestIntegratedSystemGetsTheProblemAHandlerChose(t *testing.T) {
 func TestIntegratedSystemAddressingAnIDWithASlashReachesTheHandlerUnescaped(t *testing.T) {
 	r := newTestRouter()
 	var got string
-	r.GET("/v1/recipients/:external_id", func(c *gin.Context) { got = c.Param("external_id") })
+	r.GET("/v1/test/:external_id", func(c *gin.Context) { got = c.Param("external_id") })
 
-	w := do(r, httptest.NewRequest(http.MethodGet, "/v1/recipients/a%2Fb", nil))
+	w := do(r, httptest.NewRequest(http.MethodGet, "/v1/test/a%2Fb", nil))
 
 	if w.Code != http.StatusOK || got != "a/b" {
 		t.Errorf("status %d, param %q, want 200 and a/b", w.Code, got)

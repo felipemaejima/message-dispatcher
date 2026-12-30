@@ -5,10 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 	"uuid"
 )
 
@@ -188,15 +185,11 @@ func readRecipients(v any, errs FieldErrors) ([]Recipient, FieldErrors) {
 		r := &to[i]
 		if v, present := obj["external_id"]; present {
 			id, ok := v.(string)
-			switch {
+			switch rule := ExternalIDRule(id); {
 			case !ok:
 				broken(".external_id", "type")
-			case id == "":
-				broken(".external_id", "min")
-			case utf8.RuneCountInString(id) > 255:
-				broken(".external_id", "max")
-			case strings.ContainsFunc(id, unicode.IsControl):
-				broken(".external_id", "control")
+			case rule != "":
+				broken(".external_id", rule)
 			case seen[id]:
 				broken(".external_id", "unique")
 			default:
@@ -212,18 +205,13 @@ func readRecipients(v any, errs FieldErrors) ([]Recipient, FieldErrors) {
 				if !ValidAddressLabel(label) {
 					broken(".addresses."+label, "pattern")
 				}
-				switch a, ok := addresses[label].(string); {
-				case addresses[label] != nil && !ok:
-					broken(".addresses."+label, "type")
-				case a == "":
-					broken(".addresses."+label, "required")
-				case strings.ContainsFunc(a, unicode.IsControl): // Postgres text does not even take a NUL
-					broken(".addresses."+label, "control")
-				default:
+				if rule := AddressRule(addresses[label]); rule != "" {
+					broken(".addresses."+label, rule)
+				} else {
 					if r.Addresses == nil {
 						r.Addresses = map[string]string{}
 					}
-					r.Addresses[label] = a
+					r.Addresses[label] = addresses[label].(string)
 				}
 			}
 		}

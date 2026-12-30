@@ -49,25 +49,18 @@ func send(t *testing.T, method, path, key, body string) (int, http.Header, []byt
 	return resp.StatusCode, resp.Header, answer
 }
 
-// TestSystemPublishingThroughTheAPIGetsItsDirectMessageSentByTheWorkerAndRecorded
-// runs against the api and worker of the make up, with the fake Provider on.
-func TestSystemPublishingThroughTheAPIGetsItsDirectMessageSentByTheWorkerAndRecorded(t *testing.T) {
+// e2eProject is a Project made for one test, with an admin key.
+type e2eProject struct{ Slug, Key string }
+
+// newProjectWithEmailChannel skips outside the make up; else it makes a
+// Project, its admin key and a Channel email on the fake Provider.
+func newProjectWithEmailChannel(t *testing.T) e2eProject {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("integracao: exige o make up")
 	}
 	if os.Getenv("API_URL") == "" || os.Getenv("DATABASE_URL") == "" {
 		t.Skip("integracao: sem API_URL e DATABASE_URL no ambiente")
-	}
-	// make up waits for both healthy; their telemetry port answers on the Compose network.
-	for _, health := range []string{"http://api:9090/health", "http://worker:9090/health"} {
-		resp, err := http.Get(health)
-		if err != nil {
-			t.Fatalf("GET %s: %v", health, err)
-		}
-		resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("GET %s: status %d, quer 200", health, resp.StatusCode)
-		}
 	}
 	ctx := context.Background()
 	pool, err := postgres.Open(ctx, os.Getenv("DATABASE_URL"))
@@ -79,13 +72,28 @@ func TestSystemPublishingThroughTheAPIGetsItsDirectMessageSentByTheWorkerAndReco
 	if err != nil {
 		t.Fatal(err)
 	}
-	project := fmt.Sprintf("e2e-%d", time.Now().UnixNano()) // Projects are never deleted
-	call(t, http.MethodPost, "/v1/projects", instanceKey, `{"slug": "`+project+`"}`, http.StatusCreated, nil)
-	var key struct {
-		Key string `json:"key"`
+	project := e2eProject{Slug: fmt.Sprintf("e2e-%d", time.Now().UnixNano())} // Projects are never deleted
+	call(t, http.MethodPost, "/v1/projects", instanceKey, `{"slug": "`+project.Slug+`"}`, http.StatusCreated, nil)
+	call(t, http.MethodPost, "/v1/projects/"+project.Slug+"/keys", instanceKey, `{"scope": "admin"}`, http.StatusCreated, &project)
+	call(t, http.MethodPost, "/v1/channels", project.Key, `{"name": "email", "provider": "fake", "address_label": "email"}`, http.StatusCreated, nil)
+	return project
+}
+
+// TestSystemPublishingThroughTheAPIGetsItsDirectMessageSentByTheWorkerAndRecorded
+// runs against the api and worker of the make up, with the fake Provider on.
+func TestSystemPublishingThroughTheAPIGetsItsDirectMessageSentByTheWorkerAndRecorded(t *testing.T) {
+	key := newProjectWithEmailChannel(t)
+	// make up waits for both healthy; their telemetry port answers on the Compose network.
+	for _, health := range []string{"http://api:9090/health", "http://worker:9090/health"} {
+		resp, err := http.Get(health)
+		if err != nil {
+			t.Fatalf("GET %s: %v", health, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s: status %d, quer 200", health, resp.StatusCode)
+		}
 	}
-	call(t, http.MethodPost, "/v1/projects/"+project+"/keys", instanceKey, `{"scope": "admin"}`, http.StatusCreated, &key)
-	call(t, http.MethodPost, "/v1/channels", key.Key, `{"name": "email", "provider": "fake", "address_label": "email"}`, http.StatusCreated, nil)
 
 	location := call(t, http.MethodPost, "/v1/direct-messages", key.Key, `{"content": {"email": {"subject": "Oi", "html": "<p>e2e</p>"}},
 		"to": [{"external_id": "u1", "addresses": {"email": "a@b.com"}}, {"addresses": {"sms": "+5511999999999"}}]}`, http.StatusAccepted, nil).Get("Location")
@@ -125,7 +133,7 @@ func TestSystemPublishingThroughTheAPIGetsItsDirectMessageSentByTheWorkerAndReco
 	}
 
 	// The worker counts right after the commit the history read above already sees.
-	labels := `channel="email",project="` + project + `",`
+	labels := `channel="email",project="` + key.Slug + `",`
 	wantMetrics := []string{
 		`dispatcher_deliveries_total{` + labels + `reason="",status="sent"} 1`,
 		`dispatcher_deliveries_total{` + labels + `reason="missing_address",status="skipped"} 1`,
@@ -145,5 +153,48 @@ func TestSystemPublishingThroughTheAPIGetsItsDirectMessageSentByTheWorkerAndReco
 		if time.Now().After(deadline) {
 			t.Fatalf("/metrics do worker sem %q", missing)
 		}
+	}
+}
+
+// TestIntegratedSystemReachesARecipientWithASlashAtItsLocationAndDeletingItKeepsItsDeliveries
+// runs against the api and worker of the make up.
+func TestIntegratedSystemReachesARecipientWithASlashAtItsLocationAndDeletingItKeepsItsDeliveries(t *testing.T) {
+	project := newProjectWithEmailChannel(t)
+	from := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
+
+	location := call(t, http.MethodPost, "/v1/recipients", project.Key, `{"external_id": "a/b", "addresses": {"email": "a@b.com"}}`,
+		http.StatusCreated, nil).Get("Location")
+
+	if location != "/v1/recipients/a%2Fb" {
+		t.Fatalf("Location %q, quer /v1/recipients/a%%2Fb", location)
+	}
+	var read struct {
+		ExternalID string            `json:"external_id"`
+		Addresses  map[string]string `json:"addresses"`
+	}
+	call(t, http.MethodGet, location, project.Key, "", http.StatusOK, &read)
+	if read.ExternalID != "a/b" || read.Addresses["email"] != "a@b.com" {
+		t.Errorf("GET %s: %+v, quer o Recipient a/b", location, read)
+	}
+
+	call(t, http.MethodPost, "/v1/direct-messages", project.Key, `{"content": {"email": {"subject": "Oi", "html": "<p>e2e</p>"}},
+		"to": [{"external_id": "a/b", "addresses": {"email": "a@b.com"}}]}`, http.StatusAccepted, nil)
+	deliveries := "/v1/deliveries?recipient=a%2Fb&from=" + from
+	count := func() int {
+		var page struct{ Data []json.RawMessage }
+		call(t, http.MethodGet, deliveries, project.Key, "", http.StatusOK, &page)
+		return len(page.Data)
+	}
+	for deadline := time.Now().Add(15 * time.Second); count() != 1; time.Sleep(200 * time.Millisecond) { // the history is eventual
+		if time.Now().After(deadline) {
+			t.Fatalf("GET %s: sem a Delivery de a/b", deliveries)
+		}
+	}
+
+	call(t, http.MethodDelete, location, project.Key, "", http.StatusNoContent, nil)
+
+	call(t, http.MethodGet, location, project.Key, "", http.StatusNotFound, nil)
+	if n := count(); n != 1 {
+		t.Errorf("GET %s depois do DELETE: %d Deliveries, quer a mesma 1", deliveries, n)
 	}
 }
