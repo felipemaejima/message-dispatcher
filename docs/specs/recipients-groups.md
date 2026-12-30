@@ -246,7 +246,8 @@ Fora do v2: opt-out e preferências do Recipient, segmento por regra, contagem d
   - 403 para chave `publish` em `/v1/recipients` e `/v1/groups`;
   - 400 em `external_id` acima de 255 ou com caractere de controle, em rótulo fora da regra, em valor de Address vazio ou numérico, em `external_id` no `PATCH`, em `key` fora da regra, e em lista de membros vazia, acima de 1.000 ou repetida;
   - 409 em `external_id` e em `key` repetidos no Project, e os mesmos valores aceitos em outro Project;
-  - 404 ao ler um Recipient ou um Group de outro Project, e ao mexer nos membros de um Group inexistente;
+  - 404 ao ler um Recipient ou um Group de outro Project, e ao mexer nos membros de um Group inexistente, inclusive com corpo malformado, campo desconhecido, `cursor` ou `limit` inválidos;
+  - 400 numa Direct message com NUL em `to[i].attributes`, com o campo posicionado;
   - 422 com `missing` também no `DELETE` de membros, e nada removido;
   - cada linha da tabela do primeiro toque, inclusive o Recipient com `save` sem Address em L (`missing_address`) e a precedência do inline só no seu rótulo;
   - o passo 5a sem query quando todo `external_id` tem Address inline em todos os rótulos;
@@ -256,6 +257,8 @@ Fora do v2: opt-out e preferências do Recipient, segmento por regra, contagem d
   - dois `Save` concorrentes sobre o mesmo Recipient, com rótulos diferentes, e um `Patch` concorrente a um `Save`: nenhuma escrita se perde e não há deadlock;
   - que apagar o Recipient ou o Group leva os membros junto;
   - que um Recipient apagado no meio do `POST` de membros não deixa membro órfão;
+  - que um Recipient apagado no meio do `Save` faz o `Save` falhar com erro comum, para o retry, sem gravar nada;
+  - que o `before` do `DELETE` de Recipient é a linha apagada, e o 201 do `POST` traz o Recipient como gravado;
   - que a escrita e a sua linha de `audit_log` entram juntas ou não entram;
   - que a listagem por `external_id` segue a ordem dos bytes.
 - `make ci` passa, inclusive o `sqlc generate` sem diff e o drift do OpenAPI com as rotas novas.
