@@ -502,7 +502,7 @@ func TestSystemPublishingWhilePostgresFailsOnTheRegistryHasThePublicationRetried
 type unstorableRegistry struct{ *portstest.Recipients }
 
 func (unstorableRegistry) SaveRecipients(context.Context, string, map[string]domain.RecipientPatch, time.Time) error {
-	return domain.FieldErrors{{Field: "attributes", Rule: "nul"}}
+	return domain.FieldErrors{{Field: "attributes", Rule: "range"}}
 }
 
 func TestSystemSavingAttributesTheStoreCannotHoldHasThePublicationRejectedNotRetried(t *testing.T) {
@@ -510,13 +510,13 @@ func TestSystemSavingAttributesTheStoreCannotHoldHasThePublicationRejectedNotRet
 	w.recipients = unstorableRegistry{w.registry}
 
 	out := w.handle(t, publish(t, func(m map[string]any) {
-		m["to"] = []any{map[string]any{"external_id": "u-1", "save": true, "attributes": map[string]any{"bad": "\x00"}}}
+		m["to"] = []any{map[string]any{"external_id": "u-1", "save": true, "attributes": map[string]any{"n": json.Number("1e999999")}}}
 	}))
 
 	if out != domain.DeadLetter(domain.ReasonInvalid) || len(w.history.Stored) != 0 {
 		t.Errorf("outcome %+v with deliveries %v, want dead_letter(invalid) with none", out, w.history.Stored)
 	}
-	want := domain.FieldErrors{{Field: "to.attributes", Rule: "nul"}}
+	want := domain.FieldErrors{{Field: "to.attributes", Rule: "range"}}
 	if r := w.history.Rejected; len(r) != 1 || r[0].Reason != domain.ReasonInvalid || !reflect.DeepEqual(r[0].Errors, want) {
 		t.Errorf("rejected %+v, want one invalid with %v", r, want)
 	}

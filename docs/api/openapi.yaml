@@ -1317,7 +1317,11 @@ components:
             minLength: 1
         attributes:
           type: object
-          description: Com save, mesclado nos attributes do cadastro; null remove a chave
+          description: |
+            Com save, mesclado nos attributes do cadastro; null remove a chave. Um NUL em
+            qualquer chave ou string, com ou sem save, e 400 validation (field to[i].attributes,
+            rule nul); um numero que o numeric do Postgres nao comporta so o worker recusa
+            (rejected-publications, field to.attributes, rule range).
         save:
           type: boolean
           description: Exige external_id; cadastra ou mescla o Recipient (ver RegisteredRecipient)

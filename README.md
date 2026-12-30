@@ -449,9 +449,11 @@ Publication, inclusive com a Project key `publish`: cada Recipient do `to` com `
 `PATCH` remove um Address). O worker faz isso numa transação só, na primeira volta da
 Publication, antes de gravar qualquer Delivery: uma volta de retry não repete o merge, e um
 `PATCH` feito entre as voltas continua valendo. Os números de `attributes` chegam com todos os
-dígitos. O `save` é escrita do worker e não grava linha de auditoria. Um NUL ou um número que o
-`numeric` não comporta em `attributes` faz o worker rejeitar a Publication inteira
-(dead-letter `invalid`, com `{"field": "to.attributes", "rule": "nul"}` ou `"range"` em
+dígitos. O `save` é escrita do worker e não grava linha de auditoria. Um NUL (`\u0000`) em
+qualquer chave ou string de `attributes`, com ou sem `save`, é recusado pela validação do
+envelope: 400 `validation` na API, com `{"field": "to[i].attributes", "rule": "nul"}`. Um número
+que o `numeric` não comporta em `attributes` faz o worker rejeitar a Publication inteira
+(dead-letter `invalid`, com `{"field": "to.attributes", "rule": "range"}` em
 `GET /v1/rejected-publications`), sem Delivery nem Recipient gravados; a API responde 202 e não
 confere isso antes.
 
