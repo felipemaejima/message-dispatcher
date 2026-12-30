@@ -177,6 +177,7 @@ O `prefetch` ([`direct-message`](direct-message.md#port-consumer-v2)) e o semáf
 - O S1 com `WORKERS` 1, 2 e 4, no mesmo host e com os mesmos limites por réplica.
 - O registro traz a eficiência vazão(n) ÷ (n × vazão(1)) e nomeia o recurso compartilhado que satura primeiro: CPU do host, Postgres (CPU no `stats.csv`, instruções do `Record` no `pg_stat_statements`) ou RabbitMQ.
 - Eficiência ≥ 80% até a saturação prova a escala horizontal.
+- O [registro da escala](../benchmarks/2026-12-30-s1-escala.md) mede 66,1% com 2 réplicas e 40,0% com 4, e não prova a escala neste host. A CPU do host é a primeira a chegar ao teto medido, em n=4, com o Postgres como o maior consumidor dela. Os brutos não separam a causa da perda em n=2, e a decisão do plano B está com o mantenedor.
 - Os 10.000/s reais ficam como relatório em hardware maior, quando houver um. Esse registro não entra na condição da `v2.0.0`.
 
 ### S5, S6 e S7
