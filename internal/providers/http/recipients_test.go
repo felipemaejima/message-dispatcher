@@ -59,6 +59,44 @@ func TestIntegratedSystemRegistersARecipientWithASlashAndReadsItBackAtItsLocatio
 	}
 }
 
+func TestIntegratedSystemReachesEachRecipientAtItsLocationAndNoNeighbour(t *testing.T) {
+	for id, neighbour := range map[string]string{"a/b+c": "a/b c", "a+b": "a b", "100%": "100%25", "a%2Fb": "a/b"} {
+		recipients := &portstest.Recipients{Stored: []domain.RegisteredRecipient{storedRecipient("acme", neighbour)}}
+		r := withRecipients(recipients)
+
+		location := postAs(r, "/v1/recipients", "Bearer "+manageKey, `{"external_id": "`+id+`"}`).Header().Get("Location")
+
+		for _, w := range []*httptest.ResponseRecorder{
+			get(r, location, "Bearer "+manageKey),
+			patchAs(r, location, "Bearer "+manageKey, `{"attributes": {"plan": "pro"}}`),
+		} {
+			var body map[string]any
+			if err := json.Unmarshal(w.Body.Bytes(), &body); w.Code != http.StatusOK || err != nil || body["external_id"] != id {
+				t.Errorf("%s at %s: status %d, body %s, want 200 with %q", id, location, w.Code, w.Body.String(), id)
+			}
+		}
+		if w := deleteAs(r, location, "Bearer "+manageKey); w.Code != http.StatusNoContent {
+			t.Errorf("DELETE %s: status %d, body %s, want 204", location, w.Code, w.Body.String())
+		}
+		if len(recipients.Stored) != 1 || recipients.Stored[0].ExternalID != neighbour || len(recipients.Stored[0].Attributes) != 0 {
+			t.Errorf("%s: stored %v, want only %q, untouched", id, recipients.Stored, neighbour)
+		}
+	}
+}
+
+func TestIntegratedSystemEscapingAPlusInThePathReachesTheRecipientWithIt(t *testing.T) {
+	r := withRecipients(&portstest.Recipients{Stored: []domain.RegisteredRecipient{storedRecipient("acme", "a+b"), storedRecipient("acme", "a/b+c")}})
+
+	for path, id := range map[string]string{"/v1/recipients/a%2Bb": "a+b", "/v1/recipients/a%2Fb%2Bc": "a/b+c"} {
+		w := get(r, path, "Bearer "+manageKey)
+
+		var body map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &body); w.Code != http.StatusOK || err != nil || body["external_id"] != id {
+			t.Errorf("GET %s: status %d, body %s, want 200 with %q", path, w.Code, w.Body.String(), id)
+		}
+	}
+}
+
 func TestPublishKeyReachesNoRecipientRoute(t *testing.T) {
 	r := withRecipients(&portstest.Recipients{Stored: []domain.RegisteredRecipient{storedRecipient("acme", "u1")}})
 
