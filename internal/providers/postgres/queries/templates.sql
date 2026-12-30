@@ -58,3 +58,11 @@ LIMIT sqlc.arg(max_rows);
 SELECT key, version, required, content, created_at
 FROM template_versions
 WHERE project = $1 AND key = $2 AND version = $3;
+
+-- name: CurrentVersionsDeclaring :many
+-- No index on content: the current versions of a Project are few.
+SELECT v.key, v.version, v.required, v.content, v.created_at
+FROM templates t
+JOIN template_versions v ON v.project = t.project AND v.key = t.key AND v.version = t.current_version
+WHERE t.project = sqlc.arg(project) AND t.deleted_at IS NULL AND v.content ? sqlc.arg(channel)::text
+ORDER BY t.key;

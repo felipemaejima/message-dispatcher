@@ -142,6 +142,20 @@ func (s *Templates) TemplateVersion(ctx context.Context, project, key string, ve
 	return templateOf(project, r.Key, r.Version, r.Required, r.Content, r.CreatedAt)
 }
 
+func (s *Templates) CurrentVersionsDeclaring(ctx context.Context, project, channel string) ([]domain.Template, error) {
+	rows, err := db.New(s.pool).CurrentVersionsDeclaring(ctx, db.CurrentVersionsDeclaringParams{Project: project, Channel: channel})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]domain.Template, len(rows))
+	for i, r := range rows {
+		if out[i], err = templateOf(project, r.Key, r.Version, r.Required, r.Content, r.CreatedAt); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
 // notFound is ports.ErrNotFound for a read that found no row.
 func notFound(err error) error {
 	if errors.Is(err, pgx.ErrNoRows) {

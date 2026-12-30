@@ -359,3 +359,92 @@ func TestOperatorReadingTheRequestLogNeverSeesATemplatesSource(t *testing.T) {
 		t.Errorf("log %s: want the request lines without the source", logs.String())
 	}
 }
+
+// mirrorNotifier declares the fake Provider's content and nothing else, so a
+// Template of a fake Channel passes on it.
+type mirrorNotifier struct{ bareNotifier }
+
+func (mirrorNotifier) Fields() domain.ProviderFields {
+	return domain.ProviderFields{Content: fake.NewNotifier().Fields().Content}
+}
+
+// withChannelsInUse returns a router whose Channels and Templates share the
+// fake stores returned, over acme's Channels email and sms (fake Provider), and
+// the registry of fake, bare (declares no content) and mirror.
+func withChannelsInUse() (*gin.Engine, *portstest.Channels, *portstest.Templates) {
+	channels := &portstest.Channels{Stored: []domain.Channel{
+		{Project: "acme", Name: "email", Provider: "fake", Settings: map[string]any{}, Credentials: map[string]any{}},
+		{Project: "acme", Name: "sms", Provider: "fake", Settings: map[string]any{}, Credentials: map[string]any{}},
+	}}
+	templates := &portstest.Templates{}
+	registry := map[string]ports.Notifier{"fake": fake.NewNotifier(), "bare": bareNotifier{}, "mirror": mirrorNotifier{}}
+	s := testServices()
+	s.Channels = application.NewChannels(channels, templates, registry)
+	s.Templates = application.NewTemplates(templates, channels, registry)
+	return router(newTestLogger(), s), channels, templates
+}
+
+// inUse decodes the templates extension of a 409 in-use.
+func inUse(t *testing.T, w *httptest.ResponseRecorder) []string {
+	t.Helper()
+	var p struct {
+		Type      string
+		Templates []string
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &p); err != nil {
+		t.Fatalf("body %s: %v", w.Body.String(), err)
+	}
+	if w.Code != http.StatusConflict || !strings.HasSuffix(p.Type, "#in-use") {
+		t.Fatalf("status %d, body %s, want 409 in-use", w.Code, w.Body.String())
+	}
+	return p.Templates
+}
+
+func TestIntegratedSystemDeletingAChannelATemplateDeclaresGets409UntilTheTemplateIsDeleted(t *testing.T) {
+	r, channels, _ := withChannelsInUse()
+	for _, key := range []string{"zeta", "alpha"} {
+		if w := postAs(r, "/v1/templates", "Bearer "+manageKey, `{"key": "`+key+`", "content": {"email": {"subject": "s", "html": "h"}}}`); w.Code != http.StatusCreated {
+			t.Fatalf("POST %s: status %d, body %s", key, w.Code, w.Body.String())
+		}
+	}
+
+	if got := inUse(t, deleteAs(r, "/v1/channels/email", "Bearer "+manageKey)); !slices.Equal(got, []string{"alpha", "zeta"}) {
+		t.Errorf("templates %v, want alpha and zeta", got)
+	}
+	if len(channels.Stored) != 2 || len(channels.Audit) != 0 {
+		t.Fatalf("stored %v, audit %v: want nothing written", channels.Stored, channels.Audit)
+	}
+
+	deleteAs(r, "/v1/templates/alpha", "Bearer "+manageKey)
+	deleteAs(r, "/v1/templates/zeta", "Bearer "+manageKey)
+	if w := deleteAs(r, "/v1/channels/email", "Bearer "+manageKey); w.Code != http.StatusNoContent {
+		t.Errorf("status %d, body %s, want 204 once no Template declares it", w.Code, w.Body.String())
+	}
+}
+
+func TestIntegratedSystemRepointingAChannelGets409OnlyWhenTheCurrentVersionOfATemplateFailsTheNewProvider(t *testing.T) {
+	r, channels, _ := withChannelsInUse()
+	postAs(r, "/v1/templates", "Bearer "+manageKey, welcome)
+	postAs(r, "/v1/templates", "Bearer "+manageKey, `{"key": "other", "content": {"sms": {"subject": "s", "html": "h"}}}`)
+
+	if got := inUse(t, patchAs(r, "/v1/channels/email", "Bearer "+manageKey, `{"provider": "bare", "settings": {}, "credentials": {}}`)); !slices.Equal(got, []string{"welcome"}) {
+		t.Errorf("templates %v, want only welcome, which declares email", got)
+	}
+	if channels.Stored[0].Provider != "fake" || len(channels.Audit) != 0 {
+		t.Fatalf("stored %v, audit %v: want nothing written", channels.Stored, channels.Audit)
+	}
+
+	if w := patchAs(r, "/v1/channels/email", "Bearer "+manageKey, `{"provider": "mirror", "settings": {}, "credentials": {}}`); w.Code != http.StatusOK || channels.Stored[0].Provider != "mirror" {
+		t.Errorf("status %d, body %s, want 200 on a Provider whose fields the version meets", w.Code, w.Body.String())
+	}
+}
+
+func TestIntegratedSystemDeletingAChannelOnlyAnOldVersionOfATemplateDeclaredGets204(t *testing.T) {
+	r, _, _ := withChannelsInUse()
+	postAs(r, "/v1/templates", "Bearer "+manageKey, `{"key": "welcome", "content": {"email": {"subject": "s", "html": "h"}, "sms": {"subject": "s", "html": "h"}}}`)
+	putAs(r, "/v1/templates/welcome", "Bearer "+manageKey, `{"content": {"email": {"subject": "s", "html": "h"}}}`)
+
+	if w := deleteAs(r, "/v1/channels/sms", "Bearer "+manageKey); w.Code != http.StatusNoContent {
+		t.Errorf("status %d, body %s, want 204: only version 1 declares sms", w.Code, w.Body.String())
+	}
+}

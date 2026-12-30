@@ -428,7 +428,10 @@ paths:
         num Channel de um Provider que saiu do registro), rule unknown no field provider;
         credentials atuais que nenhuma chave decifra e que o pedido nao traz, rule unreadable no
         field credentials (mandar credentials novas resolve); a checagem declarativa e a
-        validacao do Provider sobre o resultado, como na criacao.
+        validacao do Provider sobre o resultado, como na criacao. Por ultimo, numa troca de
+        provider, 409 in-use se a versao atual de algum Template nao apagado que declara o
+        Channel nao compila contra o Provider novo; templates lista as key desses Templates,
+        em ordem asc, e nada e gravado.
       security:
         - bearer: []
       requestBody:
@@ -471,6 +474,8 @@ paths:
           $ref: "#/components/responses/Problem"
         "404":
           $ref: "#/components/responses/Problem"
+        "409":
+          $ref: "#/components/responses/Problem"
         "422":
           $ref: "#/components/responses/Problem"
     delete:
@@ -480,6 +485,9 @@ paths:
         de auditoria (action delete, before na forma de leitura, after null) na mesma transacao.
         Channel inexistente no Project da chave, inclusive quando o name existe em outro Project
         ou esta fora do pattern: 404. Um Channel de Provider fora do registro tambem se apaga.
+        Depois do 404, 409 in-use enquanto a versao atual de algum Template nao apagado declarar
+        o Channel (versoes antigas nao contam); templates lista as key, em ordem asc, e nada e
+        gravado.
       security:
         - bearer: []
       responses:
@@ -490,6 +498,8 @@ paths:
         "403":
           $ref: "#/components/responses/Problem"
         "404":
+          $ref: "#/components/responses/Problem"
+        "409":
           $ref: "#/components/responses/Problem"
   /templates:
     post:
@@ -1409,6 +1419,11 @@ components:
           items:
             type: string
             format: date-time
+        templates:
+          type: array
+          description: So no type in-use; as key dos Templates que citam o recurso, em ordem asc
+          items:
+            type: string
         errors:
           type: array
           description: So nos types validation e invalid-configuration; um erro por campo

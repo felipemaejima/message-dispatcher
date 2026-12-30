@@ -196,7 +196,8 @@ Nenhum array e nenhum objeto, em qualquer profundidade, passa de **1.000** eleme
 Troca o "Nesta spec, apagar e repontar não têm condição" de [`channels`](channels.md#rotas):
 - **`DELETE /channels/{name}`** é recusado com 409 `in-use` enquanto a versão **atual** de algum Template não apagado declarar o Channel. Versões antigas não contam.
 - **Repontar** (`PATCH` que troca o `provider`) é recusado com 409 `in-use` se a versão atual de algum Template não apagado que declara o Channel não passa em `domain.CompileContent` contra o Provider novo.
-- A extensão **`templates`** lista as `key` desses Templates, em ordem asc. Nada é gravado.
+- A extensão **`templates`** lista as `key` desses Templates, em ordem asc: no `DELETE`, todos os que declaram o Channel; no repontar, só os que não passam no Provider novo. Nada é gravado.
+- **Ordem**: o 409 vem por último, depois do 404 do Channel e, no repontar, dos 400 e 422 do `PATCH` ([`channels`](channels.md#rotas)). Assim o Provider novo já está no registro quando a compilação roda.
 - O port `Templates` ganha a leitura das versões atuais, de Templates não apagados, que declaram um Channel.
 - **Sem trava entre os dois recursos**: um `PUT` de Template e um `DELETE` ou repontar do Channel ao mesmo tempo podem deixar uma versão atual que o Channel não serve. O envio revalida contra o Channel e o Provider atuais de qualquer forma, e a Delivery termina `channel_not_configured` ou `invalid_content`. `// ponytail: sem trava entre Template e Channel; FOR UPDATE no Channel e FOR KEY SHARE na escrita do Template se a corrida aparecer.`
 

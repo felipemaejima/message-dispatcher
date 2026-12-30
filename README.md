@@ -355,6 +355,11 @@ mandar `credentials` novas resolve. Um Channel de um Provider que saiu do regist
 `credentials` muda o `credentials_updated_at`, e um `PATCH` com `{}` não grava nada. O
 `DELETE` responde 204 e apaga de vez: o `name` fica livre na hora.
 
+**Channel em uso**: enquanto a versão atual de um Template não apagado declarar o Channel, o
+`DELETE` responde 409 `in-use`, e trocar o `provider` também, se essa versão não compila
+contra o Provider novo. A extensão `templates` lista as `key`, e nada é gravado. Apagar o
+Template, ou editá-lo, resolve.
+
 **Não há fallback**: não existe Channel padrão da instância, e um Project sem Channels não
 entrega nada.
 

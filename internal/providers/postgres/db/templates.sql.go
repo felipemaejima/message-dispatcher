@@ -60,6 +60,54 @@ func (q *Queries) CreateTemplateVersion(ctx context.Context, arg CreateTemplateV
 	return err
 }
 
+const currentVersionsDeclaring = `-- name: CurrentVersionsDeclaring :many
+SELECT v.key, v.version, v.required, v.content, v.created_at
+FROM templates t
+JOIN template_versions v ON v.project = t.project AND v.key = t.key AND v.version = t.current_version
+WHERE t.project = $1 AND t.deleted_at IS NULL AND v.content ? $2::text
+ORDER BY t.key
+`
+
+type CurrentVersionsDeclaringParams struct {
+	Project string
+	Channel string
+}
+
+type CurrentVersionsDeclaringRow struct {
+	Key       string
+	Version   int32
+	Required  []string
+	Content   []byte
+	CreatedAt pgtype.Timestamptz
+}
+
+// No index on content: the current versions of a Project are few.
+func (q *Queries) CurrentVersionsDeclaring(ctx context.Context, arg CurrentVersionsDeclaringParams) ([]CurrentVersionsDeclaringRow, error) {
+	rows, err := q.db.Query(ctx, currentVersionsDeclaring, arg.Project, arg.Channel)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CurrentVersionsDeclaringRow
+	for rows.Next() {
+		var i CurrentVersionsDeclaringRow
+		if err := rows.Scan(
+			&i.Key,
+			&i.Version,
+			&i.Required,
+			&i.Content,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const deleteTemplate = `-- name: DeleteTemplate :exec
 UPDATE templates SET deleted_at = now() WHERE id = $1
 `

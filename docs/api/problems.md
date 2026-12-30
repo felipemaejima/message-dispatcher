@@ -64,6 +64,21 @@ JSON malformado (sintaxe, tipo errado, corpo vazio, algo depois do valor) vem co
 }
 ```
 
+## in-use
+
+**409.** O recurso é citado por outro, e a operação o deixaria sem serviço. Nada é gravado, nem a linha de auditoria. Uma extensão nomeia quem cita, em ordem asc: `templates`, com as `key` dos Templates (`flows` ganha a sua com os Flows). Em `DELETE /v1/channels/{name}`, a versão atual de um Template não apagado declara o Channel (versões antigas não contam). Em `PATCH /v1/channels/{name}` que troca o `provider`, a versão atual de um Template não apagado que declara o Channel não compila contra o Provider novo, e `templates` lista só esses. Apagar o Template, ou editá-lo para que passe, resolve.
+
+```json
+{
+  "type": "https://github.com/felipemaejima/message-dispatcher/blob/main/docs/api/problems.md#in-use",
+  "title": "Conflict",
+  "status": 409,
+  "detail": "the current version of these Templates declares the Channel",
+  "request_id": "0b9e6c1e-6f0d-4c1a-9d4e-3f1f1d2a7c55",
+  "templates": ["welcome"]
+}
+```
+
 ## idempotency-key-in-flight
 
 **409.** Em `POST /v1/direct-messages`, outra requisição com o mesmo `Idempotency-Key` e o mesmo body ainda está publicando. Nada é publicado. Repita em alguns segundos: a trava é solta depois do publish e, se o `serve` caiu, vence sozinha em 30 s.
