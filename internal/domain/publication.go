@@ -185,15 +185,13 @@ func readRecipients(v any, errs FieldErrors) ([]Recipient, FieldErrors) {
 		r := &to[i]
 		if v, present := obj["external_id"]; present {
 			id, ok := v.(string)
-			switch rule := ExternalIDRule(id); {
+			switch rule := ExternalIDInListRule(id, seen); {
 			case !ok:
 				broken(".external_id", "type")
 			case rule != "":
 				broken(".external_id", rule)
-			case seen[id]:
-				broken(".external_id", "unique")
 			default:
-				r.ExternalID, seen[id] = id, true
+				r.ExternalID = id
 			}
 		}
 		if v, present := obj["addresses"]; present {

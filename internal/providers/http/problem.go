@@ -20,17 +20,18 @@ const problemsDoc = "https://github.com/felipemaejima/message-dispatcher/blob/ma
 type slug string
 
 const (
-	slugValidation      slug = "validation"
-	slugUnauthorized    slug = "unauthorized"
-	slugForbidden       slug = "forbidden"
-	slugNotFound        slug = "not-found"
-	slugAlreadyExists   slug = "already-exists"
-	slugAmbiguousID     slug = "ambiguous-id"
-	slugPayloadTooLarge slug = "payload-too-large"
-	slugInvalidConfig   slug = "invalid-configuration"
-	slugInternal        slug = "internal"
-	slugKeyReused       slug = "idempotency-key-reused"
-	slugKeyInFlight     slug = "idempotency-key-in-flight"
+	slugValidation        slug = "validation"
+	slugUnauthorized      slug = "unauthorized"
+	slugForbidden         slug = "forbidden"
+	slugNotFound          slug = "not-found"
+	slugAlreadyExists     slug = "already-exists"
+	slugAmbiguousID       slug = "ambiguous-id"
+	slugPayloadTooLarge   slug = "payload-too-large"
+	slugInvalidConfig     slug = "invalid-configuration"
+	slugInternal          slug = "internal"
+	slugKeyReused         slug = "idempotency-key-reused"
+	slugKeyInFlight       slug = "idempotency-key-in-flight"
+	slugUnknownRecipients slug = "unknown-recipients"
 )
 
 // problem is an RFC 9457 error. A handler returns one to pick the status; slug is
@@ -45,6 +46,8 @@ type problem struct {
 	Errors    domain.FieldErrors `json:"errors,omitempty"`
 	// Candidates are the occurred_at of an ambiguous-id, to repeat the call with.
 	Candidates []time.Time `json:"candidates,omitempty"`
+	// Missing are the external_ids of an unknown-recipients without a Recipient.
+	Missing []string `json:"missing,omitempty"`
 }
 
 func newProblem(status int, s slug, detail string) problem {
@@ -64,6 +67,7 @@ func (p problem) Error() string { return p.Type + ": " + p.Detail }
 // domain.FieldErrors is a 400 validation, domain.InvalidConfiguration a 422,
 // ports.ErrNotFound a 404,
 // ports.ErrAlreadyExists a 409, ports.AmbiguousID a 409 with its candidates,
+// ports.UnknownRecipients a 422 with its missing,
 // domain.ErrIdempotencyKeyReused a 422, domain.ErrIdempotencyKeyInFlight a 409, a body over the cap is a 413, any other error is
 // a 500 whose message reaches the log, never the body.
 func handle(h func(*gin.Context) error) gin.HandlerFunc {
@@ -102,6 +106,7 @@ func abort(c *gin.Context, err error) {
 	var broken domain.FieldErrors
 	var refused domain.InvalidConfiguration
 	var ambiguous ports.AmbiguousID
+	var unknown ports.UnknownRecipients
 	var tooLarge *http.MaxBytesError
 	switch {
 	case errors.As(err, &p):
@@ -117,6 +122,9 @@ func abort(c *gin.Context, err error) {
 		for _, at := range ambiguous.Candidates {
 			p.Candidates = append(p.Candidates, at.UTC())
 		}
+	case errors.As(err, &unknown):
+		p = newProblem(http.StatusUnprocessableEntity, slugUnknownRecipients, "some external_ids have no Recipient: nothing was written")
+		p.Missing = unknown.Missing
 	case errors.Is(err, domain.ErrIdempotencyKeyReused):
 		p = newProblem(http.StatusUnprocessableEntity, slugKeyReused, "the Idempotency-Key was used with another body in the last 24 h")
 	case errors.Is(err, domain.ErrIdempotencyKeyInFlight):
