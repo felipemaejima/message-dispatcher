@@ -32,9 +32,10 @@ func (q *Queries) CreateMissingRecipients(ctx context.Context, arg CreateMissing
 	return err
 }
 
-const createRecipient = `-- name: CreateRecipient :exec
+const createRecipient = `-- name: CreateRecipient :one
 INSERT INTO recipients (project, external_id, addresses, attributes, created_at, updated_at)
 VALUES ($1, $2, $3, $4, $5, $6)
+RETURNING project, external_id, addresses, attributes, created_at, updated_at
 `
 
 type CreateRecipientParams struct {
@@ -46,8 +47,9 @@ type CreateRecipientParams struct {
 	UpdatedAt  pgtype.Timestamptz
 }
 
-func (q *Queries) CreateRecipient(ctx context.Context, arg CreateRecipientParams) error {
-	_, err := q.db.Exec(ctx, createRecipient,
+// Returns the Recipient as stored: jsonb's form of the numbers (1e2 is 100).
+func (q *Queries) CreateRecipient(ctx context.Context, arg CreateRecipientParams) (Recipient, error) {
+	row := q.db.QueryRow(ctx, createRecipient,
 		arg.Project,
 		arg.ExternalID,
 		arg.Addresses,
@@ -55,12 +57,22 @@ func (q *Queries) CreateRecipient(ctx context.Context, arg CreateRecipientParams
 		arg.CreatedAt,
 		arg.UpdatedAt,
 	)
-	return err
+	var i Recipient
+	err := row.Scan(
+		&i.Project,
+		&i.ExternalID,
+		&i.Addresses,
+		&i.Attributes,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
-const deleteRecipient = `-- name: DeleteRecipient :execrows
+const deleteRecipient = `-- name: DeleteRecipient :one
 DELETE FROM recipients
 WHERE project = $1 AND external_id = $2
+RETURNING project, external_id, addresses, attributes, created_at, updated_at
 `
 
 type DeleteRecipientParams struct {
@@ -68,12 +80,19 @@ type DeleteRecipientParams struct {
 	ExternalID string
 }
 
-func (q *Queries) DeleteRecipient(ctx context.Context, arg DeleteRecipientParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteRecipient, arg.Project, arg.ExternalID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+// Returns the row deleted, the audit's before, as no concurrent write left it.
+func (q *Queries) DeleteRecipient(ctx context.Context, arg DeleteRecipientParams) (Recipient, error) {
+	row := q.db.QueryRow(ctx, deleteRecipient, arg.Project, arg.ExternalID)
+	var i Recipient
+	err := row.Scan(
+		&i.Project,
+		&i.ExternalID,
+		&i.Addresses,
+		&i.Attributes,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const listRecipients = `-- name: ListRecipients :many

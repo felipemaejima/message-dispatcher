@@ -34,7 +34,8 @@ func (s *Recipients) List(ctx context.Context, project, after string, limit int)
 // Create stores the Recipient externalID in actor's Project, with addresses and
 // attributes (nil is {}) and its audit entry. It returns domain.FieldErrors for
 // an external_id, Address label or Address value out of the rule, and
-// ports.ErrAlreadyExists for an external_id taken in the Project.
+// ports.ErrAlreadyExists for an external_id taken in the Project. The
+// Recipient returned is the one stored, in the store's form of its numbers.
 // ponytail: attributes sem teto próprio; merges sucessivos podem crescer a linha, teto por Recipient se pesar.
 func (s *Recipients) Create(ctx context.Context, actor domain.Key, externalID string, addresses, attributes map[string]any) (domain.RegisteredRecipient, error) {
 	var broken domain.FieldErrors
@@ -52,10 +53,7 @@ func (s *Recipients) Create(ctx context.Context, actor domain.Key, externalID st
 	}
 	audit := domain.AuditEntry{Project: r.Project, Actor: domain.ActorOf(actor), Action: domain.ActionCreate,
 		ResourceType: domain.ResourceRecipient, ResourceID: externalID, After: r, OccurredAt: at}
-	if err := s.recipients.CreateRecipient(ctx, r, audit); err != nil {
-		return domain.RegisteredRecipient{}, err
-	}
-	return r, nil
+	return s.recipients.CreateRecipient(ctx, r, audit)
 }
 
 // addressesOutOfRule lists, by label, the Address labels and values out of the
@@ -94,12 +92,12 @@ func (s *Recipients) Patch(ctx context.Context, actor domain.Key, project, exter
 }
 
 // Delete removes the Recipient externalID of project, with its audit entry,
-// made by actor, or returns ports.ErrNotFound.
+// made by actor, or returns ports.ErrNotFound. The store fills the entry's
+// before with the row it deleted, which a read before it could leave stale.
 func (s *Recipients) Delete(ctx context.Context, actor domain.Key, project, externalID string) error {
-	current, err := s.Get(ctx, project, externalID)
-	if err != nil {
-		return err
+	if domain.ExternalIDRule(externalID) != "" {
+		return ports.ErrNotFound
 	}
 	return s.recipients.DeleteRecipient(ctx, project, externalID, domain.AuditEntry{Project: project, Actor: domain.ActorOf(actor),
-		Action: domain.ActionDelete, ResourceType: domain.ResourceRecipient, ResourceID: externalID, Before: current, OccurredAt: now()})
+		Action: domain.ActionDelete, ResourceType: domain.ResourceRecipient, ResourceID: externalID, OccurredAt: now()})
 }

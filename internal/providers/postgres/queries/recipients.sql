@@ -1,6 +1,8 @@
--- name: CreateRecipient :exec
+-- name: CreateRecipient :one
+-- Returns the Recipient as stored: jsonb's form of the numbers (1e2 is 100).
 INSERT INTO recipients (project, external_id, addresses, attributes, created_at, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6);
+VALUES ($1, $2, $3, $4, $5, $6)
+RETURNING project, external_id, addresses, attributes, created_at, updated_at;
 
 -- name: Recipient :one
 SELECT project, external_id, addresses, attributes, created_at, updated_at
@@ -31,9 +33,11 @@ WHERE project = sqlc.arg(project) AND external_id = sqlc.arg(external_id)
   AND NOT (addresses = sqlc.arg(addresses) AND attributes = sqlc.arg(attributes))
 RETURNING project, external_id, addresses, attributes, created_at, updated_at;
 
--- name: DeleteRecipient :execrows
+-- name: DeleteRecipient :one
+-- Returns the row deleted, the audit's before, as no concurrent write left it.
 DELETE FROM recipients
-WHERE project = $1 AND external_id = $2;
+WHERE project = $1 AND external_id = $2
+RETURNING project, external_id, addresses, attributes, created_at, updated_at;
 
 -- name: CreateMissingRecipients :exec
 -- The save: the Recipients missing, created empty, in the order given, which

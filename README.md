@@ -419,7 +419,8 @@ curl -X PATCH -H "Authorization: Bearer $project_key" -H "Content-Type: applicat
 curl -X DELETE -H "Authorization: Bearer $project_key" localhost:8080/v1/recipients/u1   # apaga
 ```
 
-O cadastro responde 201 com `Location: /v1/recipients/{external_id}`, com o `external_id`
+O cadastro responde 201 com o Recipient como gravado (um `1e2` em `attributes` volta `100`,
+como no `GET`) e `Location: /v1/recipients/{external_id}`, com o `external_id`
 escapado (`a/b` vira `/v1/recipients/a%2Fb`, e é assim que ele vai no caminho). A leitura, a
 listagem (por `external_id`, byte a byte, sem filtro) e a auditoria trazem `{external_id,
 addresses, attributes, created_at, updated_at}`, com `addresses` e `attributes` sempre objetos.

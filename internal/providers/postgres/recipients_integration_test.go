@@ -44,7 +44,7 @@ func created(t *testing.T, recipients *Recipients, project string, externalIDs .
 	t.Helper()
 	for _, id := range externalIDs {
 		r, entry := recipientCreation(project, id)
-		if err := recipients.CreateRecipient(context.Background(), r, entry); err != nil {
+		if _, err := recipients.CreateRecipient(context.Background(), r, entry); err != nil {
 			t.Fatalf("erro criando %s/%s: %v", project, id, err)
 		}
 	}
@@ -62,17 +62,17 @@ func TestRecipientAndItsAuditRowAreStoredTogetherOrNeitherAndATakenExternalIDIsA
 	refused := entry
 	refused.Actor.Type = "robot" // the audit_log check refuses it, after the Recipient insert went through
 
-	if err := recipients.CreateRecipient(ctx, r, refused); err == nil {
+	if _, err := recipients.CreateRecipient(ctx, r, refused); err == nil {
 		t.Fatal("criou com uma linha de auditoria recusada")
 	}
 	if _, err := recipients.Recipient(ctx, "acme", "a/b"); !errors.Is(err, ports.ErrNotFound) {
 		t.Errorf("leu o Recipient (%v), quer ports.ErrNotFound: a escrita voltou atrás", err)
 	}
 
-	if err := recipients.CreateRecipient(ctx, r, entry); err != nil {
+	if _, err := recipients.CreateRecipient(ctx, r, entry); err != nil {
 		t.Fatalf("erro criando: %v", err)
 	}
-	if err := recipients.CreateRecipient(ctx, r, entry); !errors.Is(err, ports.ErrAlreadyExists) {
+	if _, err := recipients.CreateRecipient(ctx, r, entry); !errors.Is(err, ports.ErrAlreadyExists) {
 		t.Errorf("external_id repetido: erro %v, quer ports.ErrAlreadyExists", err)
 	}
 	got, err := recipients.Recipient(ctx, "acme", "a/b")
@@ -91,7 +91,7 @@ func TestRecipientExternalIDWithAC1ControlCharacterIsRefusedByTheTable(t *testin
 	recipients, _ := recipientsOn(t)
 	r, entry := recipientCreation("acme", "u\u0085")
 
-	if err := recipients.CreateRecipient(context.Background(), r, entry); err == nil {
+	if _, err := recipients.CreateRecipient(context.Background(), r, entry); err == nil {
 		t.Error("a tabela aceitou um external_id com U+0085")
 	}
 }
@@ -195,7 +195,7 @@ func TestIntegratedSystemPatchingOneAttributeKeepsEveryDigitOfTheOthers(t *testi
 	ctx := context.Background()
 	r, entry := recipientCreation("acme", "u1")
 	r.Attributes = map[string]any{"crm_id": json.Number("12345678901234567890"), "score": json.Number("1.50")}
-	if err := recipients.CreateRecipient(ctx, r, entry); err != nil {
+	if _, err := recipients.CreateRecipient(ctx, r, entry); err != nil {
 		t.Fatal(err)
 	}
 	plan := map[string]any{"plan": "pro"}
@@ -212,7 +212,7 @@ func TestIntegratedSystemDeletingARecipientFreesItsExternalIDAndWritesItsAuditRo
 	ctx := context.Background()
 	created(t, recipients, "acme", "u1")
 	gone := domain.AuditEntry{Project: "acme", Actor: recipientActor, Action: "delete", ResourceType: "recipient", ResourceID: "u1",
-		Before: map[string]string{"external_id": "u1"}, OccurredAt: time.Now()}
+		OccurredAt: time.Now()} // no Before: the adapter fills it with the row it deleted
 
 	if err := recipients.DeleteRecipient(ctx, "globex", "u1", gone); !errors.Is(err, ports.ErrNotFound) {
 		t.Errorf("de outro Project: erro %v, quer ports.ErrNotFound", err)
@@ -227,7 +227,24 @@ func TestIntegratedSystemDeletingARecipientFreesItsExternalIDAndWritesItsAuditRo
 	if rows := auditRows(t, pool); len(rows) != 2 {
 		t.Errorf("audit_log %q, quer a criação e a exclusão", rows)
 	}
+	var before map[string]any
+	if err := pool.QueryRow(ctx, `SELECT before FROM audit_log WHERE action = 'delete'`).Scan(&before); err != nil ||
+		before["external_id"] != "u1" || before["addresses"].(map[string]any)["phone"] != "+55" || before["attributes"].(map[string]any)["plan"] != "free" {
+		t.Errorf("before %v (%v), quer o Recipient como estava ao ser apagado", before, err)
+	}
 	created(t, recipients, "acme", "u1")
+}
+
+func TestIntegratedSystemCreatingARecipientGetsItBackAsStored(t *testing.T) {
+	recipients, _ := recipientsOn(t)
+	r, entry := recipientCreation("acme", "u1")
+	r.Attributes = map[string]any{"n": json.Number("1e2")}
+
+	got, err := recipients.CreateRecipient(context.Background(), r, entry)
+
+	if err != nil || got.Attributes["n"] != json.Number("100") || got.ExternalID != "u1" || !got.CreatedAt.Equal(r.CreatedAt) {
+		t.Errorf("criou %+v (%v), quer o Recipient como o jsonb o grava, 1e2 como 100", got, err)
+	}
 }
 
 func TestIntegratedSystemRepeatingAPatchWhoseNumberJSONBNormalizesWritesOnce(t *testing.T) {
@@ -264,7 +281,7 @@ func TestIntegratedSystemSendingAttributesJSONBCannotStoreGetsTheFieldErrorAndNo
 		r, entry := recipientCreation("acme", "u2")
 		r.Attributes = decoded
 
-		createErr := recipients.CreateRecipient(ctx, r, entry)
+		_, createErr := recipients.CreateRecipient(ctx, r, entry)
 		_, patchErr := recipients.PatchRecipient(ctx, "acme", "u1", domain.RecipientPatch{Attributes: &decoded}, patchEntry("acme", "u1", time.Now().UTC()))
 
 		for _, err := range []error{createErr, patchErr} {
