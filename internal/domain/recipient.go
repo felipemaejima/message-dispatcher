@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"maps"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -56,6 +58,57 @@ func AddressRule(v any) string {
 		return "control"
 	}
 	return ""
+}
+
+// MaxNumberDigits is the most digits a number of attributes may have written
+// in full, without exponent: jsonb stores 1e131071 in a few bytes but renders
+// all its 131072 digits on every read.
+const MaxNumberDigits = 100
+
+// AttributesRule is the rule attributes, JSON as encoding/json decodes it into
+// any with UseNumber, break as a Recipient's, or "" when they keep them all:
+// nul (a NUL in some key or string, which jsonb does not store) or range (a
+// number over MaxNumberDigits digits written in full).
+func AttributesRule(attributes map[string]any) string {
+	switch {
+	case some(attributes, func(v any) bool { s, ok := v.(string); return ok && strings.ContainsRune(s, 0) }):
+		return "nul"
+	case some(attributes, func(v any) bool { n, ok := v.(json.Number); return ok && tooLong(n) }):
+		return "range"
+	}
+	return ""
+}
+
+// some says whether bad holds for v, JSON as encoding/json decodes it into any,
+// or for some key or value within it.
+func some(v any, bad func(any) bool) bool {
+	switch v := v.(type) {
+	case []any:
+		return slices.ContainsFunc(v, func(x any) bool { return some(x, bad) })
+	case map[string]any:
+		for k, x := range v {
+			if bad(k) || some(x, bad) {
+				return true
+			}
+		}
+		return false
+	}
+	return bad(v)
+}
+
+// tooLong says whether n, a valid JSON number, has over MaxNumberDigits digits
+// written in full: 1e99 has 100, 1e100 and 1e-100 have 101.
+func tooLong(n json.Number) bool {
+	mantissa, exp, _ := strings.Cut(strings.ToLower(strings.TrimPrefix(string(n), "-")), "e")
+	e := 0
+	if exp != "" {
+		var err error
+		if e, err = strconv.Atoi(exp); err != nil || e > MaxNumberDigits || e < -MaxNumberDigits {
+			return true
+		}
+	}
+	whole, frac, _ := strings.Cut(mantissa, ".")
+	return max(len(whole)+e, 1)+max(len(frac)-e, 0) > MaxNumberDigits
 }
 
 // MergePatch is target with patch merged by JSON Merge Patch (RFC 7396): a

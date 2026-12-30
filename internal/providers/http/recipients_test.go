@@ -95,6 +95,9 @@ func TestIntegratedSystemRegisteringARecipientOutOfTheRulesGets400ListingEachFie
 		`{"external_id": "u1", "addresses": {"email": "a\u0000b"}}`:                       {"addresses.email control"},
 		`{"external_id": "", "addresses": {"Email": 1, "phone": "+55"}}`:                  {"external_id min", "addresses.Email pattern", "addresses.Email type"},
 		`{"external_id": "u1", "name": "Carol"}`:                                          {"<nil> unknown"},
+		`{"external_id": "u1", "attributes": {"a": {"b": ["x\u0000"]}}}`:                  {"attributes nul"},
+		`{"external_id": "u1", "attributes": {"n": [1e131071]}}`:                          {"attributes range"},
+		`{"external_id": "u1", "addresses": {"Email": "a"}, "attributes": {"n": 1e-100}}`: {"addresses.Email pattern", "attributes range"},
 		`{"external_id": "u1", "attributes": ["plan"]}`:                                   {"<nil> json"},
 		`{"external_id": "u1", "addresses": "a@b.com"}`:                                   {"<nil> json"},
 		`{"external_id": "` + strings.Repeat("é", 255) + `", "addresses": {"x": "1"}} {}`: {"<nil> json"},
@@ -331,6 +334,9 @@ func TestIntegratedSystemPatchingARecipientOutOfTheRulesGets400AndNothingChanges
 		`{"addresses": ["a@b.com"]}`:                {"<nil> json"},
 		`{"attributes": "pro"}`:                     {"<nil> json"},
 		`{"addresses": {"Email": null, "x": "\t"}}`: {"addresses.Email pattern", "addresses.x control"},
+		`{"attributes": {"plan": {"n": 1e131071}}}`:  {"attributes range"},
+		`{"attributes": {"plan\u0000": "pro"}}`:      {"attributes nul"},
+		`{"addresses": {"x": ""}, "attributes": {"n": 1` + strings.Repeat("0", 100) + `}}`: {"addresses.x required", "attributes range"},
 	} {
 		recipients := &portstest.Recipients{Stored: []domain.RegisteredRecipient{storedRecipient("acme", "u1")}}
 
