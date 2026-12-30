@@ -145,7 +145,7 @@ O S1 no Redis é o S1 com o broker trocado, como relatório comparativo.
 - `WARMUP` e `PLATEAU`, em segundos (padrão 120 e 600), só encurtam um smoke: o gate vale nos padrões, e o `summary.txt` avisa quando são outros. Com amostras a cada 10 s, um patamar abaixo de uns 40 s fica sem amostra da fila, e o critério da fila reprova.
 - Depois da chegada, o script espera a fila esvaziar, como no S1: a latência das Attempts do patamar só fecha quando todas concluem.
 - Fora do gate, a mesma rodada a 50%, 70% e 90% do teto do S1 (`RATE`) dá a curva de latência, como relatório.
-- A prova de que o `summary.txt` reprova um `worker` que não dá conta é o S2 com `WORKER_CPUS=0.1`: reprova pela vazão, pela fila e pelo ponta a ponta. Com `0.5`, a previsão era reprovar, mas com o `prefetch` 400 ele aprova, com o `worker` cravado no limite ([registro do gate](../benchmarks/2026-12-29-s2.md)).
+- A prova de que o `summary.txt` reprova um `worker` que não dá conta é o S2 com `WORKER_CPUS=0.1`: reprova pela vazão, pela fila e pelo ponta a ponta. Com `0.5`, a previsão era reprovar, mas com o `prefetch` 400 ele aprova, com o `worker` cravado no limite. As duas provas são smokes de 60 s de patamar e uma rodada ([registro do gate](../benchmarks/2026-12-29-s2.md)).
 
 ### Critério do gate
 
