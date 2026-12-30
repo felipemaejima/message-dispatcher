@@ -33,7 +33,7 @@ func (s *Recipients) List(ctx context.Context, project, after string, limit int)
 
 // Create stores the Recipient externalID in actor's Project, with addresses and
 // attributes (nil is {}) and its audit entry. It returns domain.FieldErrors for
-// an external_id, Address label or Address value out of the rule, and
+// an external_id, Address label, Address value or attributes out of the rule, and
 // ports.ErrAlreadyExists for an external_id taken in the Project. The
 // Recipient returned is the one stored, in the store's form of its numbers.
 // ponytail: attributes sem teto próprio; merges sucessivos podem crescer a linha, teto por Recipient se pesar.
@@ -42,7 +42,8 @@ func (s *Recipients) Create(ctx context.Context, actor domain.Key, externalID st
 	if rule := domain.ExternalIDRule(externalID); rule != "" {
 		broken = append(broken, domain.FieldError{Field: "external_id", Rule: rule})
 	}
-	if broken = append(broken, addressesOutOfRule(addresses, false)...); broken != nil {
+	broken = append(broken, addressesOutOfRule(addresses, false)...)
+	if broken = append(broken, attributesOutOfRule(attributes)...); broken != nil {
 		return domain.RegisteredRecipient{}, broken
 	}
 	at := now()
@@ -72,20 +73,34 @@ func addressesOutOfRule(addresses map[string]any, nullable bool) (broken domain.
 	return broken
 }
 
+// attributesOutOfRule is the error of attributes out of domain.AttributesRule, or nil.
+func attributesOutOfRule(attributes map[string]any) domain.FieldErrors {
+	if rule := domain.AttributesRule(attributes); rule != "" {
+		return domain.FieldErrors{{Field: "attributes", Rule: rule}}
+	}
+	return nil
+}
+
 // Patch merges patch into the Recipient externalID of project, with its audit
 // entry, made by actor, and returns the result; a result equal to the current
 // writes nothing. It returns ports.ErrNotFound, and domain.FieldErrors for an
-// Address label or Address value, other than null, out of the rule. The merge
+// Address label or Address value, other than null, or attributes out of the
+// rule; the current attributes kept it already, so the patch's is what is checked. The merge
 // runs in the store, under the row's lock, so a concurrent write is not lost:
 // the store fills the entry's before and after.
 func (s *Recipients) Patch(ctx context.Context, actor domain.Key, project, externalID string, patch domain.RecipientPatch) (domain.RegisteredRecipient, error) {
 	if domain.ExternalIDRule(externalID) != "" {
 		return domain.RegisteredRecipient{}, ports.ErrNotFound
 	}
+	var broken domain.FieldErrors
 	if patch.Addresses != nil {
-		if broken := addressesOutOfRule(*patch.Addresses, true); broken != nil {
-			return domain.RegisteredRecipient{}, broken
-		}
+		broken = addressesOutOfRule(*patch.Addresses, true)
+	}
+	if patch.Attributes != nil {
+		broken = append(broken, attributesOutOfRule(*patch.Attributes)...)
+	}
+	if broken != nil {
+		return domain.RegisteredRecipient{}, broken
 	}
 	return s.recipients.PatchRecipient(ctx, project, externalID, patch, domain.AuditEntry{Project: project, Actor: domain.ActorOf(actor),
 		Action: domain.ActionUpdate, ResourceType: domain.ResourceRecipient, ResourceID: externalID, OccurredAt: now()})

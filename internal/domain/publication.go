@@ -7,7 +7,6 @@ import (
 	"io"
 	"maps"
 	"slices"
-	"strings"
 	"time"
 	"uuid"
 )
@@ -238,11 +237,10 @@ func readRecipients(v any, errs FieldErrors) ([]Recipient, FieldErrors) {
 			}
 		}
 		if v, present := obj["attributes"]; present {
-			switch r.Attributes, ok = v.(map[string]any); {
-			case !ok:
+			if r.Attributes, ok = v.(map[string]any); !ok {
 				broken(".attributes", "type")
-			case hasNUL(r.Attributes): // what jsonb does not store; its numeric range stays the store's to refuse
-				broken(".attributes", "nul")
+			} else if rule := AttributesRule(r.Attributes); rule != "" {
+				broken(".attributes", rule)
 			}
 		}
 		if v, present := obj["save"]; present {
@@ -258,24 +256,6 @@ func readRecipients(v any, errs FieldErrors) ([]Recipient, FieldErrors) {
 		}
 	}
 	return to, errs
-}
-
-// hasNUL says whether v, JSON as encoding/json decodes it into any, has a NUL
-// in some key or string.
-func hasNUL(v any) bool {
-	switch v := v.(type) {
-	case string:
-		return strings.ContainsRune(v, 0)
-	case []any:
-		return slices.ContainsFunc(v, hasNUL)
-	case map[string]any:
-		for k, x := range v {
-			if strings.ContainsRune(k, 0) || hasNUL(x) {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // isTwo says whether v is the number 2, in any form JSON writes it (2, 2.0, 2e0).

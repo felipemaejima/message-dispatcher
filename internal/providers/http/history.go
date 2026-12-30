@@ -84,17 +84,22 @@ type delivery struct {
 	UpdatedAt time.Time              `json:"updated_at"`
 }
 
-func newDelivery(d domain.Delivery) delivery {
+// newDelivery is d as k reads it: without the Address unless k covers manage,
+// for it may be the registry's, which a publish key does not read.
+func newDelivery(d domain.Delivery, k domain.Key) delivery {
+	if !k.Scope.Covers(domain.ScopeManage) {
+		d.Address = ""
+	}
 	out := delivery{ID: d.ID, PublicationID: d.PublicationID, OccurredAt: d.OccurredAt.UTC(), Channel: d.Channel, Address: null(d.Address),
 		Status: d.Status, Reason: null(d.Reason), CreatedAt: d.CreatedAt.UTC(), UpdatedAt: d.UpdatedAt.UTC()}
 	out.Recipient.ExternalID = null(d.RecipientExternalID)
 	return out
 }
 
-func newDeliveries(rows []domain.Delivery) []delivery {
+func newDeliveries(rows []domain.Delivery, k domain.Key) []delivery {
 	items := make([]delivery, len(rows))
 	for i, d := range rows {
-		items[i] = newDelivery(d)
+		items[i] = newDelivery(d, k)
 	}
 	return items
 }
@@ -117,7 +122,7 @@ func listPublicationDeliveries(history ports.HistoryReader) gin.HandlerFunc {
 		if err != nil {
 			return err
 		}
-		p, err := newPage(c, newDeliveries(rows), limit, func(d delivery) any { return d.ID })
+		p, err := newPage(c, newDeliveries(rows, k), limit, func(d delivery) any { return d.ID })
 		if err != nil {
 			return err
 		}
@@ -165,7 +170,7 @@ func getDelivery(history ports.HistoryReader) gin.HandlerFunc {
 		c.JSON(http.StatusOK, struct {
 			delivery
 			Attempts []attempt `json:"attempts"`
-		}{newDelivery(d), attempts})
+		}{newDelivery(d, k), attempts})
 		return nil
 	})
 }
@@ -202,7 +207,7 @@ func listDeliveries(history ports.HistoryReader) gin.HandlerFunc {
 		if err != nil {
 			return err
 		}
-		p, err := newPage(c, newDeliveries(rows), limit, func(d delivery) any { return ports.DeliveryPosition{OccurredAt: d.OccurredAt, ID: d.ID} })
+		p, err := newPage(c, newDeliveries(rows, k), limit, func(d delivery) any { return ports.DeliveryPosition{OccurredAt: d.OccurredAt, ID: d.ID} })
 		if err != nil {
 			return err
 		}

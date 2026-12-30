@@ -95,9 +95,10 @@ func TestIntegratedSystemSendingWhatTheAPIStampsOrAnotherProjectGets400AndNothin
 func TestIntegratedSystemPublishingAnInvalidDirectMessageGets400ListingEveryBrokenField(t *testing.T) {
 	publisher := &portstest.Publisher{}
 
-	w := postDirectMessage(publisher, publishKey, `{"project": "globex", "content": {"E": {}}, "to": [{"save": true}, {"external_id": "u1", "addresses": {"email": ""}}, {"external_id": "u2", "attributes": {"k": ["a\u0000b"]}}]}`)
+	w := postDirectMessage(publisher, publishKey, `{"project": "globex", "content": {"E": {}}, "to": [{"save": true}, {"external_id": "u1", "addresses": {"email": ""}}, {"external_id": "u2", "attributes": {"k": ["a\u0000b"]}}, {"external_id": "u3", "save": true, "attributes": {"n": 1e131071}}]}`)
 
-	want := []string{"project eq", "content.E pattern", "to[0].save external_id", "to[0] required", "to[1].addresses.email required", "to[2].attributes nul"}
+	want := []string{"project eq", "content.E pattern", "to[0].save external_id", "to[0] required", "to[1].addresses.email required", "to[2].attributes nul",
+		"to[3].attributes range"}
 	if got := fieldErrors(t, w); w.Code != http.StatusBadRequest || !slices.Equal(got, want) || len(publisher.Published) != 0 {
 		t.Errorf("status %d, errors %q, want 400 with %q and nothing published", w.Code, got, want)
 	}

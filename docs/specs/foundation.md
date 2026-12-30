@@ -48,7 +48,7 @@ Valem para toda rota pública que as specs seguintes criarem. Nesta spec, a úni
 - **Prefixo `/v1`** em toda rota pública. A versão da API é independente do `version: 2` da Publication na fila.
 - **Timeouts**: o `http.Server` do `serve` tem `ReadHeaderTimeout` de 10 s, `ReadTimeout` de 30 s e `IdleTimeout` de 120 s, para que um cliente lento ou ocioso não segure conexões sem prazo.
 - **Porta**: o `serve` escuta em `:8080` no container. O host publica em `${API_BIND:-127.0.0.1}:${API_PORT:-8080}`.
-- **Caminho**: `UseRawPath` + `UnescapePathValues` ligados, para que um segmento URL-escaped (`a%2Fb`) chegue ao handler como `a/b`. Quem precisa disso é o `external_id`, de `recipients-groups`.
+- **Caminho**: o roteador casa as rotas sobre o caminho escapado (`UseEscapedPath`, sem `UnescapePathValues`), e um middleware global desescapa cada parâmetro uma vez, por `url.PathUnescape`; um escape inválido responde 404. Assim um segmento URL-escaped (`a%2Fb`) é um segmento só e chega ao handler como `a/b`, e `+` chega como `+` (`a%2Fb+c` é `a/b+c`), não como espaço, que é a regra de query string. Quem precisa disso é o `external_id`, de `recipients-groups`.
 - **JSON**: `snake_case`, timestamps em RFC 3339.
 - **Corpo**:
   - até 1 MiB em toda rota (`http.MaxBytesReader`), com 413 acima disso, também no handler que lê o corpo cru e devolve o erro da leitura;

@@ -3,6 +3,7 @@ package domain
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -147,7 +148,6 @@ func TestSystemPublishingANULInARecipientsAttributesHasItRefusedAtItsPosition(t 
 		m["to"] = []any{
 			map[string]any{"external_id": "u0", "save": true, "attributes": map[string]any{"plan": map[string]any{"tier": []any{"x\x00"}}}},
 			map[string]any{"external_id": "u1", "attributes": map[string]any{"a\x00": 1}},
-			map[string]any{"external_id": "u2", "save": true, "attributes": map[string]any{"n": json.Number("1e999999"), "s": "ok"}},
 		}
 	})
 
@@ -155,7 +155,30 @@ func TestSystemPublishingANULInARecipientsAttributesHasItRefusedAtItsPosition(t 
 
 	want := FieldErrors{{Field: "to[0].attributes", Rule: "nul"}, {Field: "to[1].attributes", Rule: "nul"}}
 	if reason != ReasonInvalid || !reflect.DeepEqual(errs, want) {
-		t.Errorf("got %q %v, want invalid %v: the numeric range is the store's to refuse", reason, errs, want)
+		t.Errorf("got %q %v, want invalid %v", reason, errs, want)
+	}
+}
+
+// A number of attributes is read back in full on every read: 1e131071 would be
+// 131072 characters. Over 100 digits written in full, it is refused.
+func TestSystemPublishingANumberOver100DigitsInFullInAttributesHasItRefusedAtItsPosition(t *testing.T) {
+	refused := []string{"1e100", "-1e100", "1e-100", "1E+100", "1e999999", "1e-16383", "1e99999999999999999999",
+		"1" + strings.Repeat("0", 100), "0." + strings.Repeat("0", 99) + "1", "12345.6e96", "1.7976931348623157e+308"}
+	kept := []string{"1e99", "-1e99", "1e-99", "12345678901234567890", "1.5e-20", strings.Repeat("9", 100), "0"}
+	to := []any{}
+	for _, n := range append(refused, kept...) {
+		to = append(to, map[string]any{"external_id": "u" + n, "save": true, "attributes": map[string]any{"plan": []any{map[string]any{"n": json.Number(n)}}}})
+	}
+	body := directMessage(t, func(m map[string]any) { m["to"] = to })
+
+	reason, errs := rejection(t, body)
+
+	var want FieldErrors
+	for i := range refused {
+		want = append(want, FieldError{Field: fmt.Sprintf("to[%d].attributes", i), Rule: "range"})
+	}
+	if reason != ReasonInvalid || !reflect.DeepEqual(errs, want) {
+		t.Errorf("got %q %v,\nwant invalid %v: refused %q, kept %q", reason, errs, want, refused, kept)
 	}
 }
 

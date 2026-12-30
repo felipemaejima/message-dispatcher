@@ -510,7 +510,7 @@ func TestSystemSavingAttributesTheStoreCannotHoldHasThePublicationRejectedNotRet
 	w.recipients = unstorableRegistry{w.registry}
 
 	out := w.handle(t, publish(t, func(m map[string]any) {
-		m["to"] = []any{map[string]any{"external_id": "u-1", "save": true, "attributes": map[string]any{"n": json.Number("1e999999")}}}
+		m["to"] = []any{map[string]any{"external_id": "u-1", "save": true, "attributes": map[string]any{"n": json.Number("1e99")}}} // the envelope keeps it: the store is the backstop
 	}))
 
 	if out != domain.DeadLetter(domain.ReasonInvalid) || len(w.history.Stored) != 0 {
