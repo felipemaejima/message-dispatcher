@@ -1,11 +1,13 @@
 package domain
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	htmltemplate "html/template"
 	"io"
 	"maps"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -62,6 +64,7 @@ func CheckRequired(required []string) FieldErrors {
 const (
 	MaxTemplateSource = 64 << 10 // bytes per field
 	MaxRangeNesting   = 2
+	MaxRenderedField  = 1 << 20 // bytes a field renders to
 )
 
 // CompiledContent is a Channel's content of a Template, compiled: one template
@@ -123,6 +126,8 @@ func compileField(f Field, source string) (interface{ Execute(io.Writer, any) er
 		if len(t.Templates()) > 1 || forbidden(t.Tree.Root, 0) {
 			return nil, broken("forbidden", nil)
 		}
+		t.Funcs(texttemplate.FuncMap{rangeFunc: rangeGuard})
+		guardRanges(t.Tree, t.Tree.Root)
 		return t, nil
 	}
 	original, err := htmltemplate.New(f.Name).Option("missingkey=error").Parse(source)
@@ -132,11 +137,12 @@ func compileField(f Field, source string) (interface{ Execute(io.Writer, any) er
 	if len(original.Templates()) > 1 || forbidden(original.Tree.Root, 0) {
 		return nil, broken("forbidden", nil)
 	}
-	t, err := htmltemplate.New(f.Name).Option("missingkey=error").Funcs(htmltemplate.FuncMap{lidFunc: lid}).
+	t, err := htmltemplate.New(f.Name).Option("missingkey=error").Funcs(htmltemplate.FuncMap{lidFunc: lid, rangeFunc: rangeGuard}).
 		Parse(withLids(source, original.Tree.Root))
 	if err != nil {
 		return nil, broken("syntax", err)
 	}
+	guardRanges(t.Tree, t.Tree.Root) // before the first execution, which escapes the tree
 	// html/template only escapes on the first execution; any other error (a key
 	// the empty data lacks) is not the author's.
 	var escape *htmltemplate.Error
@@ -192,6 +198,44 @@ func fieldChain(p *parse.PipeNode) bool {
 	return false
 }
 
+// rangeFunc is the internal function guardRanges puts in front of each
+// range's pipeline: as with lidFunc, the author's source never reaches it.
+const rangeFunc = "rangeGuard"
+
+// rangeGuard refuses a number to range over: since Go 1.22 range iterates an
+// integer, and {{range .data.n}}{{end}} with a huge n would spin without output,
+// past both the output cap and the cap on elements.
+func rangeGuard(v any) (any, error) {
+	if r := reflect.ValueOf(v); r.CanInt() || r.CanUint() {
+		return nil, errors.New("range over a number")
+	}
+	return v, nil
+}
+
+// guardRanges puts rangeFunc in front of the pipeline of each range under n,
+// a single field chain by the structural rules.
+func guardRanges(tree *parse.Tree, n parse.Node) {
+	switch n := n.(type) {
+	case *parse.ListNode:
+		if n != nil {
+			for _, c := range n.Nodes {
+				guardRanges(tree, c)
+			}
+		}
+	case *parse.IfNode:
+		guardRanges(tree, n.List)
+		guardRanges(tree, n.ElseList)
+	case *parse.WithNode:
+		guardRanges(tree, n.List)
+		guardRanges(tree, n.ElseList)
+	case *parse.RangeNode:
+		cmd := n.Pipe.Cmds[0]
+		cmd.Args = []parse.Node{parse.NewIdentifier(rangeFunc).SetTree(tree).SetPos(cmd.Args[0].Position()), cmd.Args[0]}
+		guardRanges(tree, n.List)
+		guardRanges(tree, n.ElseList)
+	}
+}
+
 // outlookLid is a lid of an Outlook conditional comment: <!--[if …]>, maybe
 // followed by <!-->, and <![endif]-->, maybe preceded by <!--. The condition
 // holds no braces nor angle brackets, so a lid never wraps an action.
@@ -244,4 +288,107 @@ func withLids(source string, root *parse.ListNode) string {
 	}
 	out.WriteString(source[at:])
 	return out.String()
+}
+
+// TemplateRecipient is what a template sees of a Recipient: its Addresses and
+// attributes as the caller resolved them for this send.
+type TemplateRecipient struct {
+	ExternalID string // "" when absent
+	Addresses  map[string]string
+	Attributes map[string]any
+}
+
+// TemplateData is the only shape a template sees: {"data": …, "recipient":
+// {"external_id"?, "attributes", "addresses"}}, in new maps.
+func TemplateData(data map[string]any, recipient TemplateRecipient) map[string]any {
+	addresses := make(map[string]any, len(recipient.Addresses))
+	for label, a := range recipient.Addresses {
+		addresses[label] = a
+	}
+	r := map[string]any{"attributes": templateValue(recipient.Attributes), "addresses": addresses}
+	if recipient.ExternalID != "" {
+		r["external_id"] = recipient.ExternalID
+	}
+	return map[string]any{"data": templateValue(data), "recipient": r}
+}
+
+// templateValue is a copy of v, JSON as decoded into any with UseNumber, with
+// each json.Number an int64 when it is an integer that fits, a float64 if not.
+func templateValue(v any) any {
+	switch v := v.(type) {
+	case json.Number:
+		if i, err := v.Int64(); err == nil {
+			return i
+		}
+		f, _ := v.Float64() // past float64 (1e400), ±Inf
+		return f
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for k, e := range v {
+			out[k] = templateValue(e)
+		}
+		return out
+	case []any:
+		out := make([]any, len(v))
+		for i, e := range v {
+			out[i] = templateValue(e)
+		}
+		return out
+	}
+	return v
+}
+
+// MissingPaths returns the paths of required that data, from TemplateData,
+// lacks: a segment absent, a null value or a segment before the last that is
+// not an object. An empty string is there.
+func MissingPaths(required []string, data map[string]any) []string {
+	var missing []string
+	for _, path := range required {
+		var v any = data
+		for segment := range strings.SplitSeq(path, ".") {
+			object, _ := v.(map[string]any)
+			v = object[segment] // nil when v is not an object
+		}
+		if v == nil {
+			missing = append(missing, path)
+		}
+	}
+	return missing
+}
+
+// ErrRender is a content that does not render on the data given.
+var ErrRender = errors.New("render failed")
+
+// Render runs each field of the content on data, from TemplateData, with CR
+// and LF removed from line fields. A missing key, an output over
+// MaxRenderedField or any other error of the engine is ErrRender, bare: the
+// engine's message carries values of the data.
+func (c CompiledContent) Render(data map[string]any) (map[string]string, error) {
+	out := make(map[string]string, len(c.fields))
+	for name, f := range c.fields {
+		w := cappedWriter{left: MaxRenderedField}
+		if err := f.template.Execute(&w, data); err != nil {
+			return nil, ErrRender
+		}
+		out[name] = w.b.String()
+		if f.kind == KindLine {
+			out[name] = lineBreaks.Replace(out[name])
+		}
+	}
+	return out, nil
+}
+
+// cappedWriter refuses to grow past left bytes. Builder is a field, not
+// embedded, so its WriteString does not bypass the cap.
+type cappedWriter struct {
+	b    strings.Builder
+	left int
+}
+
+func (w *cappedWriter) Write(p []byte) (int, error) {
+	if len(p) > w.left {
+		return 0, ErrRender
+	}
+	w.left -= len(p)
+	return w.b.Write(p)
 }
