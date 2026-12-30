@@ -103,7 +103,8 @@ func (r *Recipients) PatchRecipient(ctx context.Context, project, externalID str
 
 // unstorable is err, or the 400 of attributes, the only free-form input, when
 // jsonb refuses them: a NUL in a key or string (22P05), or a number numeric
-// cannot hold, by its exponent or its digits (22003).
+// cannot hold, by its exponent or its digits (22003): the backstop of
+// domain.AttributesRule, which refuses both first.
 func unstorable(err error) error {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {

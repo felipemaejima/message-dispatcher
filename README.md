@@ -421,13 +421,15 @@ curl -X DELETE -H "Authorization: Bearer $project_key" localhost:8080/v1/recipie
 
 O cadastro responde 201 com o Recipient como gravado (um `1e2` em `attributes` volta `100`,
 como no `GET`) e `Location: /v1/recipients/{external_id}`, com o `external_id`
-escapado (`a/b` vira `/v1/recipients/a%2Fb`, e é assim que ele vai no caminho). A leitura, a
+escapado (`a/b` vira `/v1/recipients/a%2Fb`, e é assim que ele vai no caminho; `+` é sempre `+`,
+nunca espaço, escapado como `%2B` ou não). A leitura, a
 listagem (por `external_id`, byte a byte, sem filtro) e a auditoria trazem `{external_id,
 addresses, attributes, created_at, updated_at}`, com `addresses` e `attributes` sempre objetos.
 `external_id` fora da regra, rótulo fora de `^[a-z][a-z0-9_]{0,63}$`, valor de Address que não é
-string, vazio ou com caractere de controle, ou, em `attributes`, o que o Postgres não guarda (um
-NUL, `\u0000`, em qualquer chave ou string, regra `nul`; um número de expoente ou dígitos demais
-para o `numeric`, regra `range`), respondem 400 `validation`; `external_id` repetido no
+string, vazio ou com caractere de controle, ou, em `attributes`, um NUL (`\u0000`) em qualquer
+chave ou string (regra `nul`) ou um número com mais de 100 dígitos escrito por extenso (`1e99`
+passa, `1e100` e `1e-100` não; regra `range`, porque o Postgres devolve o número por extenso em
+toda leitura), respondem 400 `validation`; `external_id` repetido no
 Project, 409 `already-exists` (o mesmo em outro Project é aceito). Recipient de outro Project, ou
 um `external_id` fora da regra no caminho, responde 404. `attributes` não tem teto próprio além
 do 1 MiB do body.
@@ -452,11 +454,9 @@ Publication, antes de gravar qualquer Delivery: uma volta de retry não repete o
 `PATCH` feito entre as voltas continua valendo. Os números de `attributes` chegam com todos os
 dígitos. O `save` é escrita do worker e não grava linha de auditoria. Um NUL (`\u0000`) em
 qualquer chave ou string de `attributes`, com ou sem `save`, é recusado pela validação do
-envelope: 400 `validation` na API, com `{"field": "to[i].attributes", "rule": "nul"}`. Um número
-que o `numeric` não comporta em `attributes` faz o worker rejeitar a Publication inteira
-(dead-letter `invalid`, com `{"field": "to.attributes", "rule": "range"}` em
-`GET /v1/rejected-publications`), sem Delivery nem Recipient gravados; a API responde 202 e não
-confere isso antes.
+envelope: 400 `validation` na API, com `{"field": "to[i].attributes", "rule": "nul"}`, e o mesmo
+para um número com mais de 100 dígitos por extenso, com `"rule": "range"`; o worker rejeita a
+Publication com os mesmos erros (dead-letter `invalid`).
 
 O `DELETE` responde 204 e apaga de vez: o `external_id` fica livre na hora, e o Recipient sai de
 todos os Groups, sem linha de auditoria para essa saída. **O histórico fica**: as Deliveries
@@ -679,6 +679,9 @@ curl -H "Authorization: Bearer $project_key" "localhost:8080/v1/deliveries/$deli
   result, provider, provider_message_id, http_status, provider_code, error}]` por `number`
   (`[]` numa Delivery pulada). Um campo sem valor vem `null`, e o `duration_ms` de uma
   Attempt ainda `sending` também.
+
+O `address` vem `null` para a chave `publish`, mesmo quando a Delivery teve um: ele pode ser o
+Address do cadastro de Recipients, que a `publish` não lê. A `manage` e a `admin` veem o valor.
 
 **O histórico é eventual**: o `GET` responde 404 até o worker consumir a Publication, e
 também para um `id` inexistente, que não é UUID ou de outro Project. O `occurred_at` é

@@ -500,9 +500,9 @@ paths:
         transacao. external_id fora da regra (vazio, rule min; acima de 255 caracteres, rule
         max; com caractere de controle, rule control), rotulo de Address fora do pattern (rule
         pattern) ou valor de Address que nao e string (rule type), vazio ou null (rule required)
-        ou com caractere de controle (rule control), ou, em attributes, o que o Postgres nao
-        guarda (field attributes: um NUL em qualquer chave ou string, rule nul; um numero de
-        expoente ou digitos demais para o numeric, rule range): 400 validation, com o caminho no
+        ou com caractere de controle (rule control), ou, em attributes, um NUL em qualquer chave
+        ou string (field attributes, rule nul) ou um numero com mais de 100 digitos escrito por
+        extenso, sem expoente (1e99 passa, 1e100 e 1e-100 nao; rule range): 400 validation, com o caminho no
         field (addresses.email). external_id que o Project ja tem: 409 already-exists; o mesmo
         external_id em outro Project e aceito. attributes nao tem teto alem do 1 MiB do body.
       security:
@@ -537,7 +537,7 @@ paths:
           description: O Recipient cadastrado, como gravado (1e2 em attributes volta 100, como no GET)
           headers:
             Location:
-              description: /v1/recipients/{external_id}, com o external_id URL-escaped (a/b vira a%2Fb)
+              description: /v1/recipients/{external_id}, com o external_id URL-escaped (a/b vira a%2Fb, + fica +)
               schema:
                 type: string
           content:
@@ -585,7 +585,9 @@ paths:
       - name: external_id
         in: path
         required: true
-        description: O external_id, URL-escaped (a/b vai como a%2Fb); fora da regra responde 404
+        description: |
+          O external_id, URL-escaped (a/b vai como a%2Fb), desescapado uma vez como segmento de
+          caminho: + e +, nunca espaco (a%2Fb+c e a%2Fb%2Bc sao a/b+c). Fora da regra responde 404
         schema:
           type: string
     get:
@@ -626,8 +628,8 @@ paths:
         regra, 404 sem consultar o banco; 400 validation de campo (rotulo de Address fora do
         pattern, rule pattern; valor de Address que nao e string nem null, rule type, vazio,
         rule required, ou com caractere de controle, rule control); 404 para Recipient
-        inexistente no Project da chave; 400 validation para attributes que o Postgres nao
-        guarda (rule nul ou range, como na criacao).
+        inexistente no Project da chave; 400 validation para attributes do patch com NUL ou
+        numero acima de 100 digitos por extenso (rule nul ou range, como na criacao).
       security:
         - bearer: []
       requestBody:
@@ -1321,8 +1323,8 @@ components:
           description: |
             Com save, mesclado nos attributes do cadastro; null remove a chave. Um NUL em
             qualquer chave ou string, com ou sem save, e 400 validation (field to[i].attributes,
-            rule nul); um numero que o numeric do Postgres nao comporta so o worker recusa
-            (rejected-publications, field to.attributes, rule range).
+            rule nul), e um numero com mais de 100 digitos escrito por extenso tambem (rule
+            range); o worker recusa os dois do mesmo jeito (rejected-publications).
         save:
           type: boolean
           description: Exige external_id; cadastra ou mescla o Recipient (ver RegisteredRecipient)
@@ -1657,7 +1659,10 @@ components:
               description: null para o Recipient so com Addresses
         address:
           type: [string, "null"]
-          description: O Address usado no envio; null quando a Delivery foi pulada ou falhou antes de ter um
+          description: |
+            O Address usado no envio; null quando a Delivery foi pulada ou falhou antes de ter um.
+            Vem null tambem para uma chave que nao cobre manage (a publish): o Address pode ser o
+            do cadastro de Recipients, que a publish nao le. manage e admin veem o valor.
         status:
           $ref: "#/components/schemas/DeliveryStatus"
         reason:
