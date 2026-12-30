@@ -99,46 +99,24 @@ func (h *DirectMessages) Handle(ctx context.Context, body []byte) domain.Outcome
 		return domain.Ack
 	}
 	if len(states) == 0 { // the save runs only before any Delivery is stored: a later round would undo a PATCH made in between
-		patches := map[string]domain.RecipientPatch{}
-		for _, r := range m.To {
-			if r.Save {
-				patches[r.ExternalID] = r.Patch()
+		var unstorable domain.FieldErrors
+		switch err := h.save(db, m, at); {
+		case errors.As(err, &unstorable): // the same on every redelivery: rejected, not retried
+			for i := range unstorable {
+				unstorable[i].Field = "to." + unstorable[i].Field
 			}
-		}
-		if len(patches) > 0 {
-			var unstorable domain.FieldErrors
-			switch err := h.recipients.SaveRecipients(db, m.Project, patches, at); {
-			case errors.As(err, &unstorable): // the same on every redelivery: rejected, not retried
-				for i := range unstorable {
-					unstorable[i].Field = "to." + unstorable[i].Field
-				}
-				return h.reject(db, log, m, domain.Rejection{Reason: domain.ReasonInvalid, Errors: unstorable})
-			case err != nil:
-				return failed(log, err)
-			}
+			return h.reject(db, log, m, domain.Rejection{Reason: domain.ReasonInvalid, Errors: unstorable})
+		case err != nil:
+			return failed(log, err)
 		}
 	}
 	routes, err := h.routes(db, m, names)
 	if err != nil {
 		return failed(log, err)
 	}
-	// The registry is read only for the external_ids missing an inline Address in some Channel's label.
-	var labels, lookup []string
-	for _, rt := range routes {
-		if rt.refused == "" {
-			labels = append(labels, rt.channel.AddressLabel)
-		}
-	}
-	for _, r := range m.To {
-		if r.ExternalID != "" && slices.ContainsFunc(labels, func(label string) bool { _, inline := r.Addresses[label]; return !inline }) {
-			lookup = append(lookup, r.ExternalID)
-		}
-	}
-	var registered map[string]map[string]string
-	if len(lookup) > 0 {
-		if registered, err = h.recipients.RecipientAddresses(db, m.Project, lookup); err != nil {
-			return failed(log, err)
-		}
+	registered, err := h.registered(db, m, routes)
+	if err != nil {
+		return failed(log, err)
 	}
 
 	// ponytail: uma transação por Publication; juntar Publications num commit se o S1 acusar o Postgres.
@@ -351,6 +329,41 @@ func outcome(s *send, maxAttempts int, providerID string, err error) {
 	default:
 		s.delivery.Status = domain.StatusRetrying
 	}
+}
+
+// save merges into the registry, at at, the Recipients of m with save.
+func (h *DirectMessages) save(ctx context.Context, m domain.DirectMessage, at time.Time) error {
+	patches := map[string]domain.RecipientPatch{}
+	for _, r := range m.To {
+		if r.Save {
+			patches[r.ExternalID] = r.Patch()
+		}
+	}
+	if len(patches) == 0 {
+		return nil
+	}
+	return h.recipients.SaveRecipients(ctx, m.Project, patches, at)
+}
+
+// registered is the registry's Addresses, by external_id, of the Recipients of
+// m missing an inline Address in the label of some Channel of routes that
+// delivers: without any, no query.
+func (h *DirectMessages) registered(ctx context.Context, m domain.DirectMessage, routes map[string]route) (map[string]map[string]string, error) {
+	var labels, lookup []string
+	for _, rt := range routes {
+		if rt.refused == "" {
+			labels = append(labels, rt.channel.AddressLabel)
+		}
+	}
+	for _, r := range m.To {
+		if r.ExternalID != "" && slices.ContainsFunc(labels, func(label string) bool { _, inline := r.Addresses[label]; return !inline }) {
+			lookup = append(lookup, r.ExternalID)
+		}
+	}
+	if len(lookup) == 0 {
+		return nil, nil
+	}
+	return h.recipients.RecipientAddresses(ctx, m.Project, lookup)
 }
 
 // routes resolves each Channel named in content, in one query for those not
