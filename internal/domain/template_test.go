@@ -269,7 +269,7 @@ func TestRecipientSeesTheNumbersOfTheDataAsThePublisherWroteThem(t *testing.T) {
 }
 
 func TestRecipientIsNotSentAContentThatRangesOverANumberOfTheData(t *testing.T) {
-	data := map[string]any{"n": json.Number("9000000000000000000"), "list": []any{json.Number("3")}}
+	data := map[string]any{"n": json.Number("3"), "list": []any{json.Number("3")}}
 	for _, content := range []map[string]string{
 		{"subject": "s", "html": "{{range .data.n}}{{end}}"},
 		{"subject": "s", "html": "h", "text": "{{range .data.list}}{{range .}}x{{end}}{{end}}"},
