@@ -150,9 +150,9 @@ O adiamento não pode gastar Attempt, e `direct-message` grava a Attempt `sendin
 ### Semáforo por Channel
 
 - Um semáforo por (`project`, `name`) do Channel, **por réplica**, para que N Publications simultâneas não abram N conexões no mesmo Channel. A goroutine do Channel o toma antes de cada `Send` e o solta logo depois. A espera nele não conta para o teto de 5 s do bucket.
-- O tamanho é uma constante, **400**, igual ao prefetch calibrado ([registro](../benchmarks/2026-12-29-s1-prefetch.md)) até a [calibração do semáforo](benchmark.md#calibração-do-prefetch-e-do-semáforo) (`// ponytail:` no código, com esse teto). O gate do benchmark (fake a 100 ms, 1.000 Deliveries/s, 1 Channel) precisa de umas 100 chamadas simultâneas no mesmo Channel, e um valor menor o derrubaria. O valor vencedor sai da calibração de `benchmark` (S1 e S5).
+- O tamanho é uma constante, **400**, igual ao prefetch calibrado ([registro](../benchmarks/2026-12-29-s1-prefetch.md)), e é o vencedor da [calibração do semáforo](benchmark.md#calibração-do-prefetch-e-do-semáforo) no S1 e no S5 ([registro](../benchmarks/2026-12-30-s5-semaphore.md)): com 200, o S1 cai a 69,5% e o S5 a 93,2% do teto com 400 (`// ponytail:` no código). O gate do benchmark (fake a 100 ms, 1.000 Deliveries/s, 1 Channel) precisa de umas 100 chamadas simultâneas no mesmo Channel, e um valor menor o derrubaria.
 - Vive na entrada do cache de Channels, ao lado do limiter, e some com ela na varredura.
-- Num tamanho igual ao prefetch, ele não trava nada, porque cada Publication tem uma goroutine por Channel que chama o `Send` em sequência. Ele passa a valer quando a calibração o puser abaixo do prefetch.
+- Num tamanho igual ao prefetch, ele não trava nada, porque cada Publication tem uma goroutine por Channel que chama o `Send` em sequência. Ele só passaria a valer abaixo do prefetch, o que a calibração rejeitou.
 
 ## `Idempotency-Key`
 

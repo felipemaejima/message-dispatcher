@@ -257,7 +257,7 @@ As constantes atuais valem até o primeiro resultado contrário.
 | Constante ou atalho | Cenário | Regra |
 |---|---|---|
 | `prefetch` 400, calibrado ([registro](../benchmarks/2026-12-29-s1-prefetch.md); era 100) ([`direct-message`](direct-message.md#port-consumer-v2)) | S1 | o menor a até 5% do maior teto |
-| semáforo por Channel 400, igual ao `prefetch` calibrado (era 100) ([`delivery-guarantees`](delivery-guarantees.md#semáforo-por-channel)) | S1, S5 | o menor que mantém os tetos a ≥ 95% |
+| semáforo por Channel 400, igual ao `prefetch`, calibrado ([registro](../benchmarks/2026-12-30-s5-semaphore.md); era 100) ([`delivery-guarantees`](delivery-guarantees.md#semáforo-por-channel)) | S1, S5 | o menor que mantém os tetos a ≥ 95% |
 | 1 MiB por Publication | S1 (e S4) com 1 KB, 64 KB e 1 MiB | só cai se o `1m` derrubar a réplica: OOM ou restart |
 | 1.000 Recipients por `flow_batch` | S4 | muda se outro tamanho der ≥ 20% mais vazão sem piorar o head-of-line |
 | atalho inline para Event sem Group | S3 | entra se o S3 custar ≥ 20% da vazão do S1 |
