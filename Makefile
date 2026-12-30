@@ -48,10 +48,16 @@ instance-key: ## Cria, lista ou revoga Instance keys (ARGS=create | list | "revo
 rotate-credentials: ## Recifra as credenciais de Channel com a CREDENTIALS_KEY (rotacao)
 	$(COMPOSE) run --rm api rotate-credentials
 
+# Leva dezenas de minutos e ocupa a maquina. Os parametros (S, WORKERS, ...) vao pelo ambiente.
+bench: ## Benchmark num projeto Compose a parte (S=s1|s2|s5|s6|s7|s8|s9, INDEXES=pk; ver README, Benchmark)
+	@bench/run.sh
+
 # --- go (tudo em container) -------------------------------------------------
 
 # -race: o golang:1.27 tem cgo e gcc; o cache de Channels se diz seguro para uso concorrente.
-test: ## Testes unitarios com o race detector (sem rede, sem e-mail real)
+# Os bench/*_test.sh rodam no host: so bash e awk, sem Go e sem Docker.
+test: ## Testes unitarios com o race detector e os dos scripts do bench (sem rede, sem e-mail real)
+	@for t in bench/*_test.sh; do echo "$$t"; bash "$$t" || exit 1; done
 	$(GO) test -short -race ./...
 
 # Na rede do Compose, com as URLs que o compose.yml monta, salvo se o .env as define.
@@ -95,4 +101,4 @@ shell: ## Abre um shell no container Go
 clean: ## Limpa binarios e cache de build
 	rm -rf bin .cache
 
-.PHONY: help up down logs migrate instance-key rotate-credentials sqlc test test-integration vet tidy deps build shell clean
+.PHONY: help up down logs bench migrate instance-key rotate-credentials sqlc test test-integration vet tidy deps build shell clean

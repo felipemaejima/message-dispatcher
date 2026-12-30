@@ -174,7 +174,7 @@ O `Makefile` sempre usa `-f compose.yml -f compose.dev.yml`. O overlay:
 - publica no localhost o Postgres (`${POSTGRES_PORT:-5432}`) e o management (`${RABBITMQ_MANAGEMENT_PORT:-15672}`). Com elas e `API_PORT`/`BROKER_PORT`, dois `make up` (worktrees paralelos) sobem lado a lado;
 - usa as credenciais `app`/`app`. O `Makefile` exporta `POSTGRES_PASSWORD` e `RABBITMQ_PASSWORD` com padrão `app`, `DISPATCHER_VERSION` com padrão `dev` (a tag da imagem construída localmente) e, desde [`channels`](channels.md), `CREDENTIALS_KEY` com um valor fixo de dev, público no repositório e marcado num comentário como só de dev, quando o `.env` não as define, porque o `${…:?}` do `compose.yml` é avaliado antes do overlay. Um `docker compose up` sem o `Makefile` continua recusando subir sem elas.
 
-O overlay de bench (`bench/compose.bench.yml`) é de `benchmark`, e o `FAKE_PROVIDER_ENABLED` de `channels`.
+O overlay de bench (`bench/compose.bench.yml`) é de [`benchmark`](benchmark.md#benchcomposebenchyml), e o `FAKE_PROVIDER_ENABLED` de `channels`.
 
 ## Fluxo v1 até `direct-message`
 
@@ -192,7 +192,7 @@ O Go continua em container `golang:1.27`, sem nada além de Docker no host.
 | `make down` | derruba o ambiente |
 | `make logs` | acompanha os logs dos serviços |
 | `make migrate` | roda o serviço `migrate` (`run --rm`) |
-| `make test` | testes unitários (`-short -race`, sem rede) |
+| `make test` | testes unitários (`-short -race`, sem rede), e os testes dos scripts do bench (`bench/*_test.sh`, bash e awk no host) desde [`benchmark`](benchmark.md) |
 | `make test-integration` | testes de integração dos adapters, rodados na rede do Compose, com o `.env`, se existir, e as URLs que o `compose.yml` monta (as do `.env`, se definidas), para que nenhum teste pule por URL vazia |
 | `make vet`, `make tidy`, `make build`, `make shell`, `make clean` | como hoje |
 | `make ci` | tudo o que o job `check` roda, na mesma ordem (ver [CI](#ci)) |
@@ -294,7 +294,6 @@ As specs seguintes acrescentam as suas: `HISTORY_RETENTION_DAYS` (`direct-messag
 | `instance-key`, Projects, Project keys, middleware de auth, `audit_log`, a primeira migration e a configuração do sqlc | `tenancy` |
 | Channels, `GET /providers`, cifragem de credenciais, Provider `fake` e `FAKE_PROVIDER_ENABLED` | `channels` |
 | Envelope v2, `Publisher` com confirms, topologia completa do broker, pasta `brokers/`, histórico e partições, `HISTORY_RETENTION_DAYS` e a remoção do v1 | `direct-message` |
-| `bench/compose.bench.yml`, k6 e `make bench` | `benchmark` |
 | Redis Streams, `BROKER`, `COMPOSE_FILE`, `REDIS_PASSWORD`, `REDIS_URL` e um arquivo Compose por broker | `redis-broker` |
 
 Fora do v2: Kubernetes, AWS Lambda, rate limit da API (fica com o proxy do operador) e CORS (chega com a UI).

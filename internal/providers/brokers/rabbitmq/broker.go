@@ -28,8 +28,8 @@ var (
 )
 
 // prefetch is how many messages a replica handles at once, one goroutine each.
-// ponytail: constante de partida; calibrar no cenário S1 do benchmark.
-const prefetch = 100
+// Calibrated on benchmark S1: docs/benchmarks/2026-12-29-s1-prefetch.md.
+const prefetch = 400
 
 // DeliveryLimit is the most returns by reject a message takes before the broker
 // dead-letters it as poison: retry(attempt, n) rejects at most MaxAttempts-1

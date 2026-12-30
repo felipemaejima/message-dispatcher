@@ -2,3 +2,4 @@
 bin
 .cache
 .claude/worktrees/
+bench/results/

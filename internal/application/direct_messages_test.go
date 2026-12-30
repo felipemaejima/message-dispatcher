@@ -883,7 +883,7 @@ func TestSystemPublishingToAChannelWithoutRateLimitHasItsDeliveriesSentWithoutWa
 	})
 }
 
-func TestSystemPublishingManyPublicationsAtOnceHasAChannelsProviderCalledAtMost100AtATime(t *testing.T) {
+func TestSystemPublishingMorePublicationsAtOnceThanAChannelTakesHasTheRestWaitForAFreeProviderCallAndAllSent(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorker()
 		var mu sync.Mutex
@@ -900,7 +900,7 @@ func TestSystemPublishingManyPublicationsAtOnceHasAChannelsProviderCalledAtMost1
 		}
 		w.handle(t, publish(t, nil)) // the Project and the Channel are known from here on
 		var bodies [][]byte
-		for range 150 {
+		for range channelSlots + 50 {
 			bodies = append(bodies, publish(t, func(m map[string]any) { m["id"] = uuid.New().String() }))
 		}
 
@@ -910,8 +910,8 @@ func TestSystemPublishingManyPublicationsAtOnceHasAChannelsProviderCalledAtMost1
 		}
 		wg.Wait()
 
-		if most != 100 || len(w.notifier.sent) != 151 {
-			t.Errorf("at most %d calls at once, %d sends, want 100 at once and all 151 sent", most, len(w.notifier.sent))
+		if most != channelSlots || len(w.notifier.sent) != channelSlots+51 {
+			t.Errorf("at most %d calls at once, %d sends, want %d at once and all %d sent", most, len(w.notifier.sent), channelSlots, channelSlots+51)
 		}
 	})
 }

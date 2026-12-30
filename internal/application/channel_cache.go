@@ -19,9 +19,10 @@ import (
 const channelTTL = 30 * time.Second
 
 // channelSlots is how many Provider calls of one Channel run at once in a
-// replica: the prefetch, until benchmark calibrates it.
-// ponytail: 100, igual ao prefetch, não trava nada; a calibração de benchmark (S1 e S5) acerta o valor.
-const channelSlots = 100
+// replica: the prefetch, as benchmark calibrated it.
+// ponytail: 400, igual ao prefetch, não trava nada; calibrado no S1 e no S5 (docs/benchmarks/2026-12-30-s5-semaphore.md):
+// 200 já tira vazão com o fake. Um Provider real com pool menor pede outro valor.
+const channelSlots = 400
 
 // ChannelCache resolves the Channels a Publication names for the worker, per
 // replica, without a query per Publication. Safe for concurrent use.
