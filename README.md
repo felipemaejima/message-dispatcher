@@ -57,7 +57,8 @@ message-dispatcher/
 │   │   ├── direct_messages.go              # Handler da Direct message no worker: Deliveries, envio e histórico
 │   │   ├── instance_keys.go                # Cria, lista e revoga Instance keys
 │   │   ├── project_keys.go                 # Emite, lista e revoga Project keys (com a linha de auditoria)
-│   │   └── projects.go                     # Cria (com a linha de auditoria) e lista os Projects
+│   │   ├── projects.go                     # Cria (com a linha de auditoria) e lista os Projects
+│   │   └── recipients.go                   # Cadastra, altera por Merge Patch e apaga (com a linha de auditoria), lê e lista os Recipients
 │   ├── domain/
 │   │   ├── audit.go                        # Entrada e item da auditoria, e o ator de uma escrita
 │   │   ├── channel.go                      # Channel e as regras de name e address_label
@@ -67,7 +68,8 @@ message-dispatcher/
 │   │   ├── key.go                          # Formato, hash, prefix e escopo das chaves
 │   │   ├── project.go                      # Project e a regra do slug
 │   │   ├── provider.go                     # Campos que um Provider declara, a checagem declarativa e a do conteúdo
-│   │   └── publication.go                  # Envelope v2, validação da Direct message e motivos de dead-letter
+│   │   ├── publication.go                  # Envelope v2, validação da Direct message e motivos de dead-letter
+│   │   └── recipient.go                    # Recipient do cadastro, o MergePatch (RFC 7396) e as regras de external_id e de Address
 │   ├── ports/
 │   │   ├── audit_log.go                    # Interface: leitura da auditoria
 │   │   ├── channels.go                     # Interface: persistência dos Channels
@@ -77,6 +79,7 @@ message-dispatcher/
 │   │   ├── notifier.go                     # Interface: Provider de disparo
 │   │   ├── projects.go                     # Interface: persistência dos Projects
 │   │   ├── publisher.go                    # Interface: publicação na fila, com confirm
+│   │   ├── recipients.go                   # Interface: persistência dos Recipients, com o merge sob o lock da linha
 │   │   └── portstest/                      # Fakes em memória dos ports, para os testes unitários
 │   └── providers/
 │       ├── http/                           # A API (Gin), subcomando serve
@@ -100,6 +103,7 @@ message-dispatcher/
 │           ├── history_reader.go           # Leituras do histórico: por id e a listagem por período
 │           ├── keys.go                     # Pool (pgxpool) e implementação do port de chaves
 │           ├── projects.go                 # Implementação do port de Projects
+│           ├── recipients.go               # Implementação do port de Recipients
 │           ├── migrations/                 # Migrations SQL embutidas no binário
 │           ├── queries/                    # Queries SQL que o sqlc lê
 │           └── db/                         # Código gerado pelo sqlc (commitado, não edite)
@@ -392,6 +396,52 @@ troca o nonce. Lê as mesmas variáveis do `serve`.
 **A credencial do broker equivale a acesso total** ([ADR 0001](docs/adr/0001-multi-project-tenancy.md)):
 publicar direto na fila não passa pela API nem por chave, e o payload pode afirmar qualquer
 `project`. Guarde-a como a do Postgres.
+
+### Recipients
+
+Um **Recipient** cadastrado é alguém que o Project conhece pelo `external_id`, o identificador
+que o sistema integrado escolhe (até 255 caracteres, sem caractere de controle, único no
+Project e imutável), com os seus Addresses por rótulo (`addresses`, um por rótulo, na regra de
+`address_label` dos Channels) e `attributes` livres. Com uma Project key `manage` ou `admin`
+(403 para a `publish`, que não lê nem a lista):
+
+```bash
+curl -H "Authorization: Bearer $project_key" -d '{"external_id": "u1",
+  "addresses": {"email": "a@b.com", "phone": "+5511999999999"}, "attributes": {"plan": "free"}}' localhost:8080/v1/recipients
+curl -H "Authorization: Bearer $project_key" localhost:8080/v1/recipients       # lista, por external_id
+curl -H "Authorization: Bearer $project_key" localhost:8080/v1/recipients/u1    # um
+curl -X PATCH -H "Authorization: Bearer $project_key" -H "Content-Type: application/merge-patch+json" \
+  -d '{"addresses": {"phone": null}, "attributes": {"plan": "pro"}}' localhost:8080/v1/recipients/u1   # tira o phone
+curl -X DELETE -H "Authorization: Bearer $project_key" localhost:8080/v1/recipients/u1   # apaga
+```
+
+O cadastro responde 201 com `Location: /v1/recipients/{external_id}`, com o `external_id`
+escapado (`a/b` vira `/v1/recipients/a%2Fb`, e é assim que ele vai no caminho). A leitura, a
+listagem (por `external_id`, byte a byte, sem filtro) e a auditoria trazem `{external_id,
+addresses, attributes, created_at, updated_at}`, com `addresses` e `attributes` sempre objetos.
+`external_id` fora da regra, rótulo fora de `^[a-z][a-z0-9_]{0,63}$`, valor de Address que não é
+string, vazio ou com caractere de controle, ou, em `attributes`, o que o Postgres não guarda (um
+NUL, `\u0000`, em qualquer chave ou string, regra `nul`; um número de expoente ou dígitos demais
+para o `numeric`, regra `range`), respondem 400 `validation`; `external_id` repetido no
+Project, 409 `already-exists` (o mesmo em outro Project é aceito). Recipient de outro Project, ou
+um `external_id` fora da regra no caminho, responde 404. `attributes` não tem teto próprio além
+do 1 MiB do body.
+
+O `PATCH` é uma **JSON Merge Patch** ([RFC 7396](https://www.rfc-editor.org/rfc/rfc7396)),
+lida como JSON qualquer que seja o `Content-Type`, aplicada separada sobre `addresses` e sobre
+`attributes`: uma chave com `null` remove a chave (`"phone": null` tira o Address do rótulo
+`phone`, e é o único jeito de remover um Address), um objeto mescla recursivamente e qualquer
+outro valor, array inclusive, substitui. Um campo ausente fica como está, e `"addresses": null`
+ou `"attributes": null` esvazia o campo. O `external_id` não muda: mandá-lo responde 400. O merge
+roda sob o lock da linha, então dois `PATCH` simultâneos não perdem a escrita um do outro. Se o
+resultado é igual ao atual (pela igualdade do jsonb: `1e2` é `100`), a resposta é 200 com o
+Recipient, sem escrita e sem linha de auditoria. A resposta traz o Recipient como gravado, com
+os números na forma do jsonb.
+
+O `DELETE` responde 204 e apaga de vez: o `external_id` fica livre na hora. **O histórico
+fica**: as Deliveries guardam o `external_id` como texto e continuam em
+`GET /v1/deliveries?recipient=…`. Nem o `external_id`, nem os Addresses, nem os `attributes`
+entram em log.
 
 ### Direct messages
 

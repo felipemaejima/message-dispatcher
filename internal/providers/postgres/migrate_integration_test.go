@@ -69,10 +69,10 @@ func TestOperatorsMigratingAnEmptyDatabaseAtOnceGetEveryTableAtTheLastVersion(t 
 	if err := db.QueryRow("SELECT max(version_id) FROM goose_db_version").Scan(&version); err != nil {
 		t.Fatalf("erro lendo a tabela de versão: %v", err)
 	}
-	if version != 4 {
-		t.Errorf("versão %d, quer 4", version)
+	if version != 5 {
+		t.Errorf("versão %d, quer 5", version)
 	}
-	for _, table := range []string{"projects", "keys", "audit_log", "channels", "publications", "deliveries", "attempts", "rejected_publications", "idempotency_keys"} {
+	for _, table := range []string{"projects", "keys", "audit_log", "channels", "publications", "deliveries", "attempts", "rejected_publications", "idempotency_keys", "recipients"} {
 		if _, err := db.Exec("SELECT FROM " + table); err != nil {
 			t.Errorf("tabela %s: %v", table, err)
 		}

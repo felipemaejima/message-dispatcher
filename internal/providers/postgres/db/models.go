@@ -97,6 +97,15 @@ type Publication struct {
 	ReceivedAt     pgtype.Timestamptz
 }
 
+type Recipient struct {
+	Project    string
+	ExternalID string
+	Addresses  []byte
+	Attributes []byte
+	CreatedAt  pgtype.Timestamptz
+	UpdatedAt  pgtype.Timestamptz
+}
+
 type RejectedPublication struct {
 	ID            int64
 	Project       string

@@ -33,8 +33,8 @@ O 2 e o 3 são independentes entre si. Cada ticket atualiza as docs que muda (ve
 | Campo | Regra |
 |---|---|
 | `external_id` | obrigatório na criação, até 255 caracteres, sem caractere de controle, pela mesma função de `internal/domain` que valida o envelope v2. É escolhido pelo sistema integrado, único no Project e imutável |
-| `addresses` | objeto do rótulo para o valor. O rótulo segue a regra de `address_label` de [`channels`](channels.md#channel) (`^[a-z][a-z0-9_]{0,63}$`), pela mesma função, e o valor é uma string não vazia. Opcional na criação, com padrão `{}` |
-| `attributes` | objeto JSON livre, sem campos fixos. Opcional na criação, com padrão `{}` |
+| `addresses` | objeto do rótulo para o valor. O rótulo segue a regra de `address_label` de [`channels`](channels.md#channel) (`^[a-z][a-z0-9_]{0,63}$`), pela mesma função, e o valor é uma string não vazia e sem caractere de controle, pela mesma função do valor de Address do envelope v2. Opcional na criação, com padrão `{}` |
+| `attributes` | objeto JSON livre, sem campos fixos. Opcional na criação, com padrão `{}`. O que o jsonb do Postgres não guarda responde 400, traduzido pelo adapter do erro do Postgres: um NUL (`\u0000`) em qualquer chave ou string (`attributes`, regra `nul`) ou um número que o `numeric` não comporta, pelo expoente ou pelos dígitos (`attributes`, regra `range`). Os números ficam com todos os dígitos de uma escrita a outra, na forma que o jsonb grava (`1e2` vira `100`) |
 
 - **Leitura**: `{external_id, addresses, attributes, created_at, updated_at}`. `addresses` e `attributes` são sempre objetos, nunca `null`.
 - **Um Address por rótulo**, e cada Channel lê um rótulo. Um rótulo que nenhum Channel lê é guardado do mesmo jeito.
@@ -52,7 +52,7 @@ A função roda separada sobre `addresses` e sobre `attributes`. O documento do 
 
 - **No `PATCH`**: cada valor de `addresses` é uma string não vazia ou `null`. Assim o resultado é sempre um mapa válido de rótulo para string.
 - **No `save`**: os valores de `addresses` não aceitam `null`, pela validação do envelope de [`direct-message`](direct-message.md#publication-o-envelope-v2). Por isso, o `PATCH` é o único jeito de remover um Address, como decidido. Um `null` dentro de `attributes` remove a chave, como no `PATCH`.
-- **Sem escrita quando nada muda**: se o resultado é igual ao atual, o `PATCH` responde 200 com o Recipient, sem escrita e sem linha de auditoria.
+- **Sem escrita quando nada muda**: se o resultado é igual ao atual, o `PATCH` responde 200 com o Recipient, sem escrita e sem linha de auditoria. A igualdade é a do jsonb (`1e2` igual a `100`), e a resposta traz o Recipient como gravado.
 
 ## Group
 
@@ -99,7 +99,7 @@ Todas sob `/v1`, com as regras gerais de [`foundation`](foundation.md#api-regras
 
 | Caso | Status | `type` |
 |---|---|---|
-| forma; `external_id`, rótulo ou `key` fora da regra; valor de Address vazio ou que não é string; `external_ids` vazio, acima de 1.000 ou repetido; campo desconhecido | 400 | `validation` |
+| forma; `external_id`, rótulo ou `key` fora da regra; valor de Address vazio, com caractere de controle ou que não é string; NUL ou número fora do `numeric` em `attributes`; `external_ids` vazio, acima de 1.000 ou repetido; campo desconhecido | 400 | `validation` |
 | chave `publish` | 403 | `forbidden` |
 | Recipient ou Group inexistente | 404 | `not-found` |
 | `external_id` ou `key` já existe no Project | 409 | `already-exists` |
@@ -189,7 +189,7 @@ Cada escrita de Recipient e de Group pela API grava a sua linha no `audit_log`, 
 
 ## OpenAPI e erros
 
-- **`docs/api/openapi.yaml`**: os paths das doze rotas, com `security` `bearer`. O `PATCH` de Recipient declara `application/merge-patch+json` e `application/json`.
+- **`docs/api/openapi.yaml`**: os paths das doze rotas, com `security` `bearer`. O `PATCH` de Recipient declara `application/merge-patch+json` e `application/json`. O Recipient do cadastro é o schema `RegisteredRecipient`, porque `Recipient` já é o item do `to` do envelope.
 - **`docs/api/problems.md`** ganha `unknown-recipients` (422): algum `external_id` da lista de membros não tem Recipient cadastrado. A extensão `missing` lista quais, e nada foi gravado.
 
 ## Log
