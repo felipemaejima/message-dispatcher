@@ -45,25 +45,10 @@ func getGroup(groups *application.Groups) gin.HandlerFunc {
 // listGroups is GET /v1/groups: the page of the key's Project's Groups by key.
 func listGroups(groups *application.Groups) gin.HandlerFunc {
 	return handle(func(c *gin.Context) error {
-		var after string
-		limit, err := readPage(c, &after)
-		if err != nil {
-			return err
-		}
-		if after != "" && !domain.ValidSlug(after) { // the cursor is not signed
-			return newProblem(http.StatusBadRequest, slugValidation, "cursor does not decode")
-		}
 		k, _ := principal(c)
-		rows, err := groups.List(c.Request.Context(), k.Project, after, limit+1)
-		if err != nil {
-			return err
-		}
-		p, err := newPage(c, rows, limit, func(g domain.Group) any { return g.Key })
-		if err != nil {
-			return err
-		}
-		c.JSON(http.StatusOK, p)
-		return nil
+		return pageByKey(c, domain.ValidSlug, func(after string, limit int) ([]domain.Group, error) {
+			return groups.List(c.Request.Context(), k.Project, after, limit)
+		}, func(g domain.Group) any { return g.Key })
 	})
 }
 
@@ -114,27 +99,13 @@ func listMembers(groups *application.Groups) gin.HandlerFunc {
 		if _, err := groups.Get(c.Request.Context(), k.Project, c.Param("key")); err != nil {
 			return err
 		}
-		var after string
-		limit, err := readPage(c, &after)
-		if err != nil {
-			return err
-		}
-		if after != "" && domain.ExternalIDRule(after) != "" { // the cursor is not signed
-			return newProblem(http.StatusBadRequest, slugValidation, "cursor does not decode")
-		}
-		ids, err := groups.Members(c.Request.Context(), k.Project, c.Param("key"), after, limit+1)
-		if err != nil {
-			return err
-		}
-		rows := make([]member, len(ids))
-		for i, id := range ids {
-			rows[i] = member{id}
-		}
-		p, err := newPage(c, rows, limit, func(m member) any { return m.ExternalID })
-		if err != nil {
-			return err
-		}
-		c.JSON(http.StatusOK, p)
-		return nil
+		return pageByKey(c, validExternalID, func(after string, limit int) ([]member, error) {
+			ids, err := groups.Members(c.Request.Context(), k.Project, c.Param("key"), after, limit)
+			rows := make([]member, len(ids))
+			for i, id := range ids {
+				rows[i] = member{id}
+			}
+			return rows, err
+		}, func(m member) any { return m.ExternalID })
 	})
 }

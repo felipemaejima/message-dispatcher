@@ -173,24 +173,9 @@ func logRequests(logger *slog.Logger) gin.HandlerFunc {
 // listProjects is GET /v1/projects: the page of Projects by slug.
 func listProjects(projects *application.Projects) gin.HandlerFunc {
 	return handle(func(c *gin.Context) error {
-		var after string
-		limit, err := readPage(c, &after)
-		if err != nil {
-			return err
-		}
-		if after != "" && !domain.ValidSlug(after) { // the cursor is not signed
-			return newProblem(http.StatusBadRequest, slugValidation, "cursor does not decode")
-		}
-		rows, err := projects.List(c.Request.Context(), after, limit+1)
-		if err != nil {
-			return err
-		}
-		p, err := newPage(c, rows, limit, func(p domain.Project) any { return p.Slug })
-		if err != nil {
-			return err
-		}
-		c.JSON(http.StatusOK, p)
-		return nil
+		return pageByKey(c, domain.ValidSlug, func(after string, limit int) ([]domain.Project, error) {
+			return projects.List(c.Request.Context(), after, limit)
+		}, func(p domain.Project) any { return p.Slug })
 	})
 }
 
