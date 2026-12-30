@@ -62,7 +62,7 @@ func listTemplates(templates *application.Templates) gin.HandlerFunc {
 		if err != nil {
 			return err
 		}
-		if after != "" && !domain.ValidProjectSlug(after) { // the cursor is not signed
+		if after != "" && !domain.ValidSlug(after) { // the cursor is not signed
 			return newProblem(http.StatusBadRequest, slugValidation, "cursor does not decode")
 		}
 		k, _ := principal(c)

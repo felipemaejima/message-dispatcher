@@ -38,25 +38,10 @@ func createChannel(channels *application.Channels) gin.HandlerFunc {
 // listChannels is GET /v1/channels: the page of the key's Project's Channels by name.
 func listChannels(channels *application.Channels) gin.HandlerFunc {
 	return handle(func(c *gin.Context) error {
-		var after string
-		limit, err := readPage(c, &after)
-		if err != nil {
-			return err
-		}
-		if after != "" && !domain.ValidChannelName(after) { // the cursor is not signed
-			return newProblem(http.StatusBadRequest, slugValidation, "cursor does not decode")
-		}
 		k, _ := principal(c)
-		rows, err := channels.List(c.Request.Context(), k.Project, after, limit+1)
-		if err != nil {
-			return err
-		}
-		p, err := newPage(c, rows, limit, func(ch domain.Channel) any { return ch.Name })
-		if err != nil {
-			return err
-		}
-		c.JSON(http.StatusOK, p)
-		return nil
+		return pageByKey(c, domain.ValidSlug, func(after string, limit int) ([]domain.Channel, error) {
+			return channels.List(c.Request.Context(), k.Project, after, limit)
+		}, func(ch domain.Channel) any { return ch.Name })
 	})
 }
 

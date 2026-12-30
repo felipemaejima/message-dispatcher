@@ -153,7 +153,7 @@ func TestIntegratedSystemSeesEachDeliveryOfItsPublicationWithTheRecipientAndOutc
 	h := storedHistory()
 	h.ReadDeliveries = h.ReadDeliveries[:1]
 
-	w := readHistory(h, publishKey, "/v1/publications/"+publicationID.String()+"/deliveries")
+	w := readHistory(h, manageKey, "/v1/publications/"+publicationID.String()+"/deliveries")
 
 	want := `{"data": [{"id": "` + h.ReadDeliveries[0].ID.String() + `", "publication_id": "0f8e2a4c-1b3d-4e5f-8a9b-0c1d2e3f4a5b",
 		"occurred_at": "2026-12-27T14:03:00.123456Z", "channel": "email", "recipient": {"external_id": "u1"}, "address": "a@b.com",
@@ -161,6 +161,26 @@ func TestIntegratedSystemSeesEachDeliveryOfItsPublicationWithTheRecipientAndOutc
 		"next_cursor": null}`
 	if w.Code != http.StatusOK || !sameJSON(t, w.Body.String(), want) {
 		t.Errorf("status %d, body %s, want 200 with %s", w.Code, w.Body.String(), want)
+	}
+}
+
+// The Address may be the registry's, which a publish key does not read.
+func TestPublishKeyReadingDeliveriesByIDSeesNoAddressWhileManageAndAdminSeeIt(t *testing.T) {
+	h := storedHistory()
+	h.ReadDeliveries = h.ReadDeliveries[:1]
+	id := h.ReadDeliveries[0].ID.String()
+
+	for key, want := range map[string]any{publishKey: nil, manageKey: "a@b.com", adminKey: "a@b.com"} {
+		var page struct{ Data []map[string]any }
+		w := readHistory(h, key, "/v1/publications/"+publicationID.String()+"/deliveries")
+		if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil || len(page.Data) != 1 || page.Data[0]["address"] != want {
+			t.Errorf("deliveries of the Publication: body %s, want address %v", w.Body.String(), want)
+		}
+		var delivery map[string]any
+		w = readHistory(h, key, "/v1/deliveries/"+id)
+		if err := json.Unmarshal(w.Body.Bytes(), &delivery); err != nil || delivery["address"] != want {
+			t.Errorf("the Delivery: body %s, want address %v", w.Body.String(), want)
+		}
 	}
 }
 
@@ -177,7 +197,7 @@ func TestIntegratedSystemSeesADeliveryWithItsAttempts(t *testing.T) {
 	h := storedHistory()
 	id := h.ReadDeliveries[0].ID.String()
 
-	w := readHistory(h, publishKey, "/v1/deliveries/"+id+"?occurred_at="+url.QueryEscape(occurredAt.Format(time.RFC3339Nano)))
+	w := readHistory(h, manageKey, "/v1/deliveries/"+id+"?occurred_at="+url.QueryEscape(occurredAt.Format(time.RFC3339Nano)))
 
 	want := `{"id": "` + id + `", "publication_id": "0f8e2a4c-1b3d-4e5f-8a9b-0c1d2e3f4a5b",
 		"occurred_at": "2026-12-27T14:03:00.123456Z", "channel": "email", "recipient": {"external_id": "u1"}, "address": "a@b.com",

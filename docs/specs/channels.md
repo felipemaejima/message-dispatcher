@@ -261,7 +261,6 @@ O v1 saiu em [`direct-message`](direct-message.md#remoção-do-v1), com `RESEND_
 |---|---|
 | Conferir o `content` da Direct message no worker, `Send` com a Delivery e o retorno classificado, ligar o cache, `channel_not_configured`, pool do `work` e remoção de `RESEND_API_KEY`/`EMAIL_FROM` | `direct-message` |
 | Segredo de webhook em `credentials`, `ParseReports` e a rota de webhook | `delivery-reports` |
-| Chaves de `addresses` do Recipient com a regra de `address_label` | `recipients-groups` |
 
 Fora do v2: testar a credencial no cadastro, fallback para um Channel da instância, roteamento automático entre Channels, Vault/KMS e outros Providers (SMTP, SMS, push, WhatsApp).
 

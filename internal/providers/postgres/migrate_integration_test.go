@@ -72,7 +72,7 @@ func TestOperatorsMigratingAnEmptyDatabaseAtOnceGetEveryTableAtTheLastVersion(t 
 	if version != 7 {
 		t.Errorf("versão %d, quer 7", version)
 	}
-	for _, table := range []string{"projects", "keys", "audit_log", "channels", "publications", "deliveries", "attempts", "rejected_publications", "idempotency_keys", "templates", "template_versions"} {
+	for _, table := range []string{"projects", "keys", "audit_log", "channels", "publications", "deliveries", "attempts", "rejected_publications", "idempotency_keys", "recipients", "groups", "group_members", "templates", "template_versions"} {
 		if _, err := db.Exec("SELECT FROM " + table); err != nil {
 			t.Errorf("tabela %s: %v", table, err)
 		}

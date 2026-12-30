@@ -1,14 +1,13 @@
 package domain
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"slices"
-	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 	"uuid"
 )
 
@@ -36,11 +35,30 @@ type DirectMessage struct {
 	To         []Recipient
 }
 
-// Recipient is who a Delivery goes to. attributes and save are validated and
-// ignored until recipients-groups.
+// Recipient is who a Delivery goes to. With Save, its Addresses and Attributes
+// merge into the registry (docs/specs/recipients-groups.md).
 type Recipient struct {
 	ExternalID string            // "" when absent
 	Addresses  map[string]string // nil when absent; by Address label
+	Attributes map[string]any    // nil when absent; numbers stay json.Number, every digit kept
+	Save       bool
+}
+
+// Patch is the merge patch of r's save: its Addresses and its Attributes, a
+// field r has not stays as it is.
+func (r Recipient) Patch() RecipientPatch {
+	var p RecipientPatch
+	if r.Addresses != nil {
+		addresses := make(map[string]any, len(r.Addresses))
+		for label, a := range r.Addresses {
+			addresses[label] = a
+		}
+		p.Addresses = &addresses
+	}
+	if r.Attributes != nil {
+		p.Attributes = &r.Attributes
+	}
+	return p
 }
 
 // Identity is what the Delivery id hashes for the Recipient at position in to:
@@ -85,7 +103,9 @@ func ParseDirectMessage(body []byte) (DirectMessage, error) {
 		return DirectMessage{}, &Rejection{Reason: ReasonTooLarge}
 	}
 	var raw map[string]any
-	if err := json.Unmarshal(body, &raw); err != nil || raw == nil {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()                                                                          // attributes go to the registry with every digit
+	if err := dec.Decode(&raw); err != nil || raw == nil || dec.Decode(new(any)) != io.EOF { // EOF: nothing after the object
 		return DirectMessage{}, &Rejection{Reason: ReasonMalformed}
 	}
 	var m DirectMessage
@@ -96,7 +116,7 @@ func ParseDirectMessage(body []byte) (DirectMessage, error) {
 		broken("project", "required")
 	case !ok:
 		broken("project", "type")
-	case !ValidProjectSlug(p):
+	case !ValidSlug(p):
 		broken("project", "pattern")
 	default:
 		m.Project = p
@@ -113,7 +133,7 @@ func ParseDirectMessage(body []byte) (DirectMessage, error) {
 			broken("id", "uuid")
 		}
 	}
-	if raw["version"] != float64(2) {
+	if v, _ := raw["version"].(json.Number); !isTwo(v) {
 		return m, &Rejection{Reason: ReasonUnsupportedVersion}
 	}
 	if raw["type"] != TypeDirectMessage {
@@ -151,7 +171,7 @@ func readContent(v any, errs FieldErrors) (map[string]map[string]any, FieldError
 	}
 	content := map[string]map[string]any{}
 	for _, name := range slices.Sorted(maps.Keys(obj)) {
-		if !ValidChannelName(name) {
+		if !ValidSlug(name) {
 			errs = append(errs, FieldError{Field: "content." + name, Rule: "pattern"})
 		}
 		fields, ok := obj[name].(map[string]any)
@@ -188,19 +208,13 @@ func readRecipients(v any, errs FieldErrors) ([]Recipient, FieldErrors) {
 		r := &to[i]
 		if v, present := obj["external_id"]; present {
 			id, ok := v.(string)
-			switch {
+			switch rule := ExternalIDInListRule(id, seen); {
 			case !ok:
 				broken(".external_id", "type")
-			case id == "":
-				broken(".external_id", "min")
-			case utf8.RuneCountInString(id) > 255:
-				broken(".external_id", "max")
-			case strings.ContainsFunc(id, unicode.IsControl):
-				broken(".external_id", "control")
-			case seen[id]:
-				broken(".external_id", "unique")
+			case rule != "":
+				broken(".external_id", rule)
 			default:
-				r.ExternalID, seen[id] = id, true
+				r.ExternalID = id
 			}
 		}
 		if v, present := obj["addresses"]; present {
@@ -212,32 +226,28 @@ func readRecipients(v any, errs FieldErrors) ([]Recipient, FieldErrors) {
 				if !ValidAddressLabel(label) {
 					broken(".addresses."+label, "pattern")
 				}
-				switch a, ok := addresses[label].(string); {
-				case addresses[label] != nil && !ok:
-					broken(".addresses."+label, "type")
-				case a == "":
-					broken(".addresses."+label, "required")
-				case strings.ContainsFunc(a, unicode.IsControl): // Postgres text does not even take a NUL
-					broken(".addresses."+label, "control")
-				default:
+				if rule := AddressRule(addresses[label]); rule != "" {
+					broken(".addresses."+label, rule)
+				} else {
 					if r.Addresses == nil {
 						r.Addresses = map[string]string{}
 					}
-					r.Addresses[label] = a
+					r.Addresses[label] = addresses[label].(string)
 				}
 			}
 		}
 		if v, present := obj["attributes"]; present {
-			if _, ok := v.(map[string]any); !ok {
+			if r.Attributes, ok = v.(map[string]any); !ok {
 				broken(".attributes", "type")
+			} else if rule := AttributesRule(r.Attributes); rule != "" {
+				broken(".attributes", rule)
 			}
 		}
 		if v, present := obj["save"]; present {
-			save, ok := v.(bool)
-			switch {
+			switch r.Save, ok = v.(bool); {
 			case !ok:
 				broken(".save", "type")
-			case save && obj["external_id"] == nil:
+			case r.Save && obj["external_id"] == nil:
 				broken(".save", "external_id")
 			}
 		}
@@ -246,4 +256,10 @@ func readRecipients(v any, errs FieldErrors) ([]Recipient, FieldErrors) {
 		}
 	}
 	return to, errs
+}
+
+// isTwo says whether v is the number 2, in any form JSON writes it (2, 2.0, 2e0).
+func isTwo(v json.Number) bool {
+	f, err := v.Float64()
+	return err == nil && f == 2
 }

@@ -3,6 +3,7 @@ package domain
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -142,6 +143,45 @@ func TestSystemPublishingAnInvalidDirectMessageSeesEveryBrokenFieldAtOnce(t *tes
 	}
 }
 
+func TestSystemPublishingANULInARecipientsAttributesHasItRefusedAtItsPosition(t *testing.T) {
+	body := directMessage(t, func(m map[string]any) {
+		m["to"] = []any{
+			map[string]any{"external_id": "u0", "save": true, "attributes": map[string]any{"plan": map[string]any{"tier": []any{"x\x00"}}}},
+			map[string]any{"external_id": "u1", "attributes": map[string]any{"a\x00": 1}},
+		}
+	})
+
+	reason, errs := rejection(t, body)
+
+	want := FieldErrors{{Field: "to[0].attributes", Rule: "nul"}, {Field: "to[1].attributes", Rule: "nul"}}
+	if reason != ReasonInvalid || !reflect.DeepEqual(errs, want) {
+		t.Errorf("got %q %v, want invalid %v", reason, errs, want)
+	}
+}
+
+// A number of attributes is read back in full on every read: 1e131071 would be
+// 131072 characters. Over 100 digits written in full, it is refused.
+func TestSystemPublishingANumberOver100DigitsInFullInAttributesHasItRefusedAtItsPosition(t *testing.T) {
+	refused := []string{"1e100", "-1e100", "1e-100", "1E+100", "1e999999", "1e-16383", "1e99999999999999999999",
+		"1" + strings.Repeat("0", 100), "0." + strings.Repeat("0", 99) + "1", "12345.6e96", "1.7976931348623157e+308"}
+	kept := []string{"1e99", "-1e99", "1e-99", "12345678901234567890", "1.5e-20", strings.Repeat("9", 100), "0"}
+	to := []any{}
+	for _, n := range append(refused, kept...) {
+		to = append(to, map[string]any{"external_id": "u" + n, "save": true, "attributes": map[string]any{"plan": []any{map[string]any{"n": json.Number(n)}}}})
+	}
+	body := directMessage(t, func(m map[string]any) { m["to"] = to })
+
+	reason, errs := rejection(t, body)
+
+	var want FieldErrors
+	for i := range refused {
+		want = append(want, FieldError{Field: fmt.Sprintf("to[%d].attributes", i), Rule: "range"})
+	}
+	if reason != ReasonInvalid || !reflect.DeepEqual(errs, want) {
+		t.Errorf("got %q %v,\nwant invalid %v: refused %q, kept %q", reason, errs, want, refused, kept)
+	}
+}
+
 func TestSystemPublishingWithoutContentOrRecipientsOrWithTooManyHasItRefused(t *testing.T) {
 	many := make([]any, 1001)
 	for i := range many {
@@ -224,5 +264,24 @@ func TestTheSystemPublishingWithTheNilUUIDAsIDHasThePublicationRefused(t *testin
 
 	if want := (FieldErrors{{Field: "id", Rule: "uuid"}}); reason != ReasonInvalid || !reflect.DeepEqual(errs, want) {
 		t.Errorf("reason %q, errors %v, want invalid %v", reason, errs, want)
+	}
+}
+
+func TestSystemSavingARecipientThroughAPublicationHasItsAttributesReadWithEveryDigit(t *testing.T) {
+	body := []byte(`{"version": 2.0, "type": "direct_message", "project": "acme", "id": "0f8e2a4c-1b3d-4e5f-8a9b-0c1d2e3f4a5b",
+		"occurred_at": "2026-12-27T14:03:00Z", "content": {"email": {"subject": "Oi"}},
+		"to": [{"external_id": "u1", "save": true, "attributes": {"account": 12345678901234567890, "plan": null}}, {"external_id": "u2"}]}`)
+
+	got, err := ParseDirectMessage(body)
+
+	if err != nil {
+		t.Fatalf("refused: %v", err)
+	}
+	want := []Recipient{
+		{ExternalID: "u1", Save: true, Attributes: map[string]any{"account": json.Number("12345678901234567890"), "plan": nil}},
+		{ExternalID: "u2"},
+	}
+	if !reflect.DeepEqual(got.To, want) {
+		t.Errorf("to %+v, want %+v", got.To, want)
 	}
 }

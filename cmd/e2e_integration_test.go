@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -50,25 +51,18 @@ func send(t *testing.T, method, path, key, body string) (int, http.Header, []byt
 	return resp.StatusCode, resp.Header, answer
 }
 
-// TestSystemPublishingThroughTheAPIGetsItsDirectMessageSentByTheWorkerAndRecorded
-// runs against the api and worker of the make up, with the fake Provider on.
-func TestSystemPublishingThroughTheAPIGetsItsDirectMessageSentByTheWorkerAndRecorded(t *testing.T) {
+// e2eProject is a Project made for one test, with an admin key.
+type e2eProject struct{ Slug, Key string }
+
+// newProjectWithEmailChannel skips outside the make up; else it makes a
+// Project, its admin key and a Channel email on the fake Provider.
+func newProjectWithEmailChannel(t *testing.T) e2eProject {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("integracao: exige o make up")
 	}
 	if os.Getenv("API_URL") == "" || os.Getenv("DATABASE_URL") == "" {
 		t.Skip("integracao: sem API_URL e DATABASE_URL no ambiente")
-	}
-	// make up waits for both healthy; their telemetry port answers on the Compose network.
-	for _, health := range []string{"http://api:9090/health", "http://worker:9090/health"} {
-		resp, err := http.Get(health)
-		if err != nil {
-			t.Fatalf("GET %s: %v", health, err)
-		}
-		resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("GET %s: status %d, quer 200", health, resp.StatusCode)
-		}
 	}
 	ctx := context.Background()
 	pool, err := postgres.Open(ctx, os.Getenv("DATABASE_URL"))
@@ -80,13 +74,28 @@ func TestSystemPublishingThroughTheAPIGetsItsDirectMessageSentByTheWorkerAndReco
 	if err != nil {
 		t.Fatal(err)
 	}
-	project := fmt.Sprintf("e2e-%d", time.Now().UnixNano()) // Projects are never deleted
-	call(t, http.MethodPost, "/v1/projects", instanceKey, `{"slug": "`+project+`"}`, http.StatusCreated, nil)
-	var key struct {
-		Key string `json:"key"`
+	project := e2eProject{Slug: fmt.Sprintf("e2e-%d", time.Now().UnixNano())} // Projects are never deleted
+	call(t, http.MethodPost, "/v1/projects", instanceKey, `{"slug": "`+project.Slug+`"}`, http.StatusCreated, nil)
+	call(t, http.MethodPost, "/v1/projects/"+project.Slug+"/keys", instanceKey, `{"scope": "admin"}`, http.StatusCreated, &project)
+	call(t, http.MethodPost, "/v1/channels", project.Key, `{"name": "email", "provider": "fake", "address_label": "email"}`, http.StatusCreated, nil)
+	return project
+}
+
+// TestSystemPublishingThroughTheAPIGetsItsDirectMessageSentByTheWorkerAndRecorded
+// runs against the api and worker of the make up, with the fake Provider on.
+func TestSystemPublishingThroughTheAPIGetsItsDirectMessageSentByTheWorkerAndRecorded(t *testing.T) {
+	key := newProjectWithEmailChannel(t)
+	// make up waits for both healthy; their telemetry port answers on the Compose network.
+	for _, health := range []string{"http://api:9090/health", "http://worker:9090/health"} {
+		resp, err := http.Get(health)
+		if err != nil {
+			t.Fatalf("GET %s: %v", health, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s: status %d, quer 200", health, resp.StatusCode)
+		}
 	}
-	call(t, http.MethodPost, "/v1/projects/"+project+"/keys", instanceKey, `{"scope": "admin"}`, http.StatusCreated, &key)
-	call(t, http.MethodPost, "/v1/channels", key.Key, `{"name": "email", "provider": "fake", "address_label": "email"}`, http.StatusCreated, nil)
 
 	location := call(t, http.MethodPost, "/v1/direct-messages", key.Key, `{"content": {"email": {"subject": "Oi", "html": "<p>e2e</p>"}},
 		"to": [{"external_id": "u1", "addresses": {"email": "a@b.com"}}, {"addresses": {"sms": "+5511999999999"}}]}`, http.StatusAccepted, nil).Get("Location")
@@ -126,7 +135,7 @@ func TestSystemPublishingThroughTheAPIGetsItsDirectMessageSentByTheWorkerAndReco
 	}
 
 	// The worker counts right after the commit the history read above already sees.
-	labels := `channel="email",project="` + project + `",`
+	labels := `channel="email",project="` + key.Slug + `",`
 	wantMetrics := []string{
 		`dispatcher_deliveries_total{` + labels + `reason="",status="sent"} 1`,
 		`dispatcher_deliveries_total{` + labels + `reason="missing_address",status="skipped"} 1`,
@@ -253,4 +262,184 @@ func TestIntegratedSystemDeletingAChannelATemplateDeclaresThroughTheAPIGets409Un
 	}
 	call(t, http.MethodDelete, "/v1/templates/welcome", key, "", http.StatusNoContent, nil)
 	call(t, http.MethodDelete, "/v1/channels/email", key, "", http.StatusNoContent, nil)
+}
+
+// TestIntegratedSystemReachesARecipientWithASlashAtItsLocationAndDeletingItKeepsItsDeliveries
+// runs against the api and worker of the make up.
+func TestIntegratedSystemReachesARecipientWithASlashAtItsLocationAndDeletingItKeepsItsDeliveries(t *testing.T) {
+	project := newProjectWithEmailChannel(t)
+	from := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
+
+	location := call(t, http.MethodPost, "/v1/recipients", project.Key, `{"external_id": "a/b", "addresses": {"email": "a@b.com"}}`,
+		http.StatusCreated, nil).Get("Location")
+
+	if location != "/v1/recipients/a%2Fb" {
+		t.Fatalf("Location %q, quer /v1/recipients/a%%2Fb", location)
+	}
+	var read struct {
+		ExternalID string            `json:"external_id"`
+		Addresses  map[string]string `json:"addresses"`
+	}
+	call(t, http.MethodGet, location, project.Key, "", http.StatusOK, &read)
+	if read.ExternalID != "a/b" || read.Addresses["email"] != "a@b.com" {
+		t.Errorf("GET %s: %+v, quer o Recipient a/b", location, read)
+	}
+
+	call(t, http.MethodPost, "/v1/direct-messages", project.Key, `{"content": {"email": {"subject": "Oi", "html": "<p>e2e</p>"}},
+		"to": [{"external_id": "a/b", "addresses": {"email": "a@b.com"}}]}`, http.StatusAccepted, nil)
+	deliveries := "/v1/deliveries?recipient=a%2Fb&from=" + from
+	count := func() int {
+		var page struct{ Data []json.RawMessage }
+		call(t, http.MethodGet, deliveries, project.Key, "", http.StatusOK, &page)
+		return len(page.Data)
+	}
+	for deadline := time.Now().Add(15 * time.Second); count() != 1; time.Sleep(200 * time.Millisecond) { // the history is eventual
+		if time.Now().After(deadline) {
+			t.Fatalf("GET %s: sem a Delivery de a/b", deliveries)
+		}
+	}
+
+	call(t, http.MethodDelete, location, project.Key, "", http.StatusNoContent, nil)
+
+	call(t, http.MethodGet, location, project.Key, "", http.StatusNotFound, nil)
+	if n := count(); n != 1 {
+		t.Errorf("GET %s depois do DELETE: %d Deliveries, quer a mesma 1", deliveries, n)
+	}
+}
+
+// deliveredTo publishes a Direct message to to through the API of the make up
+// and returns its one Delivery's status, reason and Address once final.
+func deliveredTo(t *testing.T, project e2eProject, to string) string {
+	t.Helper()
+	location := call(t, http.MethodPost, "/v1/direct-messages", project.Key, `{"content": {"email": {"subject": "Oi", "html": "<p>e2e</p>"}},
+		"to": [`+to+`]}`, http.StatusAccepted, nil).Get("Location")
+	path, query, _ := strings.Cut(location, "?")
+	for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(200 * time.Millisecond) { // the history is eventual
+		var page struct {
+			Data []struct {
+				Status  string  `json:"status"`
+				Reason  *string `json:"reason"`
+				Address *string `json:"address"`
+			} `json:"data"`
+		}
+		status, _, answer := send(t, http.MethodGet, path+"/deliveries?"+query, project.Key, "")
+		json.Unmarshal(answer, &page)
+		if len(page.Data) == 1 && page.Data[0].Status != "sending" && page.Data[0].Status != "retrying" {
+			d := page.Data[0]
+			return strings.Join([]string{d.Status, cmp.Or(ptr(d.Reason), "-"), cmp.Or(ptr(d.Address), "-")}, " ")
+		}
+		if (status != http.StatusOK && status != http.StatusNotFound) || time.Now().After(deadline) {
+			t.Fatalf("GET %s: status %d, body %s, quer uma Delivery final", path, status, answer)
+		}
+	}
+}
+
+func ptr(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
+// TestSystemPublishingToAnExternalIDGetsItsRegisteredAddressUnlessOneComesInline
+// runs against the api and worker of the make up.
+func TestSystemPublishingToAnExternalIDGetsItsRegisteredAddressUnlessOneComesInline(t *testing.T) {
+	project := newProjectWithEmailChannel(t)
+	call(t, http.MethodPost, "/v1/recipients", project.Key, `{"external_id": "u1", "addresses": {"email": "u1@x.com"}}`, http.StatusCreated, nil)
+
+	for to, want := range map[string]string{
+		`{"external_id": "u1"}`: "sent - u1@x.com",
+		`{"external_id": "u1", "addresses": {"email": "outro@x.com"}}`: "sent - outro@x.com",
+		`{"external_id": "u2"}`: "skipped recipient_not_found -",
+	} {
+		if got := deliveredTo(t, project, to); got != want {
+			t.Errorf("to %s: Delivery %q, quer %q", to, got, want)
+		}
+	}
+}
+
+// TestSystemSavingARecipientThroughADirectMessageRegistersItWithoutAnAuditRow
+// runs against the api and worker of the make up.
+func TestSystemSavingARecipientThroughADirectMessageRegistersItWithoutAnAuditRow(t *testing.T) {
+	project := newProjectWithEmailChannel(t)
+	from := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
+
+	got := deliveredTo(t, project, `{"external_id": "u-saved", "save": true, "addresses": {"sms": "+55"}, "attributes": {"account": 12345678901234567890}}`)
+
+	if got != "skipped missing_address -" {
+		t.Errorf("Delivery %q, quer skipped missing_address: registrado pelo save, sem email", got)
+	}
+	var read struct {
+		Addresses  map[string]string `json:"addresses"`
+		Attributes json.RawMessage   `json:"attributes"`
+	}
+	call(t, http.MethodGet, "/v1/recipients/u-saved", project.Key, "", http.StatusOK, &read)
+	if read.Addresses["sms"] != "+55" || string(read.Attributes) != `{"account":12345678901234567890}` {
+		t.Errorf("Recipient %+v %s, quer o sms e o account com todos os dígitos", read.Addresses, read.Attributes)
+	}
+	var audit struct{ Data []json.RawMessage }
+	call(t, http.MethodGet, "/v1/audit-log?resource_type=recipient&resource_id=u-saved&from="+from, project.Key, "", http.StatusOK, &audit)
+	if len(audit.Data) != 0 {
+		t.Errorf("audit_log %s, quer nenhuma linha: o save é escrita do worker", audit.Data)
+	}
+}
+
+// TestIntegratedSystemFillsAGroupOf999AllOrNothingAndDeletingARecipientTakesItOut
+// runs against the api of the make up.
+func TestIntegratedSystemFillsAGroupOf999AllOrNothingAndDeletingARecipientTakesItOut(t *testing.T) {
+	project := newProjectWithEmailChannel(t)
+	ids := make([]string, 999)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("u%03d", i)
+		call(t, http.MethodPost, "/v1/recipients", project.Key, `{"external_id": "`+ids[i]+`"}`, http.StatusCreated, nil)
+	}
+	call(t, http.MethodPost, "/v1/groups", project.Key, `{"key": "vip"}`, http.StatusCreated, nil)
+	members := func() []string {
+		out := []string{}
+		for path := "/v1/groups/vip/members?limit=500"; ; {
+			var page struct {
+				Data []struct {
+					ExternalID string `json:"external_id"`
+				} `json:"data"`
+				NextCursor *string `json:"next_cursor"`
+			}
+			call(t, http.MethodGet, path, project.Key, "", http.StatusOK, &page)
+			for _, m := range page.Data {
+				out = append(out, m.ExternalID)
+			}
+			if page.NextCursor == nil {
+				return out
+			}
+			path = "/v1/groups/vip/members?limit=500&cursor=" + *page.NextCursor
+		}
+	}
+	list := func(ids ...string) string {
+		b, _ := json.Marshal(map[string][]string{"external_ids": ids})
+		return string(b)
+	}
+
+	var unknown struct {
+		Type    string   `json:"type"`
+		Missing []string `json:"missing"`
+	}
+	call(t, http.MethodPost, "/v1/groups/vip/members", project.Key, list(append(slices.Clone(ids), "u999")...), http.StatusUnprocessableEntity, &unknown)
+
+	if !strings.HasSuffix(unknown.Type, "#unknown-recipients") || !slices.Equal(unknown.Missing, []string{"u999"}) {
+		t.Errorf("422 %+v, quer unknown-recipients com missing [u999]", unknown)
+	}
+	if got := members(); len(got) != 0 {
+		t.Fatalf("membros depois do 422: %d, quer o Group vazio", len(got))
+	}
+
+	call(t, http.MethodPost, "/v1/groups/vip/members", project.Key, list(ids...), http.StatusNoContent, nil)
+
+	if got := members(); !slices.Equal(got, ids) {
+		t.Fatalf("membros: %d, quer os 999 em ordem", len(got))
+	}
+
+	call(t, http.MethodDelete, "/v1/recipients/u500", project.Key, "", http.StatusNoContent, nil)
+
+	if got := members(); len(got) != 998 || slices.Contains(got, "u500") {
+		t.Errorf("membros depois de apagar u500: %d, quer 998 sem u500", len(got))
+	}
 }

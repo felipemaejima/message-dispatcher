@@ -31,7 +31,7 @@ Cada spec acrescenta aqui os `type`s que usa.
 }
 ```
 
-JSON malformado (sintaxe, tipo errado, corpo vazio, algo depois do valor) vem como um erro só, sem `field`: `{"rule": "json"}`. Campo desconhecido também, com `rule` `unknown`. Um valor fora do formato exigido (o slug de um Project, o `name` e o `address_label` de um Channel) vem com `rule` `pattern`, um valor fora da lista permitida (o `scope` de uma Project key) com `rule` `oneof`, e um número que precisa ser maior que zero (o `rate_limit` de um Channel) com `rule` `gt`. Em `POST /v1/direct-messages`, um header `Idempotency-Key` fora da regra (vazio, repetido, acima de 255 caracteres, ou com caractere fora de ASCII 0x20–0x7E, aspas ou barra invertida) vem nos `errors` com `field` `Idempotency-Key` e `rule` `pattern`. Num `PATCH /v1/channels/{name}` com `provider`, os `settings` e as `credentials` que faltam vêm com `rule` `required`, e o `name` no corpo é um campo desconhecido. Num Template, o `content` vazio ou ausente vem com `rule` `min`, uma fonte com o caractere NUL com `rule` `control` em `content.<channel>.<campo>`, um caminho do `required` fora da forma com `rule` `pattern` e um repetido com `rule` `unique` em `required[i]`; no `PUT /v1/templates/{key}`, a `key` no corpo é um campo desconhecido.
+JSON malformado (sintaxe, tipo errado, corpo vazio, algo depois do valor) vem como um erro só, sem `field`: `{"rule": "json"}`. Campo desconhecido também, com `rule` `unknown`. Um valor fora do formato exigido (o slug de um Project, o `name` e o `address_label` de um Channel) vem com `rule` `pattern`, um valor fora da lista permitida (o `scope` de uma Project key) com `rule` `oneof`, e um número que precisa ser maior que zero (o `rate_limit` de um Channel) com `rule` `gt`. Em `POST /v1/direct-messages`, um header `Idempotency-Key` fora da regra (vazio, repetido, acima de 255 caracteres, ou com caractere fora de ASCII 0x20–0x7E, aspas ou barra invertida) vem nos `errors` com `field` `Idempotency-Key` e `rule` `pattern`. Nela, um NUL (`\u0000`) em qualquer chave ou string dos `attributes` de um Recipient do `to` vem com `field` `to[i].attributes` e `rule` `nul`, e um número com mais de 100 dígitos escrito por extenso (`1e100`, `1e-100`), com `rule` `range`; em `attributes` de `POST`/`PATCH /v1/recipients`, os mesmos vêm com `field` `attributes` e `rule` `nul` ou `range`. Num `PATCH /v1/channels/{name}` com `provider`, os `settings` e as `credentials` que faltam vêm com `rule` `required`, e o `name` no corpo é um campo desconhecido. Num Template, o `content` vazio ou ausente vem com `rule` `min`, uma fonte com o caractere NUL com `rule` `control` em `content.<channel>.<campo>`, um caminho do `required` fora da forma com `rule` `pattern` e um repetido com `rule` `unique` em `required[i]`; no `PUT /v1/templates/{key}`, a `key` no corpo é um campo desconhecido.
 
 ## unauthorized
 
@@ -47,7 +47,7 @@ JSON malformado (sintaxe, tipo errado, corpo vazio, algo depois do valor) vem co
 
 ## already-exists
 
-**409.** A chave natural do que o request cria já existe (em `POST /v1/projects`, o slug; em `POST /v1/channels`, o `name` no Project da chave). Nada é gravado. As criações das specs seguintes reaproveitam este `type`.
+**409.** A chave natural do que o request cria já existe (em `POST /v1/projects`, o slug; em `POST /v1/channels`, o `name` no Project da chave; em `POST /v1/recipients`, o `external_id`; em `POST /v1/groups`, a `key`). Nada é gravado. As criações das specs seguintes reaproveitam este `type`.
 
 ## ambiguous-id
 
@@ -99,6 +99,21 @@ Em `POST /v1/templates` e `PUT /v1/templates/{key}`, sobre o conteúdo de cada C
 - as regras estruturais: `too_large` (fonte acima de 64 KiB), `syntax` (não compila, ou usa uma função fora dos builtins), `forbidden` (`define`, `template`, `block`, `call`, `range` que não é sobre uma cadeia de campos, mais de 2 `range` aninhados) e `escape` (no campo `html`, um erro de escape do `html/template`). As mensagens do compilador de `syntax` e `escape` vão no `detail`, uma por linha, com o caminho do campo; elas trazem a linha e um trecho da fonte, que é do próprio autor.
 
 `flows` reaproveita este `type`.
+
+## unknown-recipients
+
+**422.** Em `POST` ou `DELETE /v1/groups/{key}/members`, algum `external_id` da lista não tem Recipient cadastrado no Project da chave. A chamada é tudo ou nada: nada foi gravado nem removido, e nenhum Recipient foi criado. A extensão `missing` lista os `external_id` que faltam, em ordem crescente (byte a byte); são os que o próprio cliente mandou:
+
+```json
+{
+  "type": "https://github.com/felipemaejima/message-dispatcher/blob/main/docs/api/problems.md#unknown-recipients",
+  "title": "Unprocessable Entity",
+  "status": 422,
+  "detail": "some external_ids have no Recipient: nothing was written",
+  "request_id": "0b9e6c1e-6f0d-4c1a-9d4e-3f1f1d2a7c55",
+  "missing": ["u999"]
+}
+```
 
 ## idempotency-key-reused
 

@@ -34,15 +34,8 @@ func auditedBy(ctx context.Context, pool *pgxpool.Pool, write func(*db.Queries) 
 		if err != nil {
 			return err
 		}
-		params := db.CreateAuditEntryParams{Project: entry.Project, OccurredAt: pgtype.Timestamptz{Time: entry.OccurredAt, Valid: true}, ActorType: entry.Actor.Type,
-			Action: entry.Action, ResourceType: entry.ResourceType, ResourceID: entry.ResourceID}
-		if err := params.ActorID.Scan(entry.Actor.ID); err != nil {
-			return fmt.Errorf("audit actor id %q: %w", entry.Actor.ID, err)
-		}
-		if params.Before, err = jsonb(entry.Before); err != nil {
-			return err
-		}
-		if params.After, err = jsonb(entry.After); err != nil {
+		params, err := auditParams(entry)
+		if err != nil {
 			return err
 		}
 		return q.CreateAuditEntry(ctx, params)
@@ -53,9 +46,24 @@ func auditedBy(ctx context.Context, pool *pgxpool.Pool, write func(*db.Queries) 
 	return err
 }
 
+// auditParams is entry as its audit_log row.
+func auditParams(entry domain.AuditEntry) (db.CreateAuditEntryParams, error) {
+	params := db.CreateAuditEntryParams{Project: entry.Project, OccurredAt: pgtype.Timestamptz{Time: entry.OccurredAt, Valid: true}, ActorType: entry.Actor.Type,
+		Action: entry.Action, ResourceType: entry.ResourceType, ResourceID: entry.ResourceID}
+	if err := params.ActorID.Scan(entry.Actor.ID); err != nil {
+		return params, fmt.Errorf("audit actor id %q: %w", entry.Actor.ID, err)
+	}
+	var err error
+	if params.Before, err = jsonb(entry.Before); err != nil {
+		return params, err
+	}
+	params.After, err = jsonb(entry.After)
+	return params, err
+}
+
 // naturalKeys are the unique constraints a client picks the value of; later
 // specs add theirs.
-var naturalKeys = map[string]bool{"projects_pkey": true, "channels_pkey": true, "templates_project_key": true}
+var naturalKeys = map[string]bool{"projects_pkey": true, "channels_pkey": true, "templates_project_key": true, "recipients_pkey": true, "groups_pkey": true}
 
 // jsonb is v as JSON, or SQL NULL for nil (never the jsonb null).
 func jsonb(v any) ([]byte, error) {

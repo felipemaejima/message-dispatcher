@@ -20,20 +20,21 @@ import (
 // Publication, makes its Deliveries, sends them through each Channel's Provider
 // and records the outcomes, in two transactions. Safe for concurrent use.
 type DirectMessages struct {
-	history   ports.History
-	projects  ports.Projects
-	channels  *ChannelCache
-	notifiers map[string]ports.Notifier // the Provider registry, by Provider name
-	retention time.Duration             // HISTORY_RETENTION_DAYS
-	logger    *slog.Logger
+	history    ports.History
+	projects   ports.Projects
+	recipients ports.Recipients
+	channels   *ChannelCache
+	notifiers  map[string]ports.Notifier // the Provider registry, by Provider name
+	retention  time.Duration             // HISTORY_RETENTION_DAYS
+	logger     *slog.Logger
 
 	mu    sync.Mutex
 	known map[string]bool // Projects found: never deleted in v2, so kept without expiry
 }
 
-func NewDirectMessages(history ports.History, projects ports.Projects, channels *ChannelCache,
+func NewDirectMessages(history ports.History, projects ports.Projects, recipients ports.Recipients, channels *ChannelCache,
 	notifiers map[string]ports.Notifier, retentionDays int, logger *slog.Logger) *DirectMessages {
-	return &DirectMessages{history: history, projects: projects, channels: channels, notifiers: notifiers,
+	return &DirectMessages{history: history, projects: projects, recipients: recipients, channels: channels, notifiers: notifiers,
 		retention: time.Duration(retentionDays) * 24 * time.Hour, logger: logger, known: map[string]bool{}}
 }
 
@@ -97,7 +98,23 @@ func (h *DirectMessages) Handle(ctx context.Context, body []byte) domain.Outcome
 	if len(states) == len(ids) && !slices.ContainsFunc(slices.Collect(maps.Values(states)), func(s domain.DeliveryState) bool { return !s.Status.Final() }) {
 		return domain.Ack
 	}
+	if len(states) == 0 { // the save runs only before any Delivery is stored: a later round would undo a PATCH made in between
+		var unstorable domain.FieldErrors
+		switch err := h.save(db, m, at); {
+		case errors.As(err, &unstorable): // the same on every redelivery: rejected, not retried
+			for i := range unstorable {
+				unstorable[i].Field = "to." + unstorable[i].Field
+			}
+			return h.reject(db, log, m, domain.Rejection{Reason: domain.ReasonInvalid, Errors: unstorable})
+		case err != nil:
+			return failed(log, err)
+		}
+	}
 	routes, err := h.routes(db, m, names)
+	if err != nil {
+		return failed(log, err)
+	}
+	registered, err := h.registered(db, m, routes)
 	if err != nil {
 		return failed(log, err)
 	}
@@ -120,14 +137,13 @@ func (h *DirectMessages) Handle(ctx context.Context, body []byte) domain.Outcome
 			rt := routes[name]
 			d := domain.DeliveryRecord{ID: id, OccurredAt: m.OccurredAt, Project: m.Project, PublicationID: m.ID, Channel: name,
 				RecipientExternalID: r.ExternalID, AttemptCount: state.AttemptCount, At: at}
-			address, hasAddress := r.Addresses[rt.channel.AddressLabel]
+			addresses, found := registered[r.ExternalID]
+			address, skipped := domain.AddressOn(rt.channel.AddressLabel, r.Addresses, addresses, found)
 			switch {
 			case rt.refused != "":
 				d.Status, d.Reason = domain.StatusFailed, rt.refused
-			case len(r.Addresses) == 0: // interim until recipients-groups: no registry to look the external_id up
-				d.Status, d.Reason = domain.StatusSkipped, domain.RecipientNotFound
-			case !hasAddress:
-				d.Status, d.Reason = domain.StatusSkipped, domain.MissingAddress
+			case skipped != "":
+				d.Status, d.Reason = domain.StatusSkipped, skipped
 			case state.AttemptCount >= rt.maxAttempts:
 				d.Status, d.Reason = domain.StatusFailed, domain.AttemptsExhausted
 			case deferred[name]: // no row for a new one, an existing one stays as it is
@@ -313,6 +329,41 @@ func outcome(s *send, maxAttempts int, providerID string, err error) {
 	default:
 		s.delivery.Status = domain.StatusRetrying
 	}
+}
+
+// save merges into the registry, at at, the Recipients of m with save.
+func (h *DirectMessages) save(ctx context.Context, m domain.DirectMessage, at time.Time) error {
+	patches := map[string]domain.RecipientPatch{}
+	for _, r := range m.To {
+		if r.Save {
+			patches[r.ExternalID] = r.Patch()
+		}
+	}
+	if len(patches) == 0 {
+		return nil
+	}
+	return h.recipients.SaveRecipients(ctx, m.Project, patches, at)
+}
+
+// registered is the registry's Addresses, by external_id, of the Recipients of
+// m missing an inline Address in the label of some Channel of routes that
+// delivers: without any, no query.
+func (h *DirectMessages) registered(ctx context.Context, m domain.DirectMessage, routes map[string]route) (map[string]map[string]string, error) {
+	var labels, lookup []string
+	for _, rt := range routes {
+		if rt.refused == "" {
+			labels = append(labels, rt.channel.AddressLabel)
+		}
+	}
+	for _, r := range m.To {
+		if r.ExternalID != "" && slices.ContainsFunc(labels, func(label string) bool { _, inline := r.Addresses[label]; return !inline }) {
+			lookup = append(lookup, r.ExternalID)
+		}
+	}
+	if len(lookup) == 0 {
+		return nil, nil
+	}
+	return h.recipients.RecipientAddresses(ctx, m.Project, lookup)
 }
 
 // routes resolves each Channel named in content, in one query for those not

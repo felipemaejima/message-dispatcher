@@ -295,6 +295,8 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 			AuditLog:        postgres.NewAuditLog(pool),
 			Channels:        application.NewChannels(channels, postgres.NewTemplates(pool), registry),
 			Templates:       application.NewTemplates(postgres.NewTemplates(pool), channels, registry),
+			Recipients:      application.NewRecipients(postgres.NewRecipients(pool)),
+			Groups:          application.NewGroups(postgres.NewGroups(pool)),
 			Notifiers:       registry,
 			Publisher:       broker,
 			IdempotencyKeys: postgres.NewIdempotencyKeys(pool),
@@ -400,7 +402,7 @@ func work(ctx context.Context, args []string, getenv func(string) string, stdout
 	logger.Info("topology declared", "queue", cfg.queue)
 	logger.Info("worker started", "queue", cfg.queue, "telemetry_addr", cfg.telemetryAddr)
 
-	handler := application.NewDirectMessages(postgres.NewHistory(pool), postgres.NewProjects(pool),
+	handler := application.NewDirectMessages(postgres.NewHistory(pool), postgres.NewProjects(pool), postgres.NewRecipients(pool),
 		application.NewChannelCache(channels, logger), registry, cfg.retentionDays, logger)
 	consume := func(ctx context.Context) error {
 		consuming.Store(true)

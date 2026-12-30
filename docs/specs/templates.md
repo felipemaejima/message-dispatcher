@@ -29,7 +29,7 @@ O épico começa depois do ticket do gate de [`benchmark`](benchmark.md), que o 
 1. **Templates**: a migration `007_templates.sql`, a compilação com a validação do cadastro (`domain.CompileContent`), a validação do `required`, as sete rotas, as linhas de auditoria e a parte do OpenAPI, do `problems.md` e do README que cabe a elas.
 2. **Renderização**, bloqueado pelo 1: os dados do template, o `Render`, o `MissingPaths` e o cache de versões compiladas.
 3. **Channel em uso**, bloqueado pelo 1: o 409 `in-use` ao apagar ou repontar um Channel.
-4. **Teto de elementos**, bloqueado pelos tickets "Recipients" e "Direct message com cadastro" de [`recipients-groups`](recipients-groups.md#fatias): a função `domain.CheckItemLimit` e a sua conferência nos `attributes` do envelope, nas rotas de Recipient e no `save` da Direct message.
+4. **Teto de elementos**, bloqueado pelos tickets "Recipients" e "Direct message com cadastro" de [`recipients-groups`](recipients-groups.md#fatias), já na `main`: a função `domain.CheckItemLimit` e a sua conferência nos `attributes` do envelope, nas rotas de Recipient e no `save` da Direct message.
 
 O 2, o 3 e o 4 são independentes entre si. Cada ticket atualiza as docs que muda (ver [Docs que mudam junto](#docs-que-mudam-junto)). O 2 entrega funções sem chamador no worker até `flows`, como o cache de Channels de [`channels`](channels.md#cache-de-channels-do-worker) esperou `direct-message`.
 
@@ -238,7 +238,7 @@ Todas sob `/v1`, com as regras gerais de [`foundation`](foundation.md#api-regras
 
 ## Postgres
 
-**Migration `007_templates.sql`** (ticket 1). O `005` e o `006` são as duas de `recipients-groups`, que corre em paralelo: o goose recusa por padrão aplicar uma migration de número menor que a última aplicada, então `templates` entra depois delas na `main`:
+**Migration `007_templates.sql`** (ticket 1). O `005` e o `006` são as duas de `recipients-groups`, já na `main`: o goose recusa por padrão aplicar uma migration de número menor que a última aplicada, então `templates` entra depois delas:
 - `templates`: `id` bigint identity PK, `project` (FK para `projects`), `key` text `COLLATE "C"` com `check` do formato, `current_version` int, `created_at` e `deleted_at` nulo. Índice único parcial (`project`, `key`) `WHERE deleted_at IS NULL`.
 - `template_versions`: `project`, `key` (`COLLATE "C"`), `version` int, `template_id` (FK para `templates`), `required` text[] `not null default '{}'`, `content` jsonb e `created_at`. Chave primária (`project`, `key`, `version`), e um índice (`template_id`, `version`) para a listagem de versões.
 

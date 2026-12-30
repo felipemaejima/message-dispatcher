@@ -30,7 +30,7 @@ func NewTemplates(templates ports.Templates, channels ports.Channels, notifiers 
 // ports.ErrAlreadyExists for a key a live Template has.
 func (s *Templates) Create(ctx context.Context, actor domain.Key, t domain.Template) (domain.Template, error) {
 	var broken domain.FieldErrors
-	if !domain.ValidProjectSlug(t.Key) {
+	if !domain.ValidSlug(t.Key) {
 		broken = append(broken, domain.FieldError{Field: "key", Rule: "pattern"})
 	}
 	if err := s.check(ctx, &t, broken); err != nil {
@@ -43,7 +43,7 @@ func (s *Templates) Create(ctx context.Context, actor domain.Key, t domain.Templ
 // actor, and returns it, or the current version when t changes nothing. Its
 // errors are Create's, ports.ErrNotFound in place of ports.ErrAlreadyExists.
 func (s *Templates) Update(ctx context.Context, actor domain.Key, t domain.Template) (domain.Template, error) {
-	if !domain.ValidProjectSlug(t.Key) {
+	if !domain.ValidSlug(t.Key) {
 		return domain.Template{}, ports.ErrNotFound
 	}
 	if err := s.check(ctx, &t, nil); err != nil {
@@ -55,7 +55,7 @@ func (s *Templates) Update(ctx context.Context, actor domain.Key, t domain.Templ
 // Delete soft deletes the live Template key of project, made by actor, or
 // returns ports.ErrNotFound.
 func (s *Templates) Delete(ctx context.Context, actor domain.Key, project, key string) error {
-	if !domain.ValidProjectSlug(key) {
+	if !domain.ValidSlug(key) {
 		return ports.ErrNotFound
 	}
 	return s.templates.DeleteTemplate(ctx, project, key, s.audit(actor, domain.Template{Project: project, Key: key}, domain.ActionDelete, now()))
@@ -64,7 +64,7 @@ func (s *Templates) Delete(ctx context.Context, actor domain.Key, project, key s
 // Get returns the current version of the live Template key of project, or
 // ports.ErrNotFound, without asking the database about a key out of the rule.
 func (s *Templates) Get(ctx context.Context, project, key string) (domain.Template, error) {
-	if !domain.ValidProjectSlug(key) {
+	if !domain.ValidSlug(key) {
 		return domain.Template{}, ports.ErrNotFound
 	}
 	return s.templates.Template(ctx, project, key)
@@ -78,7 +78,7 @@ func (s *Templates) List(ctx context.Context, project, after string, limit int) 
 // Versions returns up to limit versions of the live Template key of project
 // after the version after, or ports.ErrNotFound.
 func (s *Templates) Versions(ctx context.Context, project, key string, after, limit int) ([]domain.Template, error) {
-	if !domain.ValidProjectSlug(key) {
+	if !domain.ValidSlug(key) {
 		return nil, ports.ErrNotFound
 	}
 	return s.templates.ListTemplateVersions(ctx, project, key, after, limit)
@@ -86,7 +86,7 @@ func (s *Templates) Versions(ctx context.Context, project, key string, after, li
 
 // Version returns the version of key in project, live or deleted, or ports.ErrNotFound.
 func (s *Templates) Version(ctx context.Context, project, key string, version int) (domain.Template, error) {
-	if !domain.ValidProjectSlug(key) {
+	if !domain.ValidSlug(key) {
 		return domain.Template{}, ports.ErrNotFound
 	}
 	return s.templates.TemplateVersion(ctx, project, key, version)
@@ -101,7 +101,7 @@ func (s *Templates) check(ctx context.Context, t *domain.Template, broken domain
 	}
 	names := slices.Sorted(maps.Keys(t.Content))
 	for _, name := range names {
-		if !domain.ValidChannelName(name) {
+		if !domain.ValidSlug(name) {
 			broken = append(broken, domain.FieldError{Field: "content." + name, Rule: "pattern"})
 		}
 		for _, field := range slices.Sorted(maps.Keys(t.Content[name])) {

@@ -27,10 +27,15 @@ const (
 	ActionDelete = "delete"
 	ActionRevoke = "revoke"
 
+	ActionAddMembers    = "add_members"
+	ActionRemoveMembers = "remove_members"
+
 	ResourceProject    = "project"
 	ResourceProjectKey = "project_key"
 	ResourceChannel    = "channel"
 	ResourceTemplate   = "template"
+	ResourceRecipient  = "recipient"
+	ResourceGroup      = "group"
 
 	ActorInstanceKey = "instance_key"
 	ActorProjectKey  = "project_key"

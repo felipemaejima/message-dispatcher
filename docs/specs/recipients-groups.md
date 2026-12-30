@@ -1,6 +1,6 @@
 # Spec: recipients-groups
 
-Status: planejada
+Status: implementada
 
 Oitava das 12 specs do v2, depois de [`benchmark`](benchmark.md). Ela entrega o cadastro de quem recebe:
 - o recurso **Recipient**, com `addresses` e `attributes`, alterado por JSON Merge Patch;
@@ -32,14 +32,23 @@ O 2 e o 3 são independentes entre si. Cada ticket atualiza as docs que muda (ve
 
 | Campo | Regra |
 |---|---|
-| `external_id` | obrigatório na criação, até 255 caracteres, sem caractere de controle, pela mesma função de `internal/domain` que valida o envelope v2. É escolhido pelo sistema integrado, único no Project e imutável |
-| `addresses` | objeto do rótulo para o valor. O rótulo segue a regra de `address_label` de [`channels`](channels.md#channel) (`^[a-z][a-z0-9_]{0,63}$`), pela mesma função, e o valor é uma string não vazia. Opcional na criação, com padrão `{}` |
-| `attributes` | objeto JSON livre, sem campos fixos. Opcional na criação, com padrão `{}` |
+| `external_id` | obrigatório na criação, até 255 caracteres, sem caractere de controle, nem `.` ou `..` (segmentos que um cliente que normaliza o caminho, como o curl, resolve e tira do `Location`), pela mesma função de `internal/domain` que valida o envelope v2. É escolhido pelo sistema integrado, único no Project e imutável |
+| `addresses` | objeto do rótulo para o valor. O rótulo segue a regra de `address_label` de [`channels`](channels.md#channel) (`^[a-z][a-z0-9_]{0,63}$`), pela mesma função, e o valor é uma string não vazia e sem caractere de controle, pela mesma função do valor de Address do envelope v2. Opcional na criação, com padrão `{}` |
+| `attributes` | objeto JSON livre, sem campos fixos. Opcional na criação, com padrão `{}`. Responde 400, pela mesma função de `internal/domain` que valida `to[i].attributes` no envelope v2 (`domain.AttributesRule`): um NUL (`\u0000`) em qualquer chave ou string, que o jsonb do Postgres não guarda (`attributes`, regra `nul`), ou um número com mais de 100 dígitos escrito por extenso (`attributes`, regra `range`, ver [Teto dos números](#teto-dos-números)). Os números ficam com todos os dígitos de uma escrita a outra, na forma que o jsonb grava (`1e2` vira `100`) |
 
 - **Leitura**: `{external_id, addresses, attributes, created_at, updated_at}`. `addresses` e `attributes` são sempre objetos, nunca `null`.
 - **Um Address por rótulo**, e cada Channel lê um rótulo. Um rótulo que nenhum Channel lê é guardado do mesmo jeito.
 - **Sem teto para `attributes`** além do limite de 1 MiB do body e da Publication. `// ponytail: attributes sem teto próprio; merges sucessivos podem crescer a linha, teto por Recipient se pesar.`
 - **Exclusão física**: o `external_id` fica livre na hora, e o Recipient sai de todos os Groups. As Deliveries continuam no histórico, que guarda o `external_id` como texto.
+
+### Teto dos números
+
+Um número de `attributes` tem no máximo 100 dígitos escrito por extenso, sem expoente, contando os zeros que o expoente acrescenta: `1e99` (100 dígitos) passa, `1e100` e `1e-100` (101) não, nem uma mantissa de 101 dígitos. O sinal e o ponto não contam. O expoente vale com os dois sinais, e um expoente que nem cabe num inteiro também é recusado.
+
+- **Por quê**: o jsonb guarda o número como `numeric`, compacto, mas o devolve por extenso em toda leitura. Sem teto, um `1e131071` de 9 bytes vira ~131 mil caracteres a cada `GET`, e uma linha pesada passa do 1 GB de texto do Postgres: a leitura, a listagem, o lock do `PATCH`, o `RETURNING` do `DELETE` e o lock do `save` falhariam para sempre, e o worker ficaria em `retry(postgres)`. A linha do `audit_log` herdaria o mesmo.
+- **O pior caso com o teto**: `1e99`, 4 bytes, vira 100 caracteres, 25 vezes. É um teto por escrita: 1 MiB de body acrescenta no máximo ~25 MB de texto à leitura. Merges sucessivos com chaves novas ainda somam na mesma linha, agora a um custo 25 vezes maior por byte lido, não mais de dezenas de milhares; o teto por Recipient é o atalho de [Sem teto para `attributes`](#recipient).
+- **Onde**: `domain.AttributesRule`, no `POST` e no `PATCH` (`attributes`, regra `range`) e na validação do envelope (`to[i].attributes`, regra `range`), comum à API e ao worker. No `PATCH`, confere o patch: o atual já passou pela regra.
+- **Teto escolhido assim**: 100 dígitos cobrem qualquer contador, id numérico e `float64` comum (`1.5e-20` tem 22), e o expoente sozinho já não multiplica o tamanho.
 
 ### Merge Patch
 
@@ -52,7 +61,7 @@ A função roda separada sobre `addresses` e sobre `attributes`. O documento do 
 
 - **No `PATCH`**: cada valor de `addresses` é uma string não vazia ou `null`. Assim o resultado é sempre um mapa válido de rótulo para string.
 - **No `save`**: os valores de `addresses` não aceitam `null`, pela validação do envelope de [`direct-message`](direct-message.md#publication-o-envelope-v2). Por isso, o `PATCH` é o único jeito de remover um Address, como decidido. Um `null` dentro de `attributes` remove a chave, como no `PATCH`.
-- **Sem escrita quando nada muda**: se o resultado é igual ao atual, o `PATCH` responde 200 com o Recipient, sem escrita e sem linha de auditoria.
+- **Sem escrita quando nada muda**: se o resultado é igual ao atual, o `PATCH` responde 200 com o Recipient, sem escrita e sem linha de auditoria. A igualdade é a do jsonb (`1e2` igual a `100`), e a resposta traz o Recipient como gravado.
 
 ## Group
 
@@ -77,7 +86,7 @@ Todas sob `/v1`, com as regras gerais de [`foundation`](foundation.md#api-regras
 
 | Rota | Resposta |
 |---|---|
-| `POST /recipients` | 201 com o Recipient e `Location: /v1/recipients/{external_id}`; 409 se o `external_id` já existe no Project |
+| `POST /recipients` | 201 com o Recipient como gravado (`1e2` volta `100`, como no `GET`) e `Location: /v1/recipients/{external_id}`; 409 se o `external_id` já existe no Project |
 | `GET /recipients` | página de Recipients do Project, por `external_id` asc, sem filtro |
 | `GET /recipients/{external_id}` | o Recipient |
 | `PATCH /recipients/{external_id}` | 200 com o Recipient |
@@ -92,14 +101,14 @@ Todas sob `/v1`, com as regras gerais de [`foundation`](foundation.md#api-regras
 
 - **Corpos**: `POST /recipients` recebe `{external_id, addresses, attributes}`; `POST /groups` recebe `{key}`; `PATCH /recipients/{external_id}` recebe `{addresses, attributes}`. O `external_id` não é campo do `PATCH`, então mandá-lo responde 400 como campo desconhecido.
 - **Content-Type do `PATCH`**: o corpo é lido como JSON qualquer que seja o header. A doc e o OpenAPI declaram `application/merge-patch+json` e `application/json`.
-- **`external_id` no caminho**: vai URL-escaped, e o `Location` o escapa com `url.PathEscape` (`a/b` vira `a%2Fb`). O roteador o devolve ao handler sem escape (`UseRawPath` de [`foundation`](foundation.md#api-regras-gerais)). No caminho, um valor fora da regra responde 404, porque não pode existir.
-- **404**: Recipient ou Group inexistente no Project da chave, inclusive quando existe em outro Project. Nas rotas de membros, o Group é conferido antes da lista.
+- **`external_id` no caminho**: vai URL-escaped, e o `Location` o escapa com `url.PathEscape` (`a/b` vira `a%2Fb`; `+` fica `+`). O roteador o devolve ao handler desescapado uma vez, pelas regras de segmento de caminho (`url.PathUnescape`, ver [`foundation`](foundation.md#api-regras-gerais)): `+` é `+`, nunca espaço, então `tenant%2Fuser+1` e `tenant%2Fuser%2B1` nomeiam o mesmo `tenant/user+1`. Todo `external_id` válido volta pelo seu `Location`. No caminho, um valor fora da regra responde 404, porque não pode existir.
+- **404**: Recipient ou Group inexistente no Project da chave, inclusive quando existe em outro Project. Nas rotas de membros, o Group é conferido antes de tudo: Group inexistente (ou `key` fora da regra no caminho) responde 404 antes de qualquer 400 do corpo (malformado, campo desconhecido, lista fora da regra) ou 422, e o `GET` de membros de um Group inexistente responde 404 antes de qualquer 400 de `limit` ou `cursor`, não uma página vazia.
 
 ### Status
 
 | Caso | Status | `type` |
 |---|---|---|
-| forma; `external_id`, rótulo ou `key` fora da regra; valor de Address vazio ou que não é string; `external_ids` vazio, acima de 1.000 ou repetido; campo desconhecido | 400 | `validation` |
+| forma; `external_id`, rótulo ou `key` fora da regra; valor de Address vazio, com caractere de controle ou que não é string; NUL ou número acima de 100 dígitos por extenso em `attributes`; `external_ids` vazio, acima de 1.000 ou repetido; campo desconhecido | 400 | `validation` |
 | chave `publish` | 403 | `forbidden` |
 | Recipient ou Group inexistente | 404 | `not-found` |
 | `external_id` ou `key` já existe no Project | 409 | `already-exists` |
@@ -123,11 +132,16 @@ Este trecho troca o [interino de `direct-message`](direct-message.md#interino-at
 | `external_id` não cadastrado e nenhum Address inline | — | `skipped`, `recipient_not_found` |
 | sem inline em L, com Address inline em outro rótulo, sem cadastro (ou sem `external_id`) | — | `skipped`, `missing_address` |
 
+- **O `save` sobrescreve**: uma chave `publish` troca, pelo `save`, o Address de um Recipient já cadastrado, sem linha de auditoria. O risco e a regra operacional estão no [ADR 0007](../adr/0007-save-overwrites-registry.md).
 - **Por que o `save` só na primeira volta**: o [Execução de Flow](https://github.com/felipemaejima/message-dispatcher/issues/14#issuecomment-8120754248) roda o `save` do Event uma vez, na expansão. O análogo na Direct message é a primeira volta, antes de qualquer Delivery gravada. Uma volta de delayed retry chega minutos ou horas depois, e repetir o merge desfaria um `PATCH` feito no meio. A repetição sobra numa reentrega antes da primeira transação (crash, pane de Postgres, ou todas as Deliveries adiadas pelo bucket), a mesma janela do Event, e o merge é idempotente.
 - **O `save` vem antes da busca**: um Recipient com `save` que não tinha cadastro já está cadastrado no passo 5a. Sem Address em L, ele fica com `missing_address`, não com `recipient_not_found`.
 - **Precedência por rótulo**: o inline vence o cadastrado só no rótulo que traz. Os outros rótulos vêm do cadastro. A Delivery grava em `address` o valor que usou.
+- **`address` só para quem lê o cadastro**: como a Delivery pode gravar o Address do cadastro, e a `publish` não lê o cadastro, o histórico por id (`GET /v1/publications/{id}/deliveries`, `GET /v1/deliveries/{id}`) responde `address: null` a uma chave que não cobre `manage` (a `publish`). A `manage` e a `admin` veem o valor. O `null` vale também para o Address inline que a própria `publish` mandou: o histórico não sabe de onde veio o valor, e a regra fica uma só.
+- **Aceito: o `reason` revela o cadastro**: para a `publish`, `recipient_not_found` contra `missing_address` ainda diz se um `external_id` está cadastrado no Project. Decidido aceitar: é um bit por `external_id`, que a `publish` só obtém publicando de verdade, e escondê-lo tiraria do sistema integrado o motivo do `skipped`.
 - **Sem `external_id`**: um Recipient só com Addresses nunca consulta nem toca o cadastro.
-- **`attributes`**: na Direct message, só entram no cadastro pelo `save`, porque ela não usa Template.
+- **`attributes`**: na Direct message, só entram no cadastro pelo `save`, porque ela não usa Template. Os números chegam ao cadastro com todos os dígitos que vieram na Publication: o worker lê o envelope sem passar os números por `float64`.
+- **NUL e número longo em `attributes`**: a validação do envelope, de `internal/domain`, comum à API e ao worker, recusa em `to[i].attributes`, com ou sem `save`, um NUL (`\u0000`) em qualquer chave ou string, com `{"field": "to[i].attributes", "rule": "nul"}`, e um número acima do [teto](#teto-dos-números), com `"rule": "range"`. Na API é o 400 `validation`; no worker, a rejeição dos passos 1 a 3. Vale sem `save` também, para a regra ser uma só: os `attributes` de um Recipient são o que o cadastro guarda.
+- **O que o jsonb ainda recusasse**, no `save`: com o teto, nenhum número do envelope passa do `numeric`, mas o adapter continua traduzindo a recusa do Postgres como rede de segurança. A recusa não muda numa reentrega, então o desfecho não é `retry(postgres)`, que repetiria a Publication para sempre: é a rejeição dos passos 1 a 3, `dead_letter(invalid)` com a linha em `rejected_publications`, sem Delivery nem Recipient gravados. O erro é `{"field": "to.attributes", "rule": "range"}` (ou `"nul"`), sem a posição no `to`, porque o Postgres recusa o lote sem dizer qual Recipient. Decidido assim para não entregar sem cadastrar o que o sistema pediu, sem que ele saiba.
 - **Pane de Postgres** no 4a ou no 5a: `retry(postgres)`, como em [`delivery-guarantees`](delivery-guarantees.md).
 - **Fora do `audit_log`**: o `save` da Direct message, como o do Event, é escrita do worker. A fila não autentica, então não há uma chave como ator.
 - **Uma regra só**: a escolha do Address (inline em L, senão o cadastrado em L) é uma função de `internal/domain`, que o `flow_batch` de `flows` reaproveita.
@@ -149,12 +163,13 @@ O merge roda no adapter, sob o lock da linha, para que um `PATCH` e um `save` co
 - **`Patch`**, uma transação: `SELECT … FOR UPDATE` do Recipient, merge, `UPDATE` e a linha de auditoria. Se nada mudou, desfaz a transação, sem escrita.
 - **`Save`**, uma transação para todos os Recipients com `save` da Publication:
   1. `INSERT … SELECT FROM unnest(…) ON CONFLICT DO NOTHING` cria vazios os que faltam;
-  2. `SELECT … FOR UPDATE` de todos;
+  2. `SELECT … FOR UPDATE` de todos. Um Recipient apagado entre o 1 e o 2 não volta no `SELECT`: o adapter desfaz a transação e devolve um erro comum, que o worker trata como pane de Postgres (`retry(postgres)`). A reentrega refaz o `save`, porque nenhuma Delivery foi gravada, e cria de novo o apagado. Assim o `save` nunca some calado para um Recipient;
   3. merge;
   4. `UPDATE … FROM unnest(…)`.
 
   A entrada vai ordenada por `external_id`, então dois `save` concorrentes travam as linhas na mesma ordem, sem deadlock.
-- **Desvio** do mecanismo de [`tenancy`](tenancy.md#audit_log): ali, a `application` monta a entrada de auditoria inteira. No `PATCH` de Recipient, ela monta o ator, a ação e o recurso, e o adapter preenche o `before`/`after` com a linha travada e o resultado. O merge só é correto sob o lock, e o lock não atravessa o port. O Recipient não tem segredo, então não há nada a redigir.
+- **Desvio** do mecanismo de [`tenancy`](tenancy.md#audit_log): ali, a `application` monta a entrada de auditoria inteira. No `PATCH` de Recipient, ela monta o ator, a ação e o recurso, e o adapter preenche o `before`/`after` com a linha travada e o resultado. O merge só é correto sob o lock, e o lock não atravessa o port. No `DELETE` de Recipient, do mesmo jeito, o adapter preenche o `before` com a linha que o `DELETE … RETURNING` apagou, e não com uma leitura anterior que um `PATCH` ou `save` concorrente deixaria velha. O Recipient não tem segredo, então não há nada a redigir.
+- **Criação**: o `INSERT … RETURNING` devolve o Recipient como gravado, e o 201 o responde nessa forma, a mesma do `GET`.
 
 ### Membros
 
@@ -162,6 +177,8 @@ Uma transação por chamada:
 1. `SELECT … FOR KEY SHARE` do Group (inexistente responde 404) e dos Recipients da lista. Assim, nem o Group nem os Recipients podem ser apagados no meio;
 2. os que faltam são a lista menos os encontrados. Se faltar algum, a transação é desfeita e a resposta é 422;
 3. `INSERT … ON CONFLICT DO NOTHING RETURNING` ou `DELETE … RETURNING`. A linha de auditoria leva só os `external_id` que mudaram, e nenhuma linha é gravada se nada mudou.
+
+A lista vai ordenada por `external_id`, então duas chamadas concorrentes travam as linhas na mesma ordem, e `missing` e os `external_id` da auditoria saem em ordem de bytes. Como no [desvio do `PATCH`](#merge-sob-lock), a `application` monta o ator, a ação e o recurso, e o adapter preenche o `after` (`add_members`) ou o `before` (`remove_members`): só sob os locks se sabe quem mudou.
 
 ### Ports
 
@@ -189,7 +206,7 @@ Cada escrita de Recipient e de Group pela API grava a sua linha no `audit_log`, 
 
 ## OpenAPI e erros
 
-- **`docs/api/openapi.yaml`**: os paths das doze rotas, com `security` `bearer`. O `PATCH` de Recipient declara `application/merge-patch+json` e `application/json`.
+- **`docs/api/openapi.yaml`**: os paths das doze rotas, com `security` `bearer`. O `PATCH` de Recipient declara `application/merge-patch+json` e `application/json`. O Recipient do cadastro é o schema `RegisteredRecipient`, porque `Recipient` já é o item do `to` do envelope.
 - **`docs/api/problems.md`** ganha `unknown-recipients` (422): algum `external_id` da lista de membros não tem Recipient cadastrado. A extensão `missing` lista quais, e nada foi gravado.
 
 ## Log
@@ -227,7 +244,7 @@ Fora do v2: opt-out e preferências do Recipient, segmento por regra, contagem d
 
 ## Critérios de aceite
 
-- Com uma chave `manage`, `POST /v1/recipients` com `external_id` `a/b` responde 201 com `Location: /v1/recipients/a%2Fb`, e o `GET` desse `Location` devolve o Recipient.
+- Com uma chave `manage`, `POST /v1/recipients` com `external_id` `a/b` responde 201 com `Location: /v1/recipients/a%2Fb`, e o `GET` desse `Location` devolve o Recipient. O mesmo vale para `a/b+c`, `a+b`, `100%` e um `a%2Fb` literal: o `GET`, o `PATCH` e o `DELETE` do `Location` alcançam esse Recipient e nenhum vizinho (`a/b c`, `a/b`), e `a%2Bb` no caminho nomeia `a+b`.
 - `PATCH` com `{"addresses": {"phone": null}, "attributes": {"plan": "pro"}}` remove o `phone`, mantém o `email`, acrescenta o `plan` e grava uma linha `update` com o `before` e o `after`. Repetir o mesmo `PATCH` responde 200 sem nova linha.
 - Com um Group e 999 Recipients cadastrados, `POST /v1/groups/{key}/members` com esses 999 e mais 1 não cadastrado responde 422 com `missing` contendo só o último, e o Group continua vazio. Sem o não cadastrado, responde 204, e `GET /v1/groups/{key}/members` pagina os 999.
 - `DELETE /v1/recipients/{external_id}` tira o Recipient do Group, e as Deliveries dele continuam em `GET /v1/deliveries?recipient=…`.
@@ -239,9 +256,11 @@ Fora do v2: opt-out e preferências do Recipient, segmento por regra, contagem d
 - Os testes unitários provam, com os fakes em memória:
   - o `MergePatch`: `null` remove, objeto aninhado mescla, array substitui, chave ausente fica;
   - 403 para chave `publish` em `/v1/recipients` e `/v1/groups`;
-  - 400 em `external_id` acima de 255 ou com caractere de controle, em rótulo fora da regra, em valor de Address vazio ou numérico, em `external_id` no `PATCH`, em `key` fora da regra, e em lista de membros vazia, acima de 1.000 ou repetida;
+  - 400 em `external_id` acima de 255, com caractere de controle, `.` ou `..`, em rótulo fora da regra, em valor de Address vazio ou numérico, em `external_id` no `PATCH`, em `key` fora da regra, e em lista de membros vazia, acima de 1.000 ou repetida;
   - 409 em `external_id` e em `key` repetidos no Project, e os mesmos valores aceitos em outro Project;
-  - 404 ao ler um Recipient ou um Group de outro Project, e ao mexer nos membros de um Group inexistente;
+  - 404 ao ler um Recipient ou um Group de outro Project, e ao mexer nos membros de um Group inexistente, inclusive com corpo malformado, campo desconhecido, `cursor` ou `limit` inválidos;
+  - 400 numa Direct message com NUL ou número acima do teto em `to[i].attributes`, com o campo posicionado, e no `POST` e no `PATCH` de Recipient com eles em `attributes`;
+  - `address: null` para a chave `publish` no histórico por id, e o valor para a `manage`;
   - 422 com `missing` também no `DELETE` de membros, e nada removido;
   - cada linha da tabela do primeiro toque, inclusive o Recipient com `save` sem Address em L (`missing_address`) e a precedência do inline só no seu rótulo;
   - o passo 5a sem query quando todo `external_id` tem Address inline em todos os rótulos;
@@ -251,6 +270,8 @@ Fora do v2: opt-out e preferências do Recipient, segmento por regra, contagem d
   - dois `Save` concorrentes sobre o mesmo Recipient, com rótulos diferentes, e um `Patch` concorrente a um `Save`: nenhuma escrita se perde e não há deadlock;
   - que apagar o Recipient ou o Group leva os membros junto;
   - que um Recipient apagado no meio do `POST` de membros não deixa membro órfão;
+  - que um Recipient apagado no meio do `Save` faz o `Save` falhar com erro comum, para o retry, sem gravar nada;
+  - que o `before` do `DELETE` de Recipient é a linha apagada, e o 201 do `POST` traz o Recipient como gravado;
   - que a escrita e a sua linha de `audit_log` entram juntas ou não entram;
   - que a listagem por `external_id` segue a ordem dos bytes.
 - `make ci` passa, inclusive o `sqlc generate` sem diff e o drift do OpenAPI com as rotas novas.
