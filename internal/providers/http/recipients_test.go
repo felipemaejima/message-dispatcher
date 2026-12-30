@@ -372,8 +372,8 @@ func TestIntegratedSystemPatchingARecipientOutOfTheRulesGets400AndNothingChanges
 		`{"addresses": ["a@b.com"]}`:                {"<nil> json"},
 		`{"attributes": "pro"}`:                     {"<nil> json"},
 		`{"addresses": {"Email": null, "x": "\t"}}`: {"addresses.Email pattern", "addresses.x control"},
-		`{"attributes": {"plan": {"n": 1e131071}}}`:  {"attributes range"},
-		`{"attributes": {"plan\u0000": "pro"}}`:      {"attributes nul"},
+		`{"attributes": {"plan": {"n": 1e131071}}}`: {"attributes range"},
+		`{"attributes": {"plan\u0000": "pro"}}`:     {"attributes nul"},
 		`{"addresses": {"x": ""}, "attributes": {"n": 1` + strings.Repeat("0", 100) + `}}`: {"addresses.x required", "attributes range"},
 	} {
 		recipients := &portstest.Recipients{Stored: []domain.RegisteredRecipient{storedRecipient("acme", "u1")}}
