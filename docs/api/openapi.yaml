@@ -498,7 +498,7 @@ paths:
         So Project key manage ou admin. Grava a linha de auditoria (action create,
         resource_type recipient, resource_id o external_id, after na forma de leitura) na mesma
         transacao. external_id fora da regra (vazio, rule min; acima de 255 caracteres, rule
-        max; com caractere de controle, rule control), rotulo de Address fora do pattern (rule
+        max; com caractere de controle, rule control; . ou .., rule dot), rotulo de Address fora do pattern (rule
         pattern) ou valor de Address que nao e string (rule type), vazio ou null (rule required)
         ou com caractere de controle (rule control), ou, em attributes, um NUL em qualquer chave
         ou string (field attributes, rule nul) ou um numero com mais de 100 digitos escrito por
@@ -520,7 +520,7 @@ paths:
                   type: string
                   minLength: 1
                   maxLength: 255
-                  description: Escolhido pelo sistema integrado, sem caractere de controle, unico no Project e imutavel
+                  description: Escolhido pelo sistema integrado, sem caractere de controle, nem . ou .., unico no Project e imutavel
                 addresses:
                   type: [object, "null"]
                   description: Por rotulo de Address, o valor; omitido ou null vale {}
@@ -903,7 +903,7 @@ paths:
         required, type (tipo JSON errado), pattern (chave de content fora de ^[a-z0-9-]{1,64}$,
         rotulo de addresses fora de ^[a-z][a-z0-9_]{0,63}$), min e max (content com pelo menos
         1 Channel; to de 1 a 1000; external_id vazio ou acima de 255 caracteres), control
-        (external_id ou Address com caractere de controle), unique (external_id repetido no to), nul
+        (external_id ou Address com caractere de controle), dot (external_id . ou ..), unique (external_id repetido no to), nul
         (NUL em alguma chave ou string de to[i].attributes, com ou sem save), required num
         Address vazio, external_id em save true sem external_id, e required no Recipient
         sem external_id nem addresses. 413 payload-too-large para um body acima de 1 MiB ou um
@@ -1309,7 +1309,7 @@ components:
           type: string
           minLength: 1
           maxLength: 255
-          description: Sem caractere de controle; unico no to
+          description: Sem caractere de controle, nem . ou ..; unico no to
         addresses:
           type: object
           description: Por rotulo de Address, o valor, uma string nao vazia e sem caractere de controle

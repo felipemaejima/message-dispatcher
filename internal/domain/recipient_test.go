@@ -48,3 +48,13 @@ func mustMarshal(t *testing.T, v any) []byte {
 	}
 	return b
 }
+
+// A path normalizer (curl, proxies) resolves the segments . and .., so a
+// Recipient so named could not be reached at its Location.
+func TestIntegratedSystemNamingARecipientDotOrDotDotIsRefused(t *testing.T) {
+	for id, want := range map[string]string{".": "dot", "..": "dot", "...": "", "a..": "", ".a": ""} {
+		if got := ExternalIDRule(id); got != want {
+			t.Errorf("ExternalIDRule(%q) = %q, want %q", id, got, want)
+		}
+	}
+}

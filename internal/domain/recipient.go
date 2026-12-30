@@ -14,8 +14,9 @@ import (
 
 // ExternalIDRule is the rule id breaks as an external_id, or "" when it keeps
 // them all: min (empty), max (over 255 characters), control (a control
-// character, which Postgres text may not even take) or utf8 (invalid UTF-8,
-// which only a path can carry, for JSON decodes into valid UTF-8).
+// character, which Postgres text may not even take), utf8 (invalid UTF-8,
+// which only a path can carry, for JSON decodes into valid UTF-8) or dot (. or
+// .., path segments a client may resolve away, leaving the Location unreachable).
 func ExternalIDRule(id string) string {
 	switch {
 	case id == "":
@@ -26,6 +27,8 @@ func ExternalIDRule(id string) string {
 		return "max"
 	case strings.ContainsFunc(id, unicode.IsControl):
 		return "control"
+	case id == "." || id == "..":
+		return "dot"
 	}
 	return ""
 }

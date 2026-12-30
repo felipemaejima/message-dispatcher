@@ -404,7 +404,7 @@ publicar direto na fila não passa pela API nem por chave, e o payload pode afir
 ### Recipients
 
 Um **Recipient** cadastrado é alguém que o Project conhece pelo `external_id`, o identificador
-que o sistema integrado escolhe (até 255 caracteres, sem caractere de controle, único no
+que o sistema integrado escolhe (até 255 caracteres, sem caractere de controle, nem `.` ou `..`, único no
 Project e imutável), com os seus Addresses por rótulo (`addresses`, um por rótulo, na regra de
 `address_label` dos Channels) e `attributes` livres. Com uma Project key `manage` ou `admin`
 (403 para a `publish`, que não lê nem a lista):
@@ -452,7 +452,9 @@ Publication, inclusive com a Project key `publish`: cada Recipient do `to` com `
 `PATCH` remove um Address). O worker faz isso numa transação só, na primeira volta da
 Publication, antes de gravar qualquer Delivery: uma volta de retry não repete o merge, e um
 `PATCH` feito entre as voltas continua valendo. Os números de `attributes` chegam com todos os
-dígitos. O `save` é escrita do worker e não grava linha de auditoria. Um NUL (`\u0000`) em
+dígitos. O `save` é escrita do worker e não grava linha de auditoria: por isso, uma Project key
+`publish` pode trocar o Address de um Recipient já cadastrado sem deixar rastro, e só deve ir para
+sistemas de confiança ([ADR 0007](docs/adr/0007-save-overwrites-registry.md)). Um NUL (`\u0000`) em
 qualquer chave ou string de `attributes`, com ou sem `save`, é recusado pela validação do
 envelope: 400 `validation` na API, com `{"field": "to[i].attributes", "rule": "nul"}`, e o mesmo
 para um número com mais de 100 dígitos por extenso, com `"rule": "range"`; o worker rejeita a
@@ -1029,7 +1031,7 @@ na fila (o `payload.json`):
 | `content` | por nome de Channel (`^[a-z0-9-]{1,64}$`), um objeto com o conteúdo que o Provider do Channel declara (`GET /v1/providers`); pelo menos 1 Channel |
 | `to` | de 1 a 1.000 Recipients |
 
-Um **Recipient** tem `external_id` (até 255 caracteres, sem caractere de controle, único no
+Um **Recipient** tem `external_id` (até 255 caracteres, sem caractere de controle, nem `.` ou `..`, único no
 `to`), `addresses` (por rótulo de Address, `^[a-z][a-z0-9_]{0,63}$`, uma string não vazia e sem caractere de controle) ou
 os dois; `attributes` (objeto) e `save` (booleano, exige `external_id`) vão para o cadastro
 pelo `save` (ver [Recipients](#recipients)). Em cada Channel, o Recipient recebe o Address inline

@@ -32,7 +32,7 @@ O 2 e o 3 são independentes entre si. Cada ticket atualiza as docs que muda (ve
 
 | Campo | Regra |
 |---|---|
-| `external_id` | obrigatório na criação, até 255 caracteres, sem caractere de controle, pela mesma função de `internal/domain` que valida o envelope v2. É escolhido pelo sistema integrado, único no Project e imutável |
+| `external_id` | obrigatório na criação, até 255 caracteres, sem caractere de controle, nem `.` ou `..` (segmentos que um cliente que normaliza o caminho, como o curl, resolve e tira do `Location`), pela mesma função de `internal/domain` que valida o envelope v2. É escolhido pelo sistema integrado, único no Project e imutável |
 | `addresses` | objeto do rótulo para o valor. O rótulo segue a regra de `address_label` de [`channels`](channels.md#channel) (`^[a-z][a-z0-9_]{0,63}$`), pela mesma função, e o valor é uma string não vazia e sem caractere de controle, pela mesma função do valor de Address do envelope v2. Opcional na criação, com padrão `{}` |
 | `attributes` | objeto JSON livre, sem campos fixos. Opcional na criação, com padrão `{}`. Responde 400, pela mesma função de `internal/domain` que valida `to[i].attributes` no envelope v2 (`domain.AttributesRule`): um NUL (`\u0000`) em qualquer chave ou string, que o jsonb do Postgres não guarda (`attributes`, regra `nul`), ou um número com mais de 100 dígitos escrito por extenso (`attributes`, regra `range`, ver [Teto dos números](#teto-dos-números)). Os números ficam com todos os dígitos de uma escrita a outra, na forma que o jsonb grava (`1e2` vira `100`) |
 
@@ -132,6 +132,7 @@ Este trecho troca o [interino de `direct-message`](direct-message.md#interino-at
 | `external_id` não cadastrado e nenhum Address inline | — | `skipped`, `recipient_not_found` |
 | sem inline em L, com Address inline em outro rótulo, sem cadastro (ou sem `external_id`) | — | `skipped`, `missing_address` |
 
+- **O `save` sobrescreve**: uma chave `publish` troca, pelo `save`, o Address de um Recipient já cadastrado, sem linha de auditoria. O risco e a regra operacional estão no [ADR 0007](../adr/0007-save-overwrites-registry.md).
 - **Por que o `save` só na primeira volta**: o [Execução de Flow](https://github.com/felipemaejima/message-dispatcher/issues/14#issuecomment-8120754248) roda o `save` do Event uma vez, na expansão. O análogo na Direct message é a primeira volta, antes de qualquer Delivery gravada. Uma volta de delayed retry chega minutos ou horas depois, e repetir o merge desfaria um `PATCH` feito no meio. A repetição sobra numa reentrega antes da primeira transação (crash, pane de Postgres, ou todas as Deliveries adiadas pelo bucket), a mesma janela do Event, e o merge é idempotente.
 - **O `save` vem antes da busca**: um Recipient com `save` que não tinha cadastro já está cadastrado no passo 5a. Sem Address em L, ele fica com `missing_address`, não com `recipient_not_found`.
 - **Precedência por rótulo**: o inline vence o cadastrado só no rótulo que traz. Os outros rótulos vêm do cadastro. A Delivery grava em `address` o valor que usou.
@@ -255,7 +256,7 @@ Fora do v2: opt-out e preferências do Recipient, segmento por regra, contagem d
 - Os testes unitários provam, com os fakes em memória:
   - o `MergePatch`: `null` remove, objeto aninhado mescla, array substitui, chave ausente fica;
   - 403 para chave `publish` em `/v1/recipients` e `/v1/groups`;
-  - 400 em `external_id` acima de 255 ou com caractere de controle, em rótulo fora da regra, em valor de Address vazio ou numérico, em `external_id` no `PATCH`, em `key` fora da regra, e em lista de membros vazia, acima de 1.000 ou repetida;
+  - 400 em `external_id` acima de 255, com caractere de controle, `.` ou `..`, em rótulo fora da regra, em valor de Address vazio ou numérico, em `external_id` no `PATCH`, em `key` fora da regra, e em lista de membros vazia, acima de 1.000 ou repetida;
   - 409 em `external_id` e em `key` repetidos no Project, e os mesmos valores aceitos em outro Project;
   - 404 ao ler um Recipient ou um Group de outro Project, e ao mexer nos membros de um Group inexistente, inclusive com corpo malformado, campo desconhecido, `cursor` ou `limit` inválidos;
   - 400 numa Direct message com NUL ou número acima do teto em `to[i].attributes`, com o campo posicionado, e no `POST` e no `PATCH` de Recipient com eles em `attributes`;
