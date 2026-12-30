@@ -142,6 +142,23 @@ func TestSystemPublishingAnInvalidDirectMessageSeesEveryBrokenFieldAtOnce(t *tes
 	}
 }
 
+func TestSystemPublishingANULInARecipientsAttributesHasItRefusedAtItsPosition(t *testing.T) {
+	body := directMessage(t, func(m map[string]any) {
+		m["to"] = []any{
+			map[string]any{"external_id": "u0", "save": true, "attributes": map[string]any{"plan": map[string]any{"tier": []any{"x\x00"}}}},
+			map[string]any{"external_id": "u1", "attributes": map[string]any{"a\x00": 1}},
+			map[string]any{"external_id": "u2", "save": true, "attributes": map[string]any{"n": json.Number("1e999999"), "s": "ok"}},
+		}
+	})
+
+	reason, errs := rejection(t, body)
+
+	want := FieldErrors{{Field: "to[0].attributes", Rule: "nul"}, {Field: "to[1].attributes", Rule: "nul"}}
+	if reason != ReasonInvalid || !reflect.DeepEqual(errs, want) {
+		t.Errorf("got %q %v, want invalid %v: the numeric range is the store's to refuse", reason, errs, want)
+	}
+}
+
 func TestSystemPublishingWithoutContentOrRecipientsOrWithTooManyHasItRefused(t *testing.T) {
 	many := make([]any, 1001)
 	for i := range many {

@@ -24,13 +24,13 @@ type Recipients struct {
 
 var _ ports.Recipients = (*Recipients)(nil)
 
-func (r *Recipients) CreateRecipient(_ context.Context, recipient domain.RegisteredRecipient, audit domain.AuditEntry) error {
+func (r *Recipients) CreateRecipient(_ context.Context, recipient domain.RegisteredRecipient, audit domain.AuditEntry) (domain.RegisteredRecipient, error) {
 	if r.index(recipient.Project, recipient.ExternalID) >= 0 {
-		return ports.ErrAlreadyExists
+		return domain.RegisteredRecipient{}, ports.ErrAlreadyExists
 	}
 	r.Stored = append(r.Stored, recipient)
 	r.Audit = append(r.Audit, audit)
-	return nil
+	return recipient, nil
 }
 
 func (r *Recipients) Recipient(_ context.Context, project, externalID string) (domain.RegisteredRecipient, error) {
@@ -70,6 +70,7 @@ func (r *Recipients) DeleteRecipient(_ context.Context, project, externalID stri
 	if i < 0 {
 		return ports.ErrNotFound
 	}
+	audit.Before = r.Stored[i]
 	r.Stored = slices.Delete(r.Stored, i, i+1)
 	r.Audit = append(r.Audit, audit)
 	return nil

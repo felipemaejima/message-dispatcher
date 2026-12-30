@@ -419,7 +419,8 @@ curl -X PATCH -H "Authorization: Bearer $project_key" -H "Content-Type: applicat
 curl -X DELETE -H "Authorization: Bearer $project_key" localhost:8080/v1/recipients/u1   # apaga
 ```
 
-O cadastro responde 201 com `Location: /v1/recipients/{external_id}`, com o `external_id`
+O cadastro responde 201 com o Recipient como gravado (um `1e2` em `attributes` volta `100`,
+como no `GET`) e `Location: /v1/recipients/{external_id}`, com o `external_id`
 escapado (`a/b` vira `/v1/recipients/a%2Fb`, e é assim que ele vai no caminho). A leitura, a
 listagem (por `external_id`, byte a byte, sem filtro) e a auditoria trazem `{external_id,
 addresses, attributes, created_at, updated_at}`, com `addresses` e `attributes` sempre objetos.
@@ -449,9 +450,11 @@ Publication, inclusive com a Project key `publish`: cada Recipient do `to` com `
 `PATCH` remove um Address). O worker faz isso numa transação só, na primeira volta da
 Publication, antes de gravar qualquer Delivery: uma volta de retry não repete o merge, e um
 `PATCH` feito entre as voltas continua valendo. Os números de `attributes` chegam com todos os
-dígitos. O `save` é escrita do worker e não grava linha de auditoria. Um NUL ou um número que o
-`numeric` não comporta em `attributes` faz o worker rejeitar a Publication inteira
-(dead-letter `invalid`, com `{"field": "to.attributes", "rule": "nul"}` ou `"range"` em
+dígitos. O `save` é escrita do worker e não grava linha de auditoria. Um NUL (`\u0000`) em
+qualquer chave ou string de `attributes`, com ou sem `save`, é recusado pela validação do
+envelope: 400 `validation` na API, com `{"field": "to[i].attributes", "rule": "nul"}`. Um número
+que o `numeric` não comporta em `attributes` faz o worker rejeitar a Publication inteira
+(dead-letter `invalid`, com `{"field": "to.attributes", "rule": "range"}` em
 `GET /v1/rejected-publications`), sem Delivery nem Recipient gravados; a API responde 202 e não
 confere isso antes.
 
@@ -513,7 +516,8 @@ publisher confirms. Responde 202 com `{id, occurred_at}` e
 da chave responde 400 (`{"field": "project", "rule": "eq"}`); `id`, `occurred_at`, `version`
 e `type` no body respondem 400, como campo desconhecido. A validação lista todos os erros de
 uma vez, com o caminho JSON (`to[3].external_id`) e a regra (`required`, `type`, `pattern`,
-`min`, `max`, `control`, `unique`, `external_id` para um `save` sem `external_id`). Um objeto
+`min`, `max`, `control`, `unique`, `nul` para um NUL em `to[i].attributes`, `external_id` para um
+`save` sem `external_id`). Um objeto
 que passa de 1 MiB depois do carimbo responde 413. A API não confere os Channels nem o
 conteúdo: isso é do worker, porque a configuração pode mudar até a entrega. Se o broker cair,
 recusar ou não confirmar em 5 s, a resposta é 500 `internal`, e o resto da API segue de pé; a

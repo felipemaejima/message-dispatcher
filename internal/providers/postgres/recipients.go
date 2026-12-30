@@ -24,14 +24,22 @@ var _ ports.Recipients = (*Recipients)(nil)
 
 func NewRecipients(pool *pgxpool.Pool) *Recipients { return &Recipients{pool} }
 
-func (r *Recipients) CreateRecipient(ctx context.Context, recipient domain.RegisteredRecipient, audit domain.AuditEntry) error {
+func (r *Recipients) CreateRecipient(ctx context.Context, recipient domain.RegisteredRecipient, audit domain.AuditEntry) (domain.RegisteredRecipient, error) {
 	addresses, attributes, err := recipientColumns(recipient)
 	if err != nil {
-		return err
+		return domain.RegisteredRecipient{}, err
 	}
 	params := db.CreateRecipientParams{Project: recipient.Project, ExternalID: recipient.ExternalID, Addresses: addresses,
 		Attributes: attributes, CreatedAt: timestamptz(recipient.CreatedAt), UpdatedAt: timestamptz(recipient.UpdatedAt)}
-	return unstorable(audited(ctx, r.pool, audit, func(q *db.Queries) error { return q.CreateRecipient(ctx, params) }))
+	var stored domain.RegisteredRecipient
+	err = audited(ctx, r.pool, audit, func(q *db.Queries) (err error) {
+		stored, err = recipientOf(q.CreateRecipient(ctx, params))
+		return err
+	})
+	if err != nil {
+		return domain.RegisteredRecipient{}, unstorable(err)
+	}
+	return stored, nil
 }
 
 func (r *Recipients) Recipient(ctx context.Context, project, externalID string) (domain.RegisteredRecipient, error) {
@@ -109,14 +117,28 @@ func unstorable(err error) error {
 	return err
 }
 
+// DeleteRecipient is one transaction: the DELETE, whose returned row is the
+// audit's before, and the audit row.
 func (r *Recipients) DeleteRecipient(ctx context.Context, project, externalID string, audit domain.AuditEntry) error {
-	return audited(ctx, r.pool, audit, func(q *db.Queries) error {
-		return found(q.DeleteRecipient(ctx, db.DeleteRecipientParams{Project: project, ExternalID: externalID}))
+	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		q := db.New(tx)
+		deleted, err := recipientOf(q.DeleteRecipient(ctx, db.DeleteRecipientParams{Project: project, ExternalID: externalID}))
+		if err != nil {
+			return err
+		}
+		audit.Before = deleted
+		params, err := auditParams(audit)
+		if err != nil {
+			return err
+		}
+		return q.CreateAuditEntry(ctx, params)
 	})
 }
 
 // SaveRecipients is one transaction: the missing rows created empty, the
 // locks of all in byte order, the merges and one UPDATE of those that changed.
+// One deleted between the insert and the locks fails the save, to be retried:
+// redone, it is created again, instead of dropped without a word.
 func (r *Recipients) SaveRecipients(ctx context.Context, project string, patches map[string]domain.RecipientPatch, at time.Time) error {
 	ids := slices.Sorted(maps.Keys(patches)) // byte order, as external_id's COLLATE "C"
 	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
@@ -128,8 +150,11 @@ func (r *Recipients) SaveRecipients(ctx context.Context, project string, patches
 		if err != nil {
 			return err
 		}
+		if len(rows) < len(ids) { // a redo here, holding locks, could deadlock with another save
+			return errDeletedDuringSave
+		}
 		update := db.UpdateRecipientsParams{Project: project, UpdatedAt: timestamptz(at)}
-		for _, row := range rows { // one deleted meanwhile is not among them
+		for _, row := range rows {
 			current, err := recipientOf(row, nil)
 			if err != nil {
 				return err
@@ -153,6 +178,8 @@ func (r *Recipients) SaveRecipients(ctx context.Context, project string, patches
 	})
 	return unstorable(err)
 }
+
+var errDeletedDuringSave = errors.New("a recipient was deleted during the save")
 
 func (r *Recipients) RecipientAddresses(ctx context.Context, project string, externalIDs []string) (map[string]map[string]string, error) {
 	rows, err := db.New(r.pool).RecipientAddresses(ctx, db.RecipientAddressesParams{Project: project, ExternalIds: externalIDs})

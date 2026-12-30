@@ -52,25 +52,10 @@ func createRecipient(recipients *application.Recipients) gin.HandlerFunc {
 // Recipients by external_id.
 func listRecipients(recipients *application.Recipients) gin.HandlerFunc {
 	return handle(func(c *gin.Context) error {
-		var after string
-		limit, err := readPage(c, &after)
-		if err != nil {
-			return err
-		}
-		if after != "" && domain.ExternalIDRule(after) != "" { // the cursor is not signed
-			return newProblem(http.StatusBadRequest, slugValidation, "cursor does not decode")
-		}
 		k, _ := principal(c)
-		rows, err := recipients.List(c.Request.Context(), k.Project, after, limit+1)
-		if err != nil {
-			return err
-		}
-		p, err := newPage(c, rows, limit, func(r domain.RegisteredRecipient) any { return r.ExternalID })
-		if err != nil {
-			return err
-		}
-		c.JSON(http.StatusOK, p)
-		return nil
+		return pageByKey(c, validExternalID, func(after string, limit int) ([]domain.RegisteredRecipient, error) {
+			return recipients.List(c.Request.Context(), k.Project, after, limit)
+		}, func(r domain.RegisteredRecipient) any { return r.ExternalID })
 	})
 }
 

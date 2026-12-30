@@ -90,8 +90,8 @@ func router(logger *slog.Logger, s Services) *gin.Engine {
 	groups.GET("", listGroups(s.Groups))
 	groups.GET("/:key", getGroup(s.Groups))
 	groups.DELETE("/:key", deleteGroup(s.Groups))
-	groups.POST("/:key/members", changeMembers((*application.Groups).AddMembers, s.Groups))
-	groups.DELETE("/:key/members", changeMembers((*application.Groups).RemoveMembers, s.Groups))
+	groups.POST("/:key/members", changeMembers(s.Groups, s.Groups.AddMembers))
+	groups.DELETE("/:key/members", changeMembers(s.Groups, s.Groups.RemoveMembers))
 	groups.GET("/:key/members", listMembers(s.Groups))
 	v1.GET("/providers", authenticate(s.Keys), projectKeyCovering(domain.ScopeManage), listProviders(s.Notifiers))
 	v1.POST("/direct-messages", authenticate(s.Keys), projectKeyCovering(domain.ScopePublish), createDirectMessage(s.Publisher, s.IdempotencyKeys))
@@ -173,24 +173,9 @@ func logRequests(logger *slog.Logger) gin.HandlerFunc {
 // listProjects is GET /v1/projects: the page of Projects by slug.
 func listProjects(projects *application.Projects) gin.HandlerFunc {
 	return handle(func(c *gin.Context) error {
-		var after string
-		limit, err := readPage(c, &after)
-		if err != nil {
-			return err
-		}
-		if after != "" && !domain.ValidProjectSlug(after) { // the cursor is not signed
-			return newProblem(http.StatusBadRequest, slugValidation, "cursor does not decode")
-		}
-		rows, err := projects.List(c.Request.Context(), after, limit+1)
-		if err != nil {
-			return err
-		}
-		p, err := newPage(c, rows, limit, func(p domain.Project) any { return p.Slug })
-		if err != nil {
-			return err
-		}
-		c.JSON(http.StatusOK, p)
-		return nil
+		return pageByKey(c, domain.ValidSlug, func(after string, limit int) ([]domain.Project, error) {
+			return projects.List(c.Request.Context(), after, limit)
+		}, func(p domain.Project) any { return p.Slug })
 	})
 }
 

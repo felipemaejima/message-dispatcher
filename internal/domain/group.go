@@ -10,7 +10,7 @@ const MaxMembersPerCall = 1000
 // stores; its key never changes.
 type Group struct {
 	Project   string    `json:"-"`
-	Key       string    `json:"key"` // a slug, by ValidProjectSlug
+	Key       string    `json:"key"` // by ValidSlug
 	CreatedAt time.Time `json:"created_at"`
 }
 

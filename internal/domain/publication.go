@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 	"uuid"
 )
@@ -116,7 +117,7 @@ func ParseDirectMessage(body []byte) (DirectMessage, error) {
 		broken("project", "required")
 	case !ok:
 		broken("project", "type")
-	case !ValidProjectSlug(p):
+	case !ValidSlug(p):
 		broken("project", "pattern")
 	default:
 		m.Project = p
@@ -171,7 +172,7 @@ func readContent(v any, errs FieldErrors) (map[string]map[string]any, FieldError
 	}
 	content := map[string]map[string]any{}
 	for _, name := range slices.Sorted(maps.Keys(obj)) {
-		if !ValidChannelName(name) {
+		if !ValidSlug(name) {
 			errs = append(errs, FieldError{Field: "content." + name, Rule: "pattern"})
 		}
 		fields, ok := obj[name].(map[string]any)
@@ -237,8 +238,11 @@ func readRecipients(v any, errs FieldErrors) ([]Recipient, FieldErrors) {
 			}
 		}
 		if v, present := obj["attributes"]; present {
-			if r.Attributes, ok = v.(map[string]any); !ok {
+			switch r.Attributes, ok = v.(map[string]any); {
+			case !ok:
 				broken(".attributes", "type")
+			case hasNUL(r.Attributes): // what jsonb does not store; its numeric range stays the store's to refuse
+				broken(".attributes", "nul")
 			}
 		}
 		if v, present := obj["save"]; present {
@@ -254,6 +258,24 @@ func readRecipients(v any, errs FieldErrors) ([]Recipient, FieldErrors) {
 		}
 	}
 	return to, errs
+}
+
+// hasNUL says whether v, JSON as encoding/json decodes it into any, has a NUL
+// in some key or string.
+func hasNUL(v any) bool {
+	switch v := v.(type) {
+	case string:
+		return strings.ContainsRune(v, 0)
+	case []any:
+		return slices.ContainsFunc(v, hasNUL)
+	case map[string]any:
+		for k, x := range v {
+			if strings.ContainsRune(k, 0) || hasNUL(x) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // isTwo says whether v is the number 2, in any form JSON writes it (2, 2.0, 2e0).

@@ -345,6 +345,10 @@ func TestIntegratedSystemReachingTheMembersOfAGroupThatIsNotInItsProjectGets404B
 			deleteWithBodyAs(r, path, "Bearer "+manageKey, `{"external_ids": ["u1"]}`),
 			postAs(r, path, "Bearer "+manageKey, `{"external_ids": []}`),
 			deleteWithBodyAs(r, path, "Bearer "+manageKey, `{"external_ids": ["unregistered"]}`),
+			postAs(r, path, "Bearer "+manageKey, `{"external_ids": [`),
+			deleteWithBodyAs(r, path, "Bearer "+manageKey, `{"external_ids": ["u1"], "extra": 1}`),
+			get(r, path+"?cursor=not-a-cursor", "Bearer "+manageKey),
+			get(r, path+"?limit=0", "Bearer "+manageKey),
 		} {
 			if w.Code != http.StatusNotFound || problemBody(t, w)["type"] != problemsURL+"not-found" {
 				t.Errorf("%s: status %d, body %s, want 404 not-found", path, w.Code, w.Body.String())

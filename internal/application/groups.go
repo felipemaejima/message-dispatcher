@@ -18,7 +18,7 @@ func NewGroups(groups ports.Groups) *Groups { return &Groups{groups} }
 // returns domain.FieldErrors for a key out of the rule and
 // ports.ErrAlreadyExists for a key taken in the Project.
 func (s *Groups) Create(ctx context.Context, actor domain.Key, key string) (domain.Group, error) {
-	if !domain.ValidProjectSlug(key) { // the Group key is a slug, by the same rule
+	if !domain.ValidSlug(key) {
 		return domain.Group{}, domain.FieldErrors{{Field: "key", Rule: "pattern"}}
 	}
 	g := domain.Group{Project: actor.Project, Key: key, CreatedAt: now()}
@@ -33,7 +33,7 @@ func (s *Groups) Create(ctx context.Context, actor domain.Key, key string) (doma
 // Get returns the Group key of project, or ports.ErrNotFound, without asking
 // the store about a key out of the rule, which cannot exist.
 func (s *Groups) Get(ctx context.Context, project, key string) (domain.Group, error) {
-	if !domain.ValidProjectSlug(key) {
+	if !domain.ValidSlug(key) {
 		return domain.Group{}, ports.ErrNotFound
 	}
 	return s.groups.Group(ctx, project, key)
