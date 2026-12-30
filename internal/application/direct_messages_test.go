@@ -2,6 +2,7 @@ package application
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -76,21 +77,23 @@ func (n *recordingNotifier) addresses() []string {
 type worker struct {
 	*DirectMessages
 	history  *portstest.History
+	registry *portstest.Recipients
 	notifier *recordingNotifier
 	stored   *portstest.Channels
 	logs     *bytes.Buffer
 }
 
 func newWorker() *worker {
-	w := &worker{history: &portstest.History{}, notifier: &recordingNotifier{}, logs: &bytes.Buffer{}}
+	w := &worker{history: &portstest.History{}, registry: &portstest.Recipients{}, notifier: &recordingNotifier{}, logs: &bytes.Buffer{}}
 	logger := slog.New(slog.NewJSONHandler(w.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	channels := &portstest.Channels{Stored: []domain.Channel{
 		{Project: "acme", Name: "email", Provider: "mail", AddressLabel: "email", Settings: map[string]any{}, Credentials: map[string]any{}},
 		{Project: "acme", Name: "orphan", Provider: "gone", AddressLabel: "email", Settings: map[string]any{}, Credentials: map[string]any{}},
+		{Project: "acme", Name: "text", Provider: "mail", AddressLabel: "sms", Settings: map[string]any{}, Credentials: map[string]any{}},
 	}}
 	projects := &portstest.Projects{Stored: []domain.Project{{Slug: "acme"}}}
 	w.stored = channels
-	w.DirectMessages = NewDirectMessages(w.history, projects, NewChannelCache(channels, logger),
+	w.DirectMessages = NewDirectMessages(w.history, projects, w.registry, NewChannelCache(channels, logger),
 		map[string]ports.Notifier{"mail": w.notifier}, 30, logger)
 	return w
 }
@@ -326,6 +329,196 @@ func TestSystemRepublishingADeliveredDirectMessageHasNothingSentNorWrittenAgain(
 
 	if out != domain.Ack || w.history.Writes != writes || len(w.notifier.sent) != 1 {
 		t.Errorf("outcome %+v, %d writes after %d, %d sends, want ack without writing nor sending again", out, w.history.Writes, writes, len(w.notifier.sent))
+	}
+}
+
+// register stores in acme's registry each Recipient's Addresses, by external_id.
+func (w *worker) register(addresses map[string]map[string]string) {
+	for id, a := range addresses {
+		w.registry.Stored = append(w.registry.Stored, domain.RegisteredRecipient{Project: "acme", ExternalID: id, Addresses: a, Attributes: map[string]any{}})
+	}
+}
+
+// deliveredTo is each stored Delivery's channel, Recipient identity, status, reason and Address, sorted.
+func (w *worker) deliveredTo() []string {
+	var out []string
+	for _, d := range w.history.Stored {
+		out = append(out, strings.Join([]string{d.Channel, cmp.Or(d.RecipientExternalID, "-"), string(d.Status), cmp.Or(string(d.Reason), "-"), cmp.Or(d.Address, "-")}, " "))
+	}
+	return slices.Sorted(slices.Values(out))
+}
+
+// twoChannels is content for email (label email) and text (label sms).
+var twoChannels = map[string]any{"email": map[string]any{"subject": "Oi", "html": "<p>x</p>"}, "text": map[string]any{"subject": "Oi", "html": "<p>x</p>"}}
+
+func TestRecipientGetsTheInlineAddressOfAChannelsLabelElseTheRegisteredOneElseItsDeliverySkipped(t *testing.T) {
+	w := newWorker()
+	w.register(map[string]map[string]string{"u-reg": {"email": "reg@x.com", "sms": "+55reg"}, "u-sms-only": {"sms": "+55only"}})
+
+	out := w.handle(t, publish(t, func(m map[string]any) {
+		m["content"] = twoChannels
+		m["to"] = []any{
+			map[string]any{"external_id": "u-reg", "addresses": map[string]any{"email": "inline@x.com"}},
+			map[string]any{"external_id": "u-sms-only"},
+			map[string]any{"external_id": "u-ghost"},
+			map[string]any{"external_id": "u-unregistered", "addresses": map[string]any{"email": "un@x.com"}},
+			map[string]any{"addresses": map[string]any{"sms": "+55anon"}},
+		}
+	}))
+
+	if out != domain.Ack {
+		t.Errorf("outcome %+v, want ack", out)
+	}
+	want := []string{
+		"email - skipped missing_address -",           // no external_id, inline only in another label
+		"email u-ghost skipped recipient_not_found -", // not registered, no inline Address
+		"email u-reg sent - inline@x.com",             // the inline wins on its label
+		"email u-sms-only skipped missing_address -",  // registered, no Address in the label
+		"email u-unregistered sent - un@x.com",
+		"text - sent - +55anon",
+		"text u-ghost skipped recipient_not_found -",
+		"text u-reg sent - +55reg", // the other labels come from the registry
+		"text u-sms-only sent - +55only",
+		"text u-unregistered skipped missing_address -", // not registered, inline only in another label
+	}
+	if got := w.deliveredTo(); !slices.Equal(got, want) {
+		t.Errorf("deliveries\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if got := w.notifier.addresses(); !slices.Equal(got, []string{"+55anon", "+55only", "+55reg", "inline@x.com", "un@x.com"}) {
+		t.Errorf("sent to %v", got)
+	}
+}
+
+func TestSystemPublishingWithEveryAddressInlineHasTheRegistryNeverRead(t *testing.T) {
+	inline := func(m map[string]any) {
+		m["content"] = twoChannels
+		m["to"] = []any{
+			map[string]any{"external_id": "u-1", "addresses": map[string]any{"email": "1@x.com", "sms": "+551"}},
+			map[string]any{"addresses": map[string]any{"email": "2@x.com"}}, // no external_id: never looked up
+		}
+	}
+	w := newWorker()
+
+	w.handle(t, publish(t, inline))
+
+	if n := w.registry.AddressReads.Load(); n != 0 {
+		t.Errorf("%d registry reads, want none", n)
+	}
+	w = newWorker()
+
+	w.handle(t, publish(t, func(m map[string]any) {
+		inline(m)
+		m["to"] = append(m["to"].([]any), map[string]any{"external_id": "u-3", "addresses": map[string]any{"email": "3@x.com"}},
+			map[string]any{"external_id": "u-4"})
+	}))
+
+	if n := w.registry.AddressReads.Load(); n != 1 {
+		t.Errorf("%d registry reads, want one for u-3 and u-4", n)
+	}
+}
+
+func TestSystemSavingRecipientsThroughAPublicationRegistersThemBeforeTheLookupWithoutAnAuditLine(t *testing.T) {
+	w := newWorker()
+	w.registry.Stored = []domain.RegisteredRecipient{{Project: "acme", ExternalID: "u-old", Addresses: map[string]string{"email": "old@x.com"},
+		Attributes: map[string]any{"plan": "free", "keep": true}}}
+
+	out := w.handle(t, publish(t, func(m map[string]any) {
+		m["to"] = []any{
+			map[string]any{"external_id": "u-new", "save": true, "attributes": map[string]any{"plan": "pro"}},
+			map[string]any{"external_id": "u-old", "save": true, "addresses": map[string]any{"sms": "+55old"}, "attributes": map[string]any{"plan": nil, "tier": 1}},
+			map[string]any{"external_id": "u-unsaved", "addresses": map[string]any{"sms": "+55no"}},
+		}
+	}))
+
+	if out != domain.Ack {
+		t.Errorf("outcome %+v, want ack", out)
+	}
+	want := []string{
+		"email u-new skipped missing_address -", // registered by its save, without an email: not recipient_not_found
+		"email u-old sent - old@x.com",
+		"email u-unsaved skipped missing_address -",
+	}
+	if got := w.deliveredTo(); !slices.Equal(got, want) {
+		t.Errorf("deliveries %q, want %q", got, want)
+	}
+	registry := map[string][2]any{}
+	for _, r := range w.registry.Stored {
+		registry[r.ExternalID] = [2]any{r.Addresses, r.Attributes}
+	}
+	wantRegistry := map[string][2]any{
+		"u-new": {map[string]string{}, map[string]any{"plan": "pro"}},
+		"u-old": {map[string]string{"email": "old@x.com", "sms": "+55old"}, map[string]any{"keep": true, "tier": json.Number("1")}},
+	}
+	if !reflect.DeepEqual(registry, wantRegistry) {
+		t.Errorf("registry %v, want %v", registry, wantRegistry)
+	}
+	if len(w.registry.Audit) != 0 {
+		t.Errorf("audit %v, want none: the save is the worker's write", w.registry.Audit)
+	}
+}
+
+func TestSystemPatchingARecipientBetweenTwoRoundsOfAPublicationKeepsThePatchOverItsSave(t *testing.T) {
+	w := newWorker()
+	w.notifier.fail = func(domain.OutboundDelivery) error { return errors.New("timeout") }
+	body := publish(t, func(m map[string]any) {
+		m["to"] = []any{map[string]any{"external_id": "u-1", "save": true, "addresses": map[string]any{"email": "first@x.com"}}}
+	})
+	if out := w.handle(t, body); out != domain.RetryAttempt(1) {
+		t.Fatalf("first round %+v, want retry(attempt, 1)", out)
+	}
+	patch := map[string]any{"email": "patched@x.com"}
+	if _, err := w.registry.PatchRecipient(context.Background(), "acme", "u-1", domain.RecipientPatch{Addresses: &patch}, domain.AuditEntry{}); err != nil {
+		t.Fatal(err)
+	}
+	w.notifier.fail = nil
+
+	w.handle(t, body)
+
+	if got := w.registry.Stored[0].Addresses["email"]; got != "patched@x.com" {
+		t.Errorf("registered email %q after the second round, want the PATCH's", got)
+	}
+	if got := w.deliveredTo(); !slices.Equal(got, []string{"email u-1 sent - first@x.com"}) {
+		t.Errorf("deliveries %q, want sent to the inline Address", got)
+	}
+}
+
+func TestSystemPublishingWhilePostgresFailsOnTheRegistryHasThePublicationRetriedForPostgres(t *testing.T) {
+	for name, to := range map[string]any{
+		"save":   []any{map[string]any{"external_id": "u-1", "save": true, "addresses": map[string]any{"email": "a@x.com"}}},
+		"lookup": []any{map[string]any{"external_id": "u-1"}},
+	} {
+		w := newWorker()
+		w.registry.Err = errors.New("connection reset")
+
+		out := w.handle(t, publish(t, func(m map[string]any) { m["to"] = to }))
+
+		if out != domain.RetryPostgres || w.history.Writes != 0 {
+			t.Errorf("%s: outcome %+v with %d writes, want retry(postgres) with nothing written", name, out, w.history.Writes)
+		}
+	}
+}
+
+// unstorableRegistry is a registry whose store cannot hold the attributes saved.
+type unstorableRegistry struct{ *portstest.Recipients }
+
+func (unstorableRegistry) SaveRecipients(context.Context, string, map[string]domain.RecipientPatch, time.Time) error {
+	return domain.FieldErrors{{Field: "attributes", Rule: "nul"}}
+}
+
+func TestSystemSavingAttributesTheStoreCannotHoldHasThePublicationRejectedNotRetried(t *testing.T) {
+	w := newWorker()
+	w.recipients = unstorableRegistry{w.registry}
+
+	out := w.handle(t, publish(t, func(m map[string]any) {
+		m["to"] = []any{map[string]any{"external_id": "u-1", "save": true, "attributes": map[string]any{"bad": "\x00"}}}
+	}))
+
+	if out != domain.DeadLetter(domain.ReasonInvalid) || len(w.history.Stored) != 0 {
+		t.Errorf("outcome %+v with deliveries %v, want dead_letter(invalid) with none", out, w.history.Stored)
+	}
+	want := domain.FieldErrors{{Field: "to.attributes", Rule: "nul"}}
+	if r := w.history.Rejected; len(r) != 1 || r[0].Reason != domain.ReasonInvalid || !reflect.DeepEqual(r[0].Errors, want) {
+		t.Errorf("rejected %+v, want one invalid with %v", r, want)
 	}
 }
 

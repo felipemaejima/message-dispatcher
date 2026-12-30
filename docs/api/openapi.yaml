@@ -1296,10 +1296,11 @@ components:
       type: object
       additionalProperties: false
       description: |
-        Tem external_id, addresses ou os dois. Ate recipients-groups, o Address vem so de
-        addresses (sem o rotulo do Channel, a Delivery fica skipped com missing_address; so
-        com external_id, skipped com recipient_not_found), e attributes e save sao validados
-        e ignorados.
+        Tem external_id, addresses ou os dois. Em cada Channel, o Address e o inline no rotulo
+        do Channel, senao o cadastrado do external_id nesse rotulo; sem nenhum, a Delivery fica
+        skipped com missing_address, ou com recipient_not_found se o external_id nao esta
+        cadastrado e nao veio Address inline. Com save, addresses e attributes entram no
+        cadastro por JSON Merge Patch, na primeira volta do worker, sem linha de auditoria.
       properties:
         external_id:
           type: string
@@ -1316,9 +1317,10 @@ components:
             minLength: 1
         attributes:
           type: object
+          description: Com save, mesclado nos attributes do cadastro; null remove a chave
         save:
           type: boolean
-          description: Exige external_id
+          description: Exige external_id; cadastra ou mescla o Recipient (ver RegisteredRecipient)
     RegisteredRecipient:
       type: object
       description: |

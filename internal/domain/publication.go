@@ -1,8 +1,10 @@
 package domain
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"slices"
 	"time"
@@ -33,11 +35,30 @@ type DirectMessage struct {
 	To         []Recipient
 }
 
-// Recipient is who a Delivery goes to. attributes and save are validated and
-// ignored until recipients-groups.
+// Recipient is who a Delivery goes to. With Save, its Addresses and Attributes
+// merge into the registry (docs/specs/recipients-groups.md).
 type Recipient struct {
 	ExternalID string            // "" when absent
 	Addresses  map[string]string // nil when absent; by Address label
+	Attributes map[string]any    // nil when absent; numbers stay json.Number, every digit kept
+	Save       bool
+}
+
+// Patch is the merge patch of r's save: its Addresses and its Attributes, a
+// field r has not stays as it is.
+func (r Recipient) Patch() RecipientPatch {
+	var p RecipientPatch
+	if r.Addresses != nil {
+		addresses := make(map[string]any, len(r.Addresses))
+		for label, a := range r.Addresses {
+			addresses[label] = a
+		}
+		p.Addresses = &addresses
+	}
+	if r.Attributes != nil {
+		p.Attributes = &r.Attributes
+	}
+	return p
 }
 
 // Identity is what the Delivery id hashes for the Recipient at position in to:
@@ -82,7 +103,9 @@ func ParseDirectMessage(body []byte) (DirectMessage, error) {
 		return DirectMessage{}, &Rejection{Reason: ReasonTooLarge}
 	}
 	var raw map[string]any
-	if err := json.Unmarshal(body, &raw); err != nil || raw == nil {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()                                                                          // attributes go to the registry with every digit
+	if err := dec.Decode(&raw); err != nil || raw == nil || dec.Decode(new(any)) != io.EOF { // EOF: nothing after the object
 		return DirectMessage{}, &Rejection{Reason: ReasonMalformed}
 	}
 	var m DirectMessage
@@ -110,7 +133,7 @@ func ParseDirectMessage(body []byte) (DirectMessage, error) {
 			broken("id", "uuid")
 		}
 	}
-	if raw["version"] != float64(2) {
+	if v, _ := raw["version"].(json.Number); !isTwo(v) {
 		return m, &Rejection{Reason: ReasonUnsupportedVersion}
 	}
 	if raw["type"] != TypeDirectMessage {
@@ -214,16 +237,15 @@ func readRecipients(v any, errs FieldErrors) ([]Recipient, FieldErrors) {
 			}
 		}
 		if v, present := obj["attributes"]; present {
-			if _, ok := v.(map[string]any); !ok {
+			if r.Attributes, ok = v.(map[string]any); !ok {
 				broken(".attributes", "type")
 			}
 		}
 		if v, present := obj["save"]; present {
-			save, ok := v.(bool)
-			switch {
+			switch r.Save, ok = v.(bool); {
 			case !ok:
 				broken(".save", "type")
-			case save && obj["external_id"] == nil:
+			case r.Save && obj["external_id"] == nil:
 				broken(".save", "external_id")
 			}
 		}
@@ -232,4 +254,10 @@ func readRecipients(v any, errs FieldErrors) ([]Recipient, FieldErrors) {
 		}
 	}
 	return to, errs
+}
+
+// isTwo says whether v is the number 2, in any form JSON writes it (2, 2.0, 2e0).
+func isTwo(v json.Number) bool {
+	f, err := v.Float64()
+	return err == nil && f == 2
 }

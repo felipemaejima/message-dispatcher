@@ -59,7 +59,7 @@ Uma fila, um objeto JSON, com os campos no nível de cima ([Contrato da fila v2]
 | `content` | objeto indexado pelo nome do Channel, com pelo menos 1 Channel. Cada valor é um objeto, opaco para o core e checado contra o Provider no worker |
 | `to` | de 1 a 1.000 Recipients |
 
-- **Recipient**: tem `external_id`, `addresses` ou os dois. O `external_id` vai até 255 caracteres, sem caractere de controle. As chaves de `addresses` seguem a regra de `address_label` de [`channels`](channels.md#channel) (`^[a-z][a-z0-9_]{0,63}$`), e cada valor é uma string não vazia, sem caractere de controle. `attributes` é um objeto opcional. `save` é booleano e exige `external_id`.
+- **Recipient**: tem `external_id`, `addresses` ou os dois. O `external_id` vai até 255 caracteres, sem caractere de controle. As chaves de `addresses` seguem a regra de `address_label` de [`channels`](channels.md#channel) (`^[a-z][a-z0-9_]{0,63}$`), e cada valor é uma string não vazia, sem caractere de controle. `attributes` é um objeto opcional, e os números do envelope são lidos com todos os dígitos, sem passar por `float64`. `save` é booleano e exige `external_id`.
 - **O mesmo `external_id` duas vezes no `to`** recusa a Publication inteira.
 - **Chaves de `content`**: seguem a regra de nome de Channel de [`channels`](channels.md#channel) (`^[a-z0-9-]{1,64}$`), pela mesma função de `internal/domain`. **Desvio**: o [Contrato da fila v2](https://github.com/felipemaejima/message-dispatcher/issues/12#issuecomment-8103531761) dava `^[a-z0-9][a-z0-9_-]{0,63}$`, mas a spec `channels`, posterior, fixou o nome do Channel em outra regra. Com duas regras, um Channel `-x` seria criável e nunca roteável, e uma chave `a_b` passaria sem poder existir como Channel.
 - **Tamanho**: até 1 MiB por Publication serializada. Acima disso, dead-letter `too_large`.
@@ -70,12 +70,7 @@ Uma fila, um objeto JSON, com os campos no nível de cima ([Contrato da fila v2]
 
 ### Interino até `recipients-groups`
 
-O contrato inteiro do Recipient é aceito desde já, mas não há cadastro de Recipients até `recipients-groups`:
-- o Address vem só do `addresses` inline. Um Recipient sem Address inline para o rótulo do Channel tem a Delivery `skipped` com `missing_address`;
-- um Recipient só com `external_id`, sem `addresses`, tem as Deliveries `skipped` com `recipient_not_found`, porque o cadastro ainda está vazio. É o mesmo motivo que ele terá depois de `recipients-groups` quando o `external_id` não estiver cadastrado;
-- `save` e `attributes` são validados e ignorados.
-
-`recipients-groups` liga a busca no cadastro, a precedência do Address inline sobre o cadastrado e o upsert do `save`.
+Encerrado: o cadastro de Recipients, a busca do `external_id`, a precedência do Address inline e o `save` estão em [`recipients-groups`](recipients-groups.md#worker-a-direct-message-com-o-cadastro).
 
 ### Identidade da Delivery
 
@@ -176,15 +171,16 @@ O `work` ganha nesta spec o `pgxpool` e o cache de Channels de [`channels`](chan
 
 Toda rejeição dos passos 1 a 3 passa antes pelo registro em `rejected_publications`: o handler lê o `project` do corpo, se ele é uma string, e confere se o Project existe. Se existe, grava a rejeição pelo `Reject`. Em `malformed` e `too_large`, o corpo não é lido, e não há registro. Um `Reject` que falha devolve `retry(postgres)`. Uma reentrega depois de um `Reject` gravado pode gravar uma segunda linha, porque a tabela não deduplica. `// ponytail: rejeição repetida na reentrega; chave de deduplicação se incomodar.`
 4. **Estado atual**: uma query lê, por (`id`, `occurred_at`), as Deliveries da Publication que já existem. As finais (`sent`, `failed`, `skipped`) são puladas. Se todas são finais, o handler devolve `ack` sem escrever nada.
+   - **4a. `save`**: se a Publication ainda não tem nenhuma Delivery gravada, os Recipients do `to` com `save` vão para o cadastro num upsert só (ver [`recipients-groups`](recipients-groups.md#worker-a-direct-message-com-o-cadastro)). Com Delivery já gravada, o passo é pulado. Um `attributes` que o jsonb não guarda rejeita a Publication como no passo 1 (`dead_letter(invalid)`, com o registro), e uma pane de Postgres devolve `retry(postgres)`.
 5. **Channels**: o cache resolve os nomes das chaves de `content` numa query só para os que faltam.
-6. **Primeiro toque**, por Recipient × Channel, para cada Delivery ainda não final:
+   - **5a. Recipients**: uma query lê do cadastro os Addresses dos `external_id` do `to` sem Address inline no rótulo de algum Channel resolvido no passo 5. Se todos têm, não há query.
+6. **Primeiro toque**, por Recipient × Channel, para cada Delivery ainda não final. O Recipient e o seu Address seguem a [tabela de `recipients-groups`](recipients-groups.md#worker-a-direct-message-com-o-cadastro): o Address inline no rótulo do Channel, senão o cadastrado nesse rótulo, senão `skipped` com `missing_address` ou `recipient_not_found`. As demais linhas:
 
 | Situação | Delivery | Attempt |
 |---|---|---|
 | Channel inexistente, com credencial ilegível, ou com Provider fora do registro | `failed`, `channel_not_configured` | nenhuma |
 | conteúdo recusado pela checagem do Provider | `failed`, `invalid_content` | nenhuma |
-| Recipient só com `external_id` (interino até `recipients-groups`) | `skipped`, `recipient_not_found` | nenhuma |
-| sem Address inline no rótulo do Channel | `skipped`, `missing_address` | nenhuma |
+| sem Address no rótulo do Channel, pela tabela de `recipients-groups` | `skipped`, `missing_address` ou `recipient_not_found` | nenhuma |
 | `sending` ou `retrying` achada na reentrega com o máximo de Attempts do Provider atual do Channel ou mais (8 por padrão, ver [Máximo de Attempts](delivery-guarantees.md#máximo-de-attempts)) | `failed`, `attempts_exhausted` | nenhuma |
 | as demais | `sending` | uma nova, `sending` |
 
@@ -388,7 +384,6 @@ Saem `RESEND_API_KEY` e `EMAIL_FROM`. As variáveis do teste do Resend (`RESEND_
 
 | O quê | Spec dona |
 |---|---|
-| Cadastro de Recipients, busca do `external_id` (`recipient_not_found`), precedência do Address inline e `save` | `recipients-groups` |
 | `type: event`, `POST /v1/events`, `flow_batch`, Flow runs, fila `bulk`, filtro `flow` e colunas de Flow e Template em `deliveries` | `flows` |
 | `delivery_report`, colunas `*_at` e a referência opaca no `Send` | `delivery-reports` |
 | Adapter Redis Streams de `Consumer` e `Publisher` | `redis-broker` |
@@ -409,7 +404,7 @@ Fora do v2: guardar o conteúdo ou o payload, busca pelo valor do Address, reten
   - na API: 400 com `id`, `occurred_at` ou `project` divergente no body, `to: []` com a regra `min` e `to` ausente com `required`, 403 para `manage`, 413 do objeto carimbado acima de 1 MiB, e o objeto publicado igual ao validado;
   - o id da Delivery: igual para a mesma entrada, diferente entre `external_id` `"3"` e a posição 3, e diferente entre Channels;
   - os desfechos do handler: `dead_letter` para cada motivo, `ack` sem escrita quando tudo é final, `retry(postgres)` numa falha de Postgres e numa falha do `Reject`, e a linha de `rejected_publications` só quando o Project existe;
-  - o primeiro toque: `channel_not_configured`, `invalid_content` (campo desconhecido, obrigatório ausente, valor não string), `missing_address`, `recipient_not_found` para o Recipient só com `external_id`, e CR/LF removidos de um campo `line`;
+  - o primeiro toque: `channel_not_configured`, `invalid_content` (campo desconhecido, obrigatório ausente, valor não string), `missing_address`, `recipient_not_found` para o Recipient só com `external_id` (não cadastrado, desde [`recipients-groups`](recipients-groups.md#worker-a-direct-message-com-o-cadastro)), e CR/LF removidos de um campo `line`;
   - a classificação: `permanent` vira `provider_rejected`, `transient` e `rate_limited` viram `retrying` com Attempts restantes e `attempts_exhausted` na última, e um erro qualquer conta como `transient`; no Resend, 409 é `transient` e um 2xx sem `id` é sucesso;
   - a reentrega: Delivery final pulada, `sending` ou `retrying` abaixo do máximo de Attempts reenviada com a Attempt seguinte, `sending` ou `retrying` com o máximo de Attempts do Provider atual do Channel (8 por padrão) vira `attempts_exhausted`;
   - a janela de `occurred_at` nos dois limites;

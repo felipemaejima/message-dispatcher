@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -275,5 +276,104 @@ func TestIntegratedSystemSendingAttributesJSONBCannotStoreGetsTheFieldErrorAndNo
 	}
 	if rows := auditRows(t, pool); len(rows) != 1 {
 		t.Errorf("audit_log %q, quer só a criação de u1", rows)
+	}
+}
+
+func TestSavesAndAPatchOnTheSameRecipientsAtOnceLoseNoWriteAndNeverDeadlock(t *testing.T) {
+	recipients, _ := recipientsOn(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	created(t, recipients, "acme", "u1")
+	ids := []string{"u5", "u1", "u4", "u2", "u3"} // u2 to u5 created by the saves themselves
+	var wg sync.WaitGroup
+	errs := make([]error, 20)
+	for i := range errs {
+		wg.Go(func() {
+			label := "l" + string(rune('a'+i))
+			if i%4 == 0 { // a PATCH on u1, between the saves
+				attributes := map[string]any{label: true}
+				_, errs[i] = recipients.PatchRecipient(ctx, "acme", "u1", domain.RecipientPatch{Attributes: &attributes},
+					patchEntry("acme", "u1", time.Now().UTC().Truncate(time.Microsecond)))
+				return
+			}
+			patches := map[string]domain.RecipientPatch{}
+			for _, id := range ids {
+				addresses := map[string]any{label: id + "@" + label}
+				patches[id] = domain.RecipientPatch{Addresses: &addresses}
+			}
+			errs[i] = recipients.SaveRecipients(ctx, "acme", patches, time.Now().UTC().Truncate(time.Microsecond))
+		})
+	}
+	wg.Wait()
+
+	if err := errors.Join(errs...); err != nil {
+		t.Fatalf("erro: %v", err)
+	}
+	for _, id := range ids {
+		got, _ := recipients.Recipient(ctx, "acme", id)
+		wantAddresses := 15 // one label per save
+		if id == "u1" {
+			wantAddresses += 2 // email and phone of its creation
+			if len(got.Attributes) != 6 {
+				t.Errorf("u1: attributes %v, quer o plan e as 5 chaves dos PATCHes", got.Attributes)
+			}
+		}
+		if len(got.Addresses) != wantAddresses {
+			t.Errorf("%s: addresses %v, quer %d", id, got.Addresses, wantAddresses)
+		}
+	}
+}
+
+func TestSaveOfAttributesJSONBCannotStoreGetsTheFieldErrorAndWritesNothing(t *testing.T) {
+	recipients, _ := recipientsOn(t)
+	ctx := context.Background()
+	created(t, recipients, "acme", "u1")
+	for attributes, rule := range map[string]string{`{"a": "x\u0000"}`: "nul", `{"n": 1e999999}`: "range"} {
+		var decoded map[string]any
+		dec := json.NewDecoder(strings.NewReader(attributes))
+		dec.UseNumber()
+		if err := dec.Decode(&decoded); err != nil {
+			t.Fatal(err)
+		}
+		addresses := map[string]any{"sms": "+55"}
+
+		err := recipients.SaveRecipients(ctx, "acme", map[string]domain.RecipientPatch{
+			"u1": {Addresses: &addresses}, "u-new": {Attributes: &decoded}}, time.Now().UTC())
+
+		var got domain.FieldErrors
+		if want := (domain.FieldErrors{{Field: "attributes", Rule: rule}}); !errors.As(err, &got) || !slices.Equal(got, want) {
+			t.Errorf("%s: erro %v, quer %v", attributes, err, want)
+		}
+		if _, err := recipients.Recipient(ctx, "acme", "u-new"); !errors.Is(err, ports.ErrNotFound) {
+			t.Errorf("%s: u-new lido (%v), quer ports.ErrNotFound: nem o vazio fica", attributes, err)
+		}
+		if u1, _ := recipients.Recipient(ctx, "acme", "u1"); u1.Addresses["sms"] != "" {
+			t.Errorf("%s: u1 %v, quer sem o sms", attributes, u1.Addresses)
+		}
+	}
+}
+
+func TestWorkerReadsTheAddressesOfItsProjectsRegisteredExternalIDsAndASaveThatChangesNothingWritesNothing(t *testing.T) {
+	recipients, _ := recipientsOn(t)
+	ctx := context.Background()
+	created(t, recipients, "acme", "u1")
+	created(t, recipients, "globex", "u3")
+	first := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	empty := map[string]any{}
+	if err := recipients.SaveRecipients(ctx, "acme", map[string]domain.RecipientPatch{"u2": {Addresses: &empty}}, first); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := recipients.RecipientAddresses(ctx, "acme", []string{"u1", "u2", "u3", "ghost"})
+
+	want := map[string]map[string]string{"u1": {"email": "a@b.com", "phone": "+55"}, "u2": {}}
+	if err != nil || len(got) != 2 || !maps.Equal(got["u1"], want["u1"]) || got["u2"] == nil || len(got["u2"]) != 0 {
+		t.Errorf("addresses %v (%v), quer %v: u3 é de outro Project, ghost não existe", got, err, want)
+	}
+	if err := recipients.SaveRecipients(ctx, "acme", map[string]domain.RecipientPatch{"u2": {Addresses: &empty}}, first.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if u2, _ := recipients.Recipient(ctx, "acme", "u2"); !u2.UpdatedAt.Equal(first) || !u2.CreatedAt.Equal(first) {
+		t.Errorf("u2 criado %v, alterado %v, quer os dois em %v: o save sem mudança não escreve", u2.CreatedAt, u2.UpdatedAt, first)
 	}
 }

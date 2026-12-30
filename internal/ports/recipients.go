@@ -2,6 +2,7 @@ package ports
 
 import (
 	"context"
+	"time"
 
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
 )
@@ -28,4 +29,14 @@ type Recipients interface {
 	// DeleteRecipient removes the Recipient externalID of project, with its
 	// audit entry, together or neither, and returns ErrNotFound when there is none.
 	DeleteRecipient(ctx context.Context, project, externalID string, audit domain.AuditEntry) error
+	// SaveRecipients is the save of a Publication, in one transaction without
+	// audit: it creates empty the Recipients of project, by external_id, that are
+	// missing, and merges each patch into its Recipient under the rows' locks, by
+	// domain.RegisteredRecipient.Patched at at. A result equal to the current, as
+	// the store compares it, writes nothing. It returns domain.FieldErrors when
+	// the store cannot hold an attributes, and then writes nothing.
+	SaveRecipients(ctx context.Context, project string, patches map[string]domain.RecipientPatch, at time.Time) error
+	// RecipientAddresses returns the Addresses of each Recipient of project among
+	// externalIDs, by external_id, in one query: one not registered has no key.
+	RecipientAddresses(ctx context.Context, project string, externalIDs []string) (map[string]map[string]string, error)
 }
