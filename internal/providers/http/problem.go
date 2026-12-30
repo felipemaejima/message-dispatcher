@@ -117,7 +117,7 @@ func abort(c *gin.Context, err error) {
 	case errors.Is(err, ports.ErrAlreadyExists):
 		p = newProblem(http.StatusConflict, slugAlreadyExists, "")
 	case errors.As(err, &inUse):
-		p = newProblem(http.StatusConflict, slugInUse, "the current version of these Templates declares the Channel")
+		p = newProblem(http.StatusConflict, slugInUse, "the Templates listed cite it: nothing was written")
 		p.Templates = inUse.Templates
 	case errors.As(err, &ambiguous):
 		p = newProblem(http.StatusConflict, slugAmbiguousID, "the id was published at more than one occurred_at: repeat with one of the candidates")

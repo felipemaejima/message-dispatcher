@@ -73,7 +73,7 @@ JSON malformado (sintaxe, tipo errado, corpo vazio, algo depois do valor) vem co
   "type": "https://github.com/felipemaejima/message-dispatcher/blob/main/docs/api/problems.md#in-use",
   "title": "Conflict",
   "status": 409,
-  "detail": "the current version of these Templates declares the Channel",
+  "detail": "the Templates listed cite it: nothing was written",
   "request_id": "0b9e6c1e-6f0d-4c1a-9d4e-3f1f1d2a7c55",
   "templates": ["welcome"]
 }

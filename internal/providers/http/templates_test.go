@@ -368,16 +368,23 @@ func (mirrorNotifier) Fields() domain.ProviderFields {
 	return domain.ProviderFields{Content: fake.NewNotifier().Fields().Content}
 }
 
+// leanNotifier declares the fake Provider's content without text.
+type leanNotifier struct{ bareNotifier }
+
+func (leanNotifier) Fields() domain.ProviderFields {
+	return domain.ProviderFields{Content: fake.NewNotifier().Fields().Content[:2]}
+}
+
 // withChannelsInUse returns a router whose Channels and Templates share the
 // fake stores returned, over acme's Channels email and sms (fake Provider), and
-// the registry of fake, bare (declares no content) and mirror.
+// the registry of fake, bare (declares no content), mirror and lean.
 func withChannelsInUse() (*gin.Engine, *portstest.Channels, *portstest.Templates) {
 	channels := &portstest.Channels{Stored: []domain.Channel{
 		{Project: "acme", Name: "email", Provider: "fake", Settings: map[string]any{}, Credentials: map[string]any{}},
 		{Project: "acme", Name: "sms", Provider: "fake", Settings: map[string]any{}, Credentials: map[string]any{}},
 	}}
 	templates := &portstest.Templates{}
-	registry := map[string]ports.Notifier{"fake": fake.NewNotifier(), "bare": bareNotifier{}, "mirror": mirrorNotifier{}}
+	registry := map[string]ports.Notifier{"fake": fake.NewNotifier(), "bare": bareNotifier{}, "mirror": mirrorNotifier{}, "lean": leanNotifier{}}
 	s := testServices()
 	s.Channels = application.NewChannels(channels, templates, registry)
 	s.Templates = application.NewTemplates(templates, channels, registry)
@@ -446,5 +453,15 @@ func TestIntegratedSystemDeletingAChannelOnlyAnOldVersionOfATemplateDeclaredGets
 
 	if w := deleteAs(r, "/v1/channels/sms", "Bearer "+manageKey); w.Code != http.StatusNoContent {
 		t.Errorf("status %d, body %s, want 204: only version 1 declares sms", w.Code, w.Body.String())
+	}
+}
+
+func TestIntegratedSystemRepointingAChannelGets409ListingOnlyTheTemplatesTheNewProviderRefuses(t *testing.T) {
+	r, _, _ := withChannelsInUse()
+	postAs(r, "/v1/templates", "Bearer "+manageKey, welcome)
+	postAs(r, "/v1/templates", "Bearer "+manageKey, `{"key": "plain", "content": {"email": {"subject": "s", "html": "h", "text": "t"}}}`)
+
+	if got := inUse(t, patchAs(r, "/v1/channels/email", "Bearer "+manageKey, `{"provider": "lean", "settings": {}, "credentials": {}}`)); !slices.Equal(got, []string{"plain"}) {
+		t.Errorf("templates %v, want only plain, whose text lean does not declare", got)
 	}
 }
