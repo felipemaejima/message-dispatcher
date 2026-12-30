@@ -365,20 +365,3 @@ func TestIntegratedSystemPatchingAsMergePatchJSONIsReadAsJSON(t *testing.T) {
 		}
 	}
 }
-
-func TestIntegratedSystemSendingANULInsideAttributesGets400ForPostgresCannotStoreIt(t *testing.T) {
-	recipients := &portstest.Recipients{Stored: []domain.RegisteredRecipient{storedRecipient("acme", "u1")}}
-	r := withRecipients(recipients)
-
-	for _, w := range []*httptest.ResponseRecorder{
-		postAs(r, "/v1/recipients", "Bearer "+manageKey, `{"external_id": "u2", "attributes": {"a": ["x\u0000"]}}`),
-		patchAs(r, "/v1/recipients/u1", "Bearer "+manageKey, `{"attributes": {"prefs": {"a\u0000": 1}}}`),
-	} {
-		if got := fieldErrors(t, w); w.Code != http.StatusBadRequest || !slices.Equal(got, []string{"attributes nul"}) {
-			t.Errorf("status %d, errors %q, want 400 with attributes nul", w.Code, got)
-		}
-	}
-	if len(recipients.Stored) != 1 || len(recipients.Audit) != 0 {
-		t.Errorf("stored %v, want nothing written", recipients.Stored)
-	}
-}

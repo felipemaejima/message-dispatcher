@@ -500,9 +500,10 @@ paths:
         transacao. external_id fora da regra (vazio, rule min; acima de 255 caracteres, rule
         max; com caractere de controle, rule control), rotulo de Address fora do pattern (rule
         pattern) ou valor de Address que nao e string (rule type), vazio ou null (rule required)
-        ou com caractere de controle (rule control), ou um NUL em qualquer chave ou string de
-        attributes, que o Postgres nao guarda (field attributes, rule nul): 400 validation, com o
-        caminho no field (addresses.email). external_id que o Project ja tem: 409 already-exists; o mesmo
+        ou com caractere de controle (rule control), ou, em attributes, o que o Postgres nao
+        guarda (field attributes: um NUL em qualquer chave ou string, rule nul; um numero de
+        expoente ou digitos demais para o numeric, rule range): 400 validation, com o caminho no
+        field (addresses.email). external_id que o Project ja tem: 409 already-exists; o mesmo
         external_id em outro Project e aceito. attributes nao tem teto alem do 1 MiB do body.
       security:
         - bearer: []
@@ -615,14 +616,18 @@ paths:
         attributes: uma chave com null remove a chave, um objeto mescla recursivamente e
         qualquer outro valor, array inclusive, substitui. Um campo ausente fica como esta, e
         addresses null ou attributes null esvazia o campo. external_id nao e campo: 400
-        validation com rule unknown. Um resultado igual ao atual (um corpo {} tambem) responde
-        200 com o Recipient, sem escrita e sem auditoria; senao, updated_at muda e a linha de
-        auditoria (action update, before e after na forma de leitura) entra na mesma transacao,
-        com o merge sob o lock da linha.
-        Ordem das recusas: 400 validation (forma; rotulo de Address fora do pattern, rule
-        pattern; valor de Address que nao e string nem null, rule type, vazio, rule required, ou
-        com caractere de controle, rule control; NUL em attributes, rule nul); 404 para external_id fora da regra ou
-        Recipient inexistente no Project da chave.
+        validation com rule unknown. Um resultado igual ao atual pela igualdade do jsonb (1e2 e
+        100; um corpo {} tambem) responde 200 com o Recipient, sem escrita e sem auditoria;
+        senao, updated_at muda e a linha de auditoria (action update, before e after na forma de
+        leitura) entra na mesma transacao, com o merge sob o lock da linha. A resposta traz o
+        Recipient como gravado, com os numeros na forma do jsonb.
+        Ordem das recusas: 400 validation de forma (JSON malformado, campo desconhecido,
+        addresses ou attributes que nao sao objeto nem null); external_id do caminho fora da
+        regra, 404 sem consultar o banco; 400 validation de campo (rotulo de Address fora do
+        pattern, rule pattern; valor de Address que nao e string nem null, rule type, vazio,
+        rule required, ou com caractere de controle, rule control); 404 para Recipient
+        inexistente no Project da chave; 400 validation para attributes que o Postgres nao
+        guarda (rule nul ou range, como na criacao).
       security:
         - bearer: []
       requestBody:

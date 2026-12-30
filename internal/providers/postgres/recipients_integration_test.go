@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -226,4 +227,53 @@ func TestIntegratedSystemDeletingARecipientFreesItsExternalIDAndWritesItsAuditRo
 		t.Errorf("audit_log %q, quer a criação e a exclusão", rows)
 	}
 	created(t, recipients, "acme", "u1")
+}
+
+func TestIntegratedSystemRepeatingAPatchWhoseNumberJSONBNormalizesWritesOnce(t *testing.T) {
+	recipients, pool := recipientsOn(t)
+	ctx := context.Background()
+	created(t, recipients, "acme", "u1")
+	n := map[string]any{"n": json.Number("1e2")}
+	patch := domain.RecipientPatch{Attributes: &n}
+
+	first, err := recipients.PatchRecipient(ctx, "acme", "u1", patch, patchEntry("acme", "u1", time.Now().UTC()))
+	if err != nil || first.Attributes["n"] != json.Number("100") {
+		t.Fatalf("devolveu %v (%v), quer n 100, a forma gravada", first.Attributes, err)
+	}
+	again, err := recipients.PatchRecipient(ctx, "acme", "u1", patch, patchEntry("acme", "u1", time.Now().UTC().Add(time.Hour)))
+
+	if err != nil || !again.UpdatedAt.Equal(first.UpdatedAt) || len(auditRows(t, pool)) != 2 {
+		t.Errorf("repetido: %+v (%v), %d linhas; quer o mesmo Recipient e só a criação e uma update", again, err, len(auditRows(t, pool)))
+	}
+}
+
+func TestIntegratedSystemSendingAttributesJSONBCannotStoreGetsTheFieldErrorAndNothingWritten(t *testing.T) {
+	recipients, pool := recipientsOn(t)
+	ctx := context.Background()
+	created(t, recipients, "acme", "u1")
+	for attributes, rule := range map[string]string{`{"a": ["x\u0000"]}`: "nul", `{"a\u0000": 1}`: "nul", `{"n": 1e999999}`: "range",
+		`{"n": 0.` + strings.Repeat("1", 20000) + `}`: "range"} {
+		var decoded map[string]any
+		dec := json.NewDecoder(strings.NewReader(attributes))
+		dec.UseNumber()
+		if err := dec.Decode(&decoded); err != nil {
+			t.Fatal(err)
+		}
+		want := domain.FieldErrors{{Field: "attributes", Rule: rule}}
+		r, entry := recipientCreation("acme", "u2")
+		r.Attributes = decoded
+
+		createErr := recipients.CreateRecipient(ctx, r, entry)
+		_, patchErr := recipients.PatchRecipient(ctx, "acme", "u1", domain.RecipientPatch{Attributes: &decoded}, patchEntry("acme", "u1", time.Now().UTC()))
+
+		for _, err := range []error{createErr, patchErr} {
+			var got domain.FieldErrors
+			if !errors.As(err, &got) || !slices.Equal(got, want) {
+				t.Errorf("%.30s: erro %v, quer %v", attributes, err, want)
+			}
+		}
+	}
+	if rows := auditRows(t, pool); len(rows) != 1 {
+		t.Errorf("audit_log %q, quer só a criação de u1", rows)
+	}
 }

@@ -420,8 +420,9 @@ escapado (`a/b` vira `/v1/recipients/a%2Fb`, e é assim que ele vai no caminho).
 listagem (por `external_id`, byte a byte, sem filtro) e a auditoria trazem `{external_id,
 addresses, attributes, created_at, updated_at}`, com `addresses` e `attributes` sempre objetos.
 `external_id` fora da regra, rótulo fora de `^[a-z][a-z0-9_]{0,63}$`, valor de Address que não é
-string, vazio ou com caractere de controle, ou um NUL (`\u0000`) em qualquer chave ou string de
-`attributes`, que o Postgres não guarda, respondem 400 `validation`; `external_id` repetido no
+string, vazio ou com caractere de controle, ou, em `attributes`, o que o Postgres não guarda (um
+NUL, `\u0000`, em qualquer chave ou string, regra `nul`; um número de expoente ou dígitos demais
+para o `numeric`, regra `range`), respondem 400 `validation`; `external_id` repetido no
 Project, 409 `already-exists` (o mesmo em outro Project é aceito). Recipient de outro Project, ou
 um `external_id` fora da regra no caminho, responde 404. `attributes` não tem teto próprio além
 do 1 MiB do body.
@@ -433,8 +434,9 @@ lida como JSON qualquer que seja o `Content-Type`, aplicada separada sobre `addr
 outro valor, array inclusive, substitui. Um campo ausente fica como está, e `"addresses": null`
 ou `"attributes": null` esvazia o campo. O `external_id` não muda: mandá-lo responde 400. O merge
 roda sob o lock da linha, então dois `PATCH` simultâneos não perdem a escrita um do outro. Se o
-resultado é igual ao atual, a resposta é 200 com o Recipient, sem escrita e sem linha de
-auditoria.
+resultado é igual ao atual (pela igualdade do jsonb: `1e2` é `100`), a resposta é 200 com o
+Recipient, sem escrita e sem linha de auditoria. A resposta traz o Recipient como gravado, com
+os números na forma do jsonb.
 
 O `DELETE` responde 204 e apaga de vez: o `external_id` fica livre na hora. **O histórico
 fica**: as Deliveries guardam o `external_id` como texto e continuam em

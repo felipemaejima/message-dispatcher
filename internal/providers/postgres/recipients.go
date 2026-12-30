@@ -10,6 +10,7 @@ import (
 	"github.com/felipemaejima/message-dispatcher/internal/ports"
 	"github.com/felipemaejima/message-dispatcher/internal/providers/postgres/db"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -27,7 +28,7 @@ func (r *Recipients) CreateRecipient(ctx context.Context, recipient domain.Regis
 	}
 	params := db.CreateRecipientParams{Project: recipient.Project, ExternalID: recipient.ExternalID, Addresses: addresses,
 		Attributes: attributes, CreatedAt: timestamptz(recipient.CreatedAt), UpdatedAt: timestamptz(recipient.UpdatedAt)}
-	return audited(ctx, r.pool, audit, func(q *db.Queries) error { return q.CreateRecipient(ctx, params) })
+	return unstorable(audited(ctx, r.pool, audit, func(q *db.Queries) error { return q.CreateRecipient(ctx, params) }))
 }
 
 func (r *Recipients) Recipient(ctx context.Context, project, externalID string) (domain.RegisteredRecipient, error) {
@@ -49,7 +50,8 @@ func (r *Recipients) ListRecipients(ctx context.Context, project, after string, 
 }
 
 // PatchRecipient is one transaction: the row's lock, the merge, the UPDATE and
-// the audit row, the last two only when the merge changed something.
+// the audit row, the last two only when the merge changed something, by Go and
+// then by jsonb. It returns the Recipient as stored.
 func (r *Recipients) PatchRecipient(ctx context.Context, project, externalID string, patch domain.RecipientPatch, audit domain.AuditEntry) (domain.RegisteredRecipient, error) {
 	var patched domain.RegisteredRecipient
 	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
@@ -58,16 +60,21 @@ func (r *Recipients) PatchRecipient(ctx context.Context, project, externalID str
 		if err != nil {
 			return err
 		}
-		var changed bool
-		if patched, changed = current.Patched(patch, audit.OccurredAt); !changed {
+		merged, changed := current.Patched(patch, audit.OccurredAt)
+		if patched = current; !changed {
 			return nil
 		}
-		addresses, attributes, err := recipientColumns(patched)
+		addresses, attributes, err := recipientColumns(merged)
 		if err != nil {
 			return err
 		}
-		if err := q.UpdateRecipient(ctx, db.UpdateRecipientParams{Project: project, ExternalID: externalID, Addresses: addresses,
-			Attributes: attributes, UpdatedAt: timestamptz(patched.UpdatedAt)}); err != nil {
+		patched, err = recipientOf(q.UpdateRecipient(ctx, db.UpdateRecipientParams{Project: project, ExternalID: externalID,
+			Addresses: addresses, Attributes: attributes, UpdatedAt: timestamptz(merged.UpdatedAt)}))
+		if errors.Is(err, ports.ErrNotFound) { // jsonb sees no change
+			patched = current
+			return nil
+		}
+		if err != nil {
 			return err
 		}
 		audit.Before, audit.After = current, patched
@@ -78,9 +85,25 @@ func (r *Recipients) PatchRecipient(ctx context.Context, project, externalID str
 		return q.CreateAuditEntry(ctx, params)
 	})
 	if err != nil {
-		return domain.RegisteredRecipient{}, err
+		return domain.RegisteredRecipient{}, unstorable(err)
 	}
 	return patched, nil
+}
+
+// unstorable is err, or the 400 of attributes, the only free-form input, when
+// jsonb refuses them: a NUL in a key or string (22P05), or a number numeric
+// cannot hold, by its exponent or its digits (22003).
+func unstorable(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		switch pgErr.Code {
+		case "22P05":
+			return domain.FieldErrors{{Field: "attributes", Rule: "nul"}}
+		case "22003":
+			return domain.FieldErrors{{Field: "attributes", Rule: "range"}}
+		}
+	}
+	return err
 }
 
 func (r *Recipients) DeleteRecipient(ctx context.Context, project, externalID string, audit domain.AuditEntry) error {

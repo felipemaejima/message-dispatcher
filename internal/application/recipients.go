@@ -4,7 +4,6 @@ import (
 	"context"
 	"maps"
 	"slices"
-	"strings"
 
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
 	"github.com/felipemaejima/message-dispatcher/internal/ports"
@@ -42,11 +41,7 @@ func (s *Recipients) Create(ctx context.Context, actor domain.Key, externalID st
 	if rule := domain.ExternalIDRule(externalID); rule != "" {
 		broken = append(broken, domain.FieldError{Field: "external_id", Rule: rule})
 	}
-	broken = append(broken, addressesOutOfRule(addresses, false)...)
-	if holdsNUL(attributes) {
-		broken = append(broken, domain.FieldError{Field: "attributes", Rule: "nul"})
-	}
-	if broken != nil {
+	if broken = append(broken, addressesOutOfRule(addresses, false)...); broken != nil {
 		return domain.RegisteredRecipient{}, broken
 	}
 	at := now()
@@ -89,36 +84,13 @@ func (s *Recipients) Patch(ctx context.Context, actor domain.Key, project, exter
 	if domain.ExternalIDRule(externalID) != "" {
 		return domain.RegisteredRecipient{}, ports.ErrNotFound
 	}
-	var broken domain.FieldErrors
 	if patch.Addresses != nil {
-		broken = addressesOutOfRule(*patch.Addresses, true)
-	}
-	if patch.Attributes != nil && holdsNUL(*patch.Attributes) {
-		broken = append(broken, domain.FieldError{Field: "attributes", Rule: "nul"})
-	}
-	if broken != nil {
-		return domain.RegisteredRecipient{}, broken
+		if broken := addressesOutOfRule(*patch.Addresses, true); broken != nil {
+			return domain.RegisteredRecipient{}, broken
+		}
 	}
 	return s.recipients.PatchRecipient(ctx, project, externalID, patch, domain.AuditEntry{Project: project, Actor: domain.ActorOf(actor),
 		Action: domain.ActionUpdate, ResourceType: domain.ResourceRecipient, ResourceID: externalID, OccurredAt: now()})
-}
-
-// holdsNUL says whether a NUL is in a key or string anywhere in v, decoded
-// JSON: jsonb refuses it.
-func holdsNUL(v any) bool {
-	switch v := v.(type) {
-	case string:
-		return strings.ContainsRune(v, 0)
-	case map[string]any:
-		for k, item := range v {
-			if strings.ContainsRune(k, 0) || holdsNUL(item) {
-				return true
-			}
-		}
-	case []any:
-		return slices.ContainsFunc(v, holdsNUL)
-	}
-	return false
 }
 
 // Delete removes the Recipient externalID of project, with its audit entry,

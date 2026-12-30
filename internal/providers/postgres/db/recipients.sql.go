@@ -149,10 +149,12 @@ func (q *Queries) Recipient(ctx context.Context, arg RecipientParams) (Recipient
 	return i, err
 }
 
-const updateRecipient = `-- name: UpdateRecipient :exec
+const updateRecipient = `-- name: UpdateRecipient :one
 UPDATE recipients
 SET addresses = $1, attributes = $2, updated_at = $3
 WHERE project = $4 AND external_id = $5
+  AND NOT (addresses = $1 AND attributes = $2)
+RETURNING project, external_id, addresses, attributes, created_at, updated_at
 `
 
 type UpdateRecipientParams struct {
@@ -163,13 +165,24 @@ type UpdateRecipientParams struct {
 	ExternalID string
 }
 
-func (q *Queries) UpdateRecipient(ctx context.Context, arg UpdateRecipientParams) error {
-	_, err := q.db.Exec(ctx, updateRecipient,
+// Only when the result differs from the row as jsonb compares it (1e2 is 100):
+// else no row, and nothing changed.
+func (q *Queries) UpdateRecipient(ctx context.Context, arg UpdateRecipientParams) (Recipient, error) {
+	row := q.db.QueryRow(ctx, updateRecipient,
 		arg.Addresses,
 		arg.Attributes,
 		arg.UpdatedAt,
 		arg.Project,
 		arg.ExternalID,
 	)
-	return err
+	var i Recipient
+	err := row.Scan(
+		&i.Project,
+		&i.ExternalID,
+		&i.Addresses,
+		&i.Attributes,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
