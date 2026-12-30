@@ -15,6 +15,7 @@ Condições do host:
 - **host ocioso**, na fila noturna do bench: o navegador fechado, os `crio-*` parados, nenhum outro agente. `MemAvailable` no início de cada cenário: 4.109 MB (S1, 400), 4.024 (S5, 400), 4.157 (S1, 200), 3.931 (S5, 200), 4.018 (S1, 100), 4.041 (S5, 100).
 - **swap**: 1,58 a 1,74 GiB alocados (`swpd` do `vmstat`) nas janelas de drenagem, com escrita de 0 a 298 kB/s de média.
 - **o S1 com 400 é o n=1 da [escala](2026-12-30-s1-scale.md)**, rodado às 05:28Z, duas horas antes dos outros cinco (07:49Z a 09:59Z), com o mesmo commit e o mesmo host ocioso.
+- **a pré-carga como sonda do host**: a vazão do `preload.js` (`iterations` do `k6-summary.json`, Publications/s, a mesma carga de 300.000 no S1) sai de 1.694 a 1.840/s no S1 com 400, contra 1.339 a 1.487/s no S1 com 200 e 1.343 a 1.391/s no S1 com 100. Na janela do S1 com 400, o host estava mais rápido, e o teto dele (2.077,7/s) pode estar acima do que os outros cinco cenários teriam medido. O S5 com 400 não tem esse desvio: a pré-carga dele (1.251 a 1.358/s) fica na faixa do S5 com 200 e com 100 (1.273 a 1.407/s). A sensibilidade da regra a isso está na [leitura](#a-calibração-do-semáforo).
 - **amostragem de 10 s**: o `docker stats`, a fila e o `vmstat -t 10` (`vmstat-night.log`, fora do git) são lidos a cada 10 s, então picos mais curtos podem não aparecer.
 
 ## Commit e parâmetros
@@ -115,6 +116,7 @@ Média (máximo) das amostras do `docker stats` na janela de drenagem (as amostr
 - **Os limiares são 1.973,8/s no S1 e 4.243,1 Deliveries/s no S5.**
 - **O 200 reprova nos dois**: o S1 fica em 69,5% (1.443,0/s) e o S5 em 93,2% (4.164,8/s; a melhor rodada, 4.217,1/s, dá 94,4%).
 - **O 100 reprova nos dois**: 45,6% no S1 e 61,3% no S5.
+- **Sensibilidade à referência do S1** (pela pré-carga, acima): contra o S1 com 400 da [varredura do `prefetch`](2026-12-29-s1-prefetch.md) (1.708,1/s, `bench/results/20261229T202920Z-s1/`, pré-carga de 1.385 a 1.530/s, com os `crio-*` no ar e o worktree sujo, a mesma constante), o 200 fica em 84,5% (1.443,0 ÷ 1.708,1) e o 100 em 55,5%. O 200 reprova também assim, e reprova no S5, cuja referência não tem o desvio. A regra dá o mesmo vencedor com qualquer das duas referências.
 - **Vence o 400**: o semáforo fica igual ao `prefetch`. Ele já está na `main` desde a calibração do `prefetch` (`ed9ffbc`), e nada muda no código além do comentário que dizia "até a calibração". Nenhuma env var nasce.
 
 Por que um semáforo menor custa tanto:
