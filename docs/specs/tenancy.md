@@ -100,7 +100,7 @@ Fica em `internal/providers/http/` e é aplicado por grupo de rota, não globalm
 
 - Todo 401 leva `WWW-Authenticate: Bearer`.
 - A checagem de escopo é uma função de `internal/domain` (o escopo da chave cobre o escopo exigido pela rota, com `admin` cobrindo `publish` e `manage`), para valer igual onde mais for chamada.
-- **Uma query por request**, pelo índice único do hash, sem cache. Assim a revogação vale na hora. `// ponytail: one lookup per request; a short-TTL cache if the benchmark blames authentication.`
+- **Uma query por request**, pelo índice único do hash, sem cache. Assim a revogação vale na hora. `// ponytail: one lookup per request; a short-TTL cache if the benchmark blames authentication.` O [S2](benchmark.md#s2-o-gate) mede a busca: no gate a 1.000/s, ela custa 0,011 ms por request, com o p99 da API em 25 ms, e não acusa ([registro do gate](../benchmarks/2026-12-29-s2.md)).
 - **Log**: a chave e o header `Authorization` nunca entram em log, em nenhum nível. O `id` da chave e o `project` entram no contexto de log do request. Os demais campos e níveis são de [`telemetry`](telemetry.md#log).
 
 ## `audit_log`

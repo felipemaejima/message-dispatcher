@@ -69,7 +69,7 @@ O `make bench` empilha `-f compose.yml -f compose.dev.yml -f bench/compose.bench
 make bench S=s2 WORKERS=1 WORKER_CPUS=2 WORKER_MEMORY=1g RATE=1000 RUNS=3
 ```
 
-Um alvo só, que chama `bench/run.sh`. `S` é obrigatório. Os demais têm os padrões do perfil de referência ou do cenário ([Cenários](#cenários)): `WORKERS`, `WORKER_CPUS`, `WORKER_MEMORY`, `RUNS` (3), `RATE` (Deliveries/s, nos cenários de chegada), `PRELOAD` (Publications, nos de drenagem) e `PAYLOAD` (`1k`, `64k` ou `1m`). No S2, `RATE` tem padrão 1.000, e `WARMUP` e `PLATEAU` encurtam um smoke ([S2](#s2-o-gate)). O S5, o S6 e o S7 têm os padrões próprios de [S5, S6 e S7](#s5-s6-e-s7). No S8, `RATE` é obrigatório (90% da taxa que o gate sustenta) e `PLATEAU` tem padrão 3.900. `INDEXES` (`all`, o padrão, ou `pk`) apaga com `pk` os três índices secundários de `deliveries` depois do `migrate` ([S8](#s8-e-s9)). Sem `S`, ou com um valor desconhecido, imprime os cenários e sai com 2.
+Um alvo só, que chama `bench/run.sh`. `S` é obrigatório. Os demais têm os padrões do perfil de referência ou do cenário ([Cenários](#cenários)): `WORKERS`, `WORKER_CPUS`, `WORKER_MEMORY`, `RUNS` (3), `RATE` (Deliveries/s, nos cenários de chegada), `PRELOAD` (Publications, nos de drenagem) e `PAYLOAD` (`1k`, `64k` ou `1m`). No S2, `RATE` tem padrão 1.000, e `WARMUP` e `PLATEAU` encurtam um smoke ([S2](#s2-o-gate)). O S5, o S6 e o S7 têm os padrões próprios de [S5, S6 e S7](#s5-s6-e-s7). No S8, `RATE` é obrigatório (90% da taxa do gate, 900) e `PLATEAU` tem padrão 3.900. `INDEXES` (`all`, o padrão, ou `pk`) apaga com `pk` os três índices secundários de `deliveries` depois do `migrate` ([S8](#s8-e-s9)). Sem `S`, ou com um valor desconhecido, imprime os cenários e sai com 2.
 
 ### Uma rodada
 
@@ -125,7 +125,7 @@ Roda por `docker compose exec -T postgres psql -X -U app -d app -v project=bench
 | S5 | Direct message, 1 Recipient × 3 Channels | drenagem, 3 Channels `fake`; `PRELOAD` 100.000 × `WORKERS` | teto em Deliveries/s com uma goroutine por Channel; calibração do semáforo | relatório |
 | S6 | `fake` com 10% de erro | como o S2, com `error_rate` 0,1 e 8 min de aquecimento | custo do caminho de retry | relatório |
 | S7 | chegada acima do rate limit | Channel com `rate_limit` 100; Publications de 100 Recipients a 2/s (200 Deliveries/s) por 10 min, depois a drenagem | profundidade da fila; custo das voltas por `nack`; ociosidade do bucket | relatório |
-| S8 | Postgres sob carga longa | como o S2, a 90% da taxa que o gate sustenta, com `Idempotency-Key`, 65 min de patamar | tuplas mortas e HOT; WAL e tamanho dos índices; custo dos índices; o `DELETE` das chaves vencidas | relatório |
+| S8 | Postgres sob carga longa | como o S2, a 90% da taxa do gate (900/s), com `Idempotency-Key`, 65 min de patamar | tuplas mortas e HOT; WAL e tamanho dos índices; custo dos índices; o `DELETE` das chaves vencidas | relatório |
 | S9 | Publication com 2M Deliveries | semente SQL | latência e plano das contagens de `GET /v1/publications/{id}` | relatório |
 | S10 | envios e Delivery reports | 1.000 Deliveries `sent`/s mais 1.000 reports/s | o custo dos reports sobre o envio | relatório |
 
@@ -145,6 +145,7 @@ O S1 no Redis é o S1 com o broker trocado, como relatório comparativo.
 - `WARMUP` e `PLATEAU`, em segundos (padrão 120 e 600), só encurtam um smoke: o gate vale nos padrões, e o `summary.txt` avisa quando são outros. Com amostras a cada 10 s, um patamar abaixo de uns 40 s fica sem amostra da fila, e o critério da fila reprova.
 - Depois da chegada, o script espera a fila esvaziar, como no S1: a latência das Attempts do patamar só fecha quando todas concluem.
 - Fora do gate, a mesma rodada a 50%, 70% e 90% do teto do S1 (`RATE`) dá a curva de latência, como relatório.
+- A prova de que o `summary.txt` reprova um `worker` que não dá conta é o S2 com `WORKER_CPUS=0.1`: reprova pela vazão, pela fila e pelo ponta a ponta. Com `0.5`, a previsão era reprovar, mas com o `prefetch` 400 ele aprova, com o `worker` cravado no limite ([registro do gate](../benchmarks/2026-12-29-s2.md)).
 
 ### Critério do gate
 
@@ -203,13 +204,13 @@ Sem `from` e `to`, a janela são todas as amostras; sem `secs`, a duração é o
 ### S8 e S9
 
 - **S8**:
-  - o S2 a 90% da taxa que o gate sustenta, com um `Idempotency-Key` novo em cada `POST`, por 65 min de patamar, para que o primeiro tick horário do job caia sob carga;
-  - **desvio**: a spec pedia 90% do teto do S1, que é de drenagem. A curva do S2 ([registro do gate](../benchmarks/2026-12-29-s2.md)) mostrou que a chegada pela API sustenta menos que o teto de drenagem: a 70% e 90% dele a fila cresce o patamar inteiro, e o S8 mediria um backlog, não o Postgres em regime estável. A taxa passa a ser 90% da maior `RATE` que o gate aprova;
+  - o S2 a 90% da taxa do gate (900/s), com um `Idempotency-Key` novo em cada `POST`, por 65 min de patamar, para que o primeiro tick horário do job caia sob carga;
+  - **desvio**: a spec pedia 90% do teto do S1, que é de drenagem. A curva do S2 refeita com o host ocioso ([registro do gate](../benchmarks/2026-12-29-s2.md)) mostrou que, acima de 1.000/s, a vazão acompanha a chegada, mas a fila e a latência ponta a ponta reprovam pelas pausas periódicas da escrita do histórico. A 90% do teto do S1 (1.537/s), o S8 mediria o Postgres sob pausas, não em regime estável. A taxa passa a ser 90% da taxa do gate: `RATE=900`;
   - `bench/sql/s8-seed.sql` semeia 24 h de chaves vencidas (`RATE` × 86.400 linhas com mais de 24 h) em `idempotency_keys`. O job do boot as apagaria antes da carga, então o script semeia depois do boot do `worker` e antes do k6;
   - mede, no fim, `pg_stat_user_tables` (tuplas mortas e a taxa HOT, `n_tup_hot_upd` ÷ `n_tup_upd`), o tamanho dos índices de `deliveries` e `attempts`, o WAL por Delivery e, no `pg_stat_statements`, o `DELETE` das chaves vencidas. O p99 da API no minuto do tick, contra o resto do patamar, mostra se o `DELETE` único pesa ([`delivery-guarantees`](delivery-guarantees.md#port-e-limpeza));
   - **custo dos índices na inserção**: o S1 de novo, com os três índices secundários de `deliveries` apagados (`INDEXES=pk`) depois do `migrate`. A diferença no teto e no tempo das instruções do `Record` é o custo.
 - **S8, como roda**:
-  - `bench/k6/s8.js` é o `s2.js` (os mesmos scenarios, thresholds, `setup()` e `k6.txt`) com um `Idempotency-Key` UUID v4 novo em cada `POST`, sobre o mesmo body. `RATE` não tem padrão, porque depende do teto do S1 medido;
+  - `bench/k6/s8.js` é o `s2.js` (os mesmos scenarios, thresholds, `setup()` e `k6.txt`) com um `Idempotency-Key` UUID v4 novo em cada `POST`, sobre o mesmo body. `RATE` não tem padrão: é 90% da taxa do gate, 900;
   - **a semente** grava as chaves num Project próprio, `bench-seed`, que ela mesma insere em `projects`: `idempotency_keys.project` tem FK para `projects`, e o Project `bench` só nasce no `setup()` do k6. O `DELETE` do job não filtra por Project. As chaves têm 36 caracteres, o tamanho de um UUID, mas em ordem (o número com zeros à esquerda), para a semente acrescentar no fim da PK em vez de espalhar; o `created_at` cobre as 24 h de 48 h a 24 h atrás (com 1 min de folga). Ela insere em lotes de 1M linhas, uma instrução e um commit cada, porque a FK enfileira um evento por linha até o fim da instrução. No fim, `VACUUM ANALYZE` e `CHECKPOINT`: chaves de 24 h reais já passaram pelo autovacuum, e a escrita da semente não vaza para a medida. As chaves em faixa própria da PK, e não intercaladas às do `bench`, mudam a limpeza do índice depois do `DELETE`, não o `DELETE`;
   - depois da semente, o script zera o `pg_stat_statements` (`pg_stat_statements_reset()`) e anota o `pg_current_wal_lsn()`;
   - **o tick**: o job horário conta uma hora do boot do `worker` (`time.NewTicker`), não do patamar. O script lê a hora da linha `partitions maintained` do boot no log do `worker` e passa ao k6 o tick, boot + 1 h. O k6 marca cada requisição com a tag `tick`, `yes` no minuto que começa no tick, e com `tick_min`, de 0 a 9, nos dez minutos desde ele: o `DELETE` pode passar do minuto. Se o patamar começaria depois do tick (semente longa demais), o script aborta antes do k6;
@@ -304,6 +305,6 @@ Fora do v2: Prometheus e Grafana no bench, benchmark no CI, micro-benchmarks com
 - Com o `WORKER_CPUS` de uma réplica diferente do pedido (um overlay alterado à mão), o script aborta antes de medir. Um `worker` que reinicia durante a rodada a marca como inválida.
 - `make bench` sem `S`, ou com um `S` desconhecido, lista os cenários e sai com 2.
 - Uma mensagem pré-carregada pelo `preload.js` chega ao histórico como uma Delivery `sent`, e duas pré-cargas seguidas não geram ids repetidos.
-- `make bench S=s2` imprime o veredito de cada critério do gate por rodada e na mediana. Com `WORKER_CPUS=0.5`, o gate reprova pela vazão e pela fila.
+- `make bench S=s2` imprime o veredito de cada critério do gate por rodada e na mediana. Com `WORKER_CPUS=0.1`, o gate reprova pela vazão e pela fila. Com `0.5` e o `prefetch` 400, ele aprova, com o `worker` cravado no limite ([registro do gate](../benchmarks/2026-12-29-s2.md)).
 - Antes do épico de `recipients-groups` começar, `docs/benchmarks/` traz o registro da calibração do `prefetch` e o do gate, com hardware, commit, parâmetros e números, e o `prefetch` vencedor está na `main`.
 - Cada ticket de cenário deixa o seu registro, e a `v2.0.0` só sai com os oito.
