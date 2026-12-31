@@ -3,9 +3,12 @@ package rabbitmq
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
+	"github.com/felipemaejima/message-dispatcher/internal/ports"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	amqp "github.com/rabbitmq/amqp091-go"
 )
@@ -152,5 +155,159 @@ func TestWorkerLosingTheBrokerByAGracefulCloseGetsALossItCanLog(t *testing.T) {
 	// A graceful close notifies a nil *amqp.Error; errors.Join would keep it and panic once formatted.
 	if got := connectionLost(nil).Error(); got != "rabbitmq: connection lost" {
 		t.Errorf("connectionLost(nil) = %q, want %q", got, "rabbitmq: connection lost")
+	}
+}
+
+// fakeChannel is an AMQP channel consuming one queue: deliveries is what the
+// broker pushes, and Consume waits for gate when it is set.
+type fakeChannel struct {
+	deliveries chan amqp.Delivery
+	gate       chan struct{}
+	consuming  chan struct{} // closed once Consume is called
+
+	queue     string
+	prefetch  int
+	cancelled bool
+}
+
+func newFakeChannel() *fakeChannel {
+	return &fakeChannel{deliveries: make(chan amqp.Delivery, 10), consuming: make(chan struct{})}
+}
+
+func (c *fakeChannel) Qos(prefetchCount, _ int, _ bool) error { c.prefetch = prefetchCount; return nil }
+func (c *fakeChannel) Consume(queue, _ string, _, _, _, _ bool, _ amqp.Table) (<-chan amqp.Delivery, error) {
+	c.queue = queue
+	close(c.consuming)
+	if c.gate != nil {
+		<-c.gate
+	}
+	return c.deliveries, nil
+}
+func (c *fakeChannel) Cancel(string, bool) error { c.cancelled = true; return nil }
+func (c *fakeChannel) Close() error              { return nil }
+
+// consumeOn runs Consume of a Broker on queue messages over the fake channels,
+// one per queue in order, and returns the Broker and Consume's result.
+func consumeOn(ctx context.Context, handler func(context.Context, []byte) domain.Outcome, chs ...*fakeChannel) (*Broker, <-chan error) {
+	b := &Broker{queue: "messages"}
+	opened := 0
+	open := func() (channel, error) {
+		opened++
+		return chs[opened-1], nil
+	}
+	done := make(chan error, 1)
+	go func() { done <- b.consume(ctx, open, make(chan *amqp.Error), handler) }()
+	return b, done
+}
+
+// wait is Consume's result, or a failure after 5 s.
+func wait(t *testing.T, done <-chan error) error {
+	t.Helper()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(5 * time.Second):
+		t.Fatal("Consume não voltou")
+		return nil
+	}
+}
+
+func TestWorkerConsumesTheNormalAndTheBulkQueueIntoTheSameHandler(t *testing.T) {
+	normal, bulk := newFakeChannel(), newFakeChannel()
+	normalAck, bulkAck := &acknowledger{}, &acknowledger{}
+	normal.deliveries <- amqp.Delivery{Acknowledger: normalAck, Body: []byte("direct message")}
+	bulk.deliveries <- amqp.Delivery{Acknowledger: bulkAck, Body: []byte("flow batch")}
+	ackedDefault := testutil.ToFloat64(consumerOutcomes.WithLabelValues("ack", "default"))
+	ackedBulk := testutil.ToFloat64(consumerOutcomes.WithLabelValues("ack", "bulk"))
+	handled := make(chan string, 2)
+	ctx, cancel := context.WithCancel(context.Background())
+
+	_, done := consumeOn(ctx, func(_ context.Context, body []byte) domain.Outcome {
+		handled <- string(body)
+		return domain.Ack
+	}, normal, bulk)
+	got := map[string]bool{}
+	for range 2 {
+		select {
+		case body := <-handled:
+			got[body] = true
+		case <-time.After(5 * time.Second):
+			t.Fatalf("handler got %v, want both messages", got)
+		}
+	}
+	cancel()
+
+	if err := wait(t, done); err != nil {
+		t.Fatalf("Consume returned %v, want nil", err)
+	}
+	if normal.queue != "messages" || bulk.queue != "messages.bulk" || normal.prefetch != prefetch || bulk.prefetch != prefetch {
+		t.Errorf("consumed %q with prefetch %d and %q with %d, want messages and messages.bulk with %d each",
+			normal.queue, normal.prefetch, bulk.queue, bulk.prefetch, prefetch)
+	}
+	if normalAck.settled != "ack" || bulkAck.settled != "ack" {
+		t.Errorf("settled %q and %q, want each acked on its own channel", normalAck.settled, bulkAck.settled)
+	}
+	if testutil.ToFloat64(consumerOutcomes.WithLabelValues("ack", "default"))-ackedDefault != 1 ||
+		testutil.ToFloat64(consumerOutcomes.WithLabelValues("ack", "bulk"))-ackedBulk != 1 {
+		t.Error("ack outcome did not grow by 1 on each queue label")
+	}
+	if !normal.cancelled || !bulk.cancelled {
+		t.Errorf("cancelled %v and %v, want both consumers cancelled on SIGTERM", normal.cancelled, bulk.cancelled)
+	}
+}
+
+func TestWorkerHittingAPostgresFailureOnOneQueuePausesBothOnceTheirHandlersFinish(t *testing.T) {
+	normal, bulk := newFakeChannel(), newFakeChannel()
+	normal.deliveries <- amqp.Delivery{Acknowledger: &acknowledger{}, Body: []byte("in flight")}
+	var finished atomic.Bool
+	started := make(chan struct{})
+
+	_, done := consumeOn(context.Background(), func(hctx context.Context, body []byte) domain.Outcome {
+		if string(body) == "postgres down" {
+			return domain.RetryPostgres
+		}
+		close(started)
+		<-hctx.Done() // the pause stops it as a SIGTERM would
+		time.Sleep(50 * time.Millisecond)
+		finished.Store(true)
+		return domain.Requeue
+	}, normal, bulk)
+	<-started
+	bulk.deliveries <- amqp.Delivery{Acknowledger: &acknowledger{}, Body: []byte("postgres down")}
+
+	if err := wait(t, done); !errors.Is(err, ports.ErrConsumerPaused) {
+		t.Fatalf("Consume returned %v, want ports.ErrConsumerPaused", err)
+	}
+	if !finished.Load() {
+		t.Error("Consume returned before the normal queue's handler finished")
+	}
+	if !normal.cancelled || !bulk.cancelled {
+		t.Errorf("cancelled %v and %v, want both consumers cancelled by the pause", normal.cancelled, bulk.cancelled)
+	}
+}
+
+func TestOperatorSeesTheConsumerActiveOnlyWithBothQueuesConsuming(t *testing.T) {
+	normal, bulk := newFakeChannel(), newFakeChannel()
+	bulk.gate = make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+
+	b, done := consumeOn(ctx, func(context.Context, []byte) domain.Outcome { return domain.Ack }, normal, bulk)
+	<-bulk.consuming // the normal queue consumes; the bulk one not yet
+
+	if b.Consuming() {
+		t.Error("Consuming() true with only the normal queue consuming, want false: /health lists consumer in failing")
+	}
+	close(bulk.gate)
+	deadline := time.Now().Add(5 * time.Second)
+	for !b.Consuming() && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !b.Consuming() {
+		t.Error("Consuming() false with both queues consuming, want true")
+	}
+	cancel()
+	wait(t, done)
+	if b.Consuming() {
+		t.Error("Consuming() true after Consume returned, want false")
 	}
 }

@@ -41,19 +41,21 @@ const DeliveryLimit = 20
 const settleWait = time.Second
 
 // queues are the queues the topology declares and Consume consumes.
-var queues = []domain.Queue{domain.QueueDefault, domain.QueueBulk}
+var queues = [...]domain.Queue{domain.QueueDefault, domain.QueueBulk}
 
 // ReasonHeader carries the dead-letter reason on a message in <queue>.dead.
 const ReasonHeader = "x-dispatcher-reason"
 
-// Broker is one connection per process to RabbitMQ, on the queue and its
-// dead-letter queue: the Publisher of serve and the Consumer of work.
+// Broker is one connection per process to RabbitMQ, on the queue, the bulk
+// queue and their dead-letter queue: the Publisher of serve and the Consumer of work.
 type Broker struct {
 	url   string
 	queue string
 
 	mu   sync.Mutex
 	conn *amqp.Connection
+
+	consuming atomic.Int32 // queues consuming now, inside Consume
 }
 
 var (
@@ -180,72 +182,116 @@ func (b *Broker) publish(ctx context.Context, queue string, body []byte, headers
 	}
 }
 
-// Consume runs up to prefetch handlers at once, each message on its own
-// goroutine, and applies each outcome with its own ack. When ctx ends it
-// cancels the consumer and waits for the handlers; when the connection drops,
-// the handlers get the same cancellation, the broker requeues the unacked, and
-// Consume returns an error once they finish. A retry(postgres) pauses: the
-// consumer is cancelled as on ctx's end, and Consume returns
-// ports.ErrConsumerPaused, unless ctx ended or the connection dropped too.
+// Consume consumes queue and queue.bulk, each on a channel of its own with
+// basic.qos prefetch, into the same handler: up to prefetch handlers at once per
+// queue, each message on its own goroutine, and applies each outcome with its
+// own ack on the channel it came from, so a return goes back to its queue. When
+// ctx ends it cancels both consumers and waits for the handlers; when the
+// connection drops, the handlers get the same cancellation, the broker
+// requeues the unacked, and Consume returns an error once they finish. A
+// retry(postgres) on either queue pauses: both consumers are cancelled as on
+// ctx's end, and Consume returns ports.ErrConsumerPaused, unless ctx ended or
+// the connection dropped too.
 // ponytail: work sai e o restart reconecta; reconectar no adapter se o restart pesar.
+// ponytail: mesmo prefetch nas duas filas; prefetch próprio da bulk se o head-of-line do S4 pedir.
 func (b *Broker) Consume(ctx context.Context, handler func(ctx context.Context, body []byte) domain.Outcome) error {
 	conn, err := b.connection()
 	if err != nil {
 		return err
 	}
-	ch, err := conn.Channel()
-	if err != nil {
-		return err
+	open := func() (channel, error) {
+		ch, err := conn.Channel()
+		if err != nil {
+			return nil, err
+		}
+		return ch, nil
 	}
-	defer ch.Close() // requeues what was prefetched and not handed out
-	if err := ch.Qos(prefetch, 0, false); err != nil {
-		return err
-	}
+	return b.consume(ctx, open, conn.NotifyClose(make(chan *amqp.Error, 1)), handler)
+}
+
+// Consuming is work's /health check of the consumer, outside the Consumer port:
+// true only while both queues are consuming inside Consume.
+func (b *Broker) Consuming() bool { return b.consuming.Load() == int32(len(queues)) }
+
+// channel is the part of an AMQP channel consume uses; the unit tests fake it.
+type channel interface {
+	Qos(prefetchCount, prefetchSize int, global bool) error
+	Consume(queue, consumer string, autoAck, exclusive, noLocal, noWait bool, args amqp.Table) (<-chan amqp.Delivery, error)
+	Cancel(consumer string, noWait bool) error
+	Close() error
+}
+
+// consume is Consume over a channel from open per queue, with closed notifying
+// the connection's drop.
+func (b *Broker) consume(ctx context.Context, open func() (channel, error), closed <-chan *amqp.Error,
+	handler func(ctx context.Context, body []byte) domain.Outcome) error {
 	const tag = "dispatcher"
-	deliveries, err := ch.Consume(b.queue, tag, false, false, false, false, nil)
-	if err != nil {
-		return err
+	var chs [len(queues)]channel
+	var deliveries [len(queues)]<-chan amqp.Delivery
+	for i, q := range queues {
+		ch, err := open()
+		if err != nil {
+			return err
+		}
+		defer ch.Close() // requeues what was prefetched and not handed out
+		if err := ch.Qos(prefetch, 0, false); err != nil {
+			return err
+		}
+		if deliveries[i], err = ch.Consume(b.name(q), tag, false, false, false, false, nil); err != nil {
+			return err
+		}
+		chs[i] = ch
+		b.consuming.Add(1)
+		defer b.consuming.Add(-1)
 	}
-	closed := conn.NotifyClose(make(chan *amqp.Error, 1))
 	handlers, stop := context.WithCancel(ctx)
 	defer stop()
 	var wg sync.WaitGroup
 	var lost error
 	var paused atomic.Bool
 	pause := make(chan struct{}, 1)
+	handle := func(queue domain.Queue, d amqp.Delivery) {
+		wg.Go(func() {
+			out := handler(handlers, d.Body)
+			apply(d, queue, out, b.deadLetter)
+			if out == domain.RetryPostgres {
+				paused.Store(true)
+				select {
+				case pause <- struct{}{}:
+				default:
+				}
+			}
+		})
+	}
 loop:
 	for {
 		if ctx.Err() != nil { // checked first: select picks at random when a message is also ready
-			ch.Cancel(tag, false)
 			break loop
 		}
 		select {
 		case <-ctx.Done():
-			ch.Cancel(tag, false)
 			break loop
 		case err := <-closed:
 			lost = connectionLost(err)
 			break loop
 		case <-pause:
-			ch.Cancel(tag, false)
 			break loop
-		case d, ok := <-deliveries:
+		case d, ok := <-deliveries[0]:
 			if !ok {
 				lost = errors.New("rabbitmq: consumer closed")
 				break loop
 			}
-			wg.Go(func() {
-				out := handler(handlers, d.Body)
-				apply(d, domain.QueueDefault, out, b.deadLetter)
-				if out == domain.RetryPostgres {
-					paused.Store(true)
-					select {
-					case pause <- struct{}{}:
-					default:
-					}
-				}
-			})
+			handle(queues[0], d)
+		case d, ok := <-deliveries[1]:
+			if !ok {
+				lost = errors.New("rabbitmq: consumer closed")
+				break loop
+			}
+			handle(queues[1], d)
 		}
+	}
+	for _, ch := range chs { // on a lost connection it errs at once
+		ch.Cancel(tag, false)
 	}
 	stop()
 	wg.Wait()

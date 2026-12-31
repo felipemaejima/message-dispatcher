@@ -463,3 +463,20 @@ func TestWorkerRetryingPastTheDeliveryLimitHasTheBrokerDeadLetterTheMessage(t *t
 		t.Errorf("handler rodou %d vezes, quer 2 (delivery-limit 1)", got)
 	}
 }
+
+func TestWorkerRetryingAMessageFromTheBulkQueueGetsItBackOnTheBulkQueue(t *testing.T) {
+	b, ch, queue := brokerOn(t, DeliveryLimit)
+	if err := b.Publish(context.Background(), domain.QueueBulk, []byte(`{"bulk":true}`)); err != nil {
+		t.Fatal(err)
+	}
+
+	handleOnce(t, b, domain.RetryAttempt(1)) // a reject
+	d := getBack(t, ch, queue+".bulk")
+
+	if string(d.Body) != `{"bulk":true}` || d.Headers["x-delivery-count"] != int64(1) {
+		t.Errorf("na bulk: %s %v, quer o corpo com x-delivery-count 1", d.Body, d.Headers)
+	}
+	if n := ready(t, ch, queue, 0); n != 0 {
+		t.Errorf("%d mensagens na normal, quer 0", n)
+	}
+}
