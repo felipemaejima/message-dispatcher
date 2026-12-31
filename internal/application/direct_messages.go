@@ -65,13 +65,15 @@ func (a *admission) admit(ctx context.Context, log *slog.Logger, e domain.Envelo
 }
 
 // Handler hands each message to the handler of its type, reading it once: an
-// Event to events, anything else to direct, which dead-letters what it does
-// not handle.
-func Handler(direct *DirectMessages, events *Events) func(ctx context.Context, body []byte) domain.Outcome {
+// Event to events, a flow_batch to batches, anything else to direct, which
+// dead-letters what it does not handle.
+func Handler(direct *DirectMessages, events *Events, batches *FlowBatches) func(ctx context.Context, body []byte) domain.Outcome {
 	return func(ctx context.Context, body []byte) domain.Outcome {
 		switch p, err := domain.ParsePublication(body); p := p.(type) {
 		case domain.Event:
 			return events.handle(ctx, p, err)
+		case domain.FlowBatch:
+			return batches.handle(ctx, p, err)
 		case domain.DirectMessage:
 			return direct.handle(ctx, p, err)
 		default:
@@ -81,14 +83,44 @@ func Handler(direct *DirectMessages, events *Events) func(ctx context.Context, b
 	}
 }
 
-// route is how a Channel named in content delivers: its Provider, the most
-// Attempts it allows and the content, or the reason all its Deliveries fail.
+// route is how a Channel delivers: its Provider, the most Attempts it allows
+// and the content, a Direct message's as checked or a Template's compiled, or
+// the reason all its Deliveries fail.
 type route struct {
 	channel     CachedChannel
 	notifier    ports.Notifier
 	maxAttempts int
 	content     map[string]string
+	template    domain.CompiledContent
 	refused     domain.DeliveryReason
+}
+
+// routeOn is how ch delivers through notifier, without its content.
+func routeOn(ch CachedChannel, notifier ports.Notifier) route {
+	rt := route{channel: ch, notifier: notifier, maxAttempts: notifier.Fields().MaxAttempts}
+	if rt.maxAttempts == 0 {
+		rt.maxAttempts = domain.MaxAttempts
+	}
+	return rt
+}
+
+// render is the content a Delivery with the template data data sends: the
+// Template's rendered on it, or the Direct message's for nil data.
+func (rt route) render(data map[string]any) (map[string]string, error) {
+	if data == nil {
+		return rt.content, nil
+	}
+	return rt.template.Render(data)
+}
+
+// target is a Delivery a round may touch, as its handler prepared it: its row
+// without status nor Attempt count, the Address it gets or why it is skipped,
+// and, in a flow_batch, the template data of its Recipient.
+type target struct {
+	delivery domain.DeliveryRecord
+	address  string
+	skipped  domain.DeliveryReason
+	data     map[string]any
 }
 
 // send is a Delivery left in sending by the first transaction: its row, its
@@ -134,7 +166,7 @@ func (h *DirectMessages) handle(ctx context.Context, m domain.DirectMessage, err
 	if err != nil {
 		return failed(log, err)
 	}
-	if len(states) == len(ids) && !slices.ContainsFunc(slices.Collect(maps.Values(states)), func(s domain.DeliveryState) bool { return !s.Status.Final() }) {
+	if allFinal(states, ids) {
 		return domain.Ack
 	}
 	if len(states) == 0 { // the save runs only before any Delivery is stored: a later round would undo a PATCH made in between
@@ -153,66 +185,94 @@ func (h *DirectMessages) handle(ctx context.Context, m domain.DirectMessage, err
 	if err != nil {
 		return failed(log, err)
 	}
-
+	targets := make([]target, 0, len(ids))
+	for _, r := range m.To {
+		reg, found := registered[r.ExternalID]
+		for _, name := range names {
+			address, skipped := domain.AddressOn(routes[name].channel.AddressLabel, r.Addresses, reg.Addresses, found)
+			targets = append(targets, target{delivery: domain.DeliveryRecord{ID: ids[len(targets)], OccurredAt: m.OccurredAt, Project: m.Project,
+				PublicationID: m.ID, Channel: name, RecipientExternalID: r.ExternalID, At: at}, address: address, skipped: skipped})
+		}
+	}
 	// ponytail: uma transação por Publication; juntar Publications num commit se o S1 acusar o Postgres.
-	first := domain.HistoryBatch{Publication: &domain.PublicationRecord{Project: m.Project, ID: m.ID, OccurredAt: m.OccurredAt,
-		Type: domain.TypeDirectMessage, RecipientCount: len(m.To), ReceivedAt: at}}
+	return deliver(ctx, db, log, h.history, routes, states, domain.HistoryBatch{Publication: &domain.PublicationRecord{Project: m.Project,
+		ID: m.ID, OccurredAt: m.OccurredAt, Type: domain.TypeDirectMessage, RecipientCount: len(m.To), ReceivedAt: at}}, targets)
+}
+
+// allFinal says whether every one of ids is stored final in states.
+func allFinal(states map[uuid.UUID]domain.DeliveryState, ids []uuid.UUID) bool {
+	return len(states) == len(ids) && !slices.ContainsFunc(slices.Collect(maps.Values(states)), func(s domain.DeliveryState) bool { return !s.Status.Final() })
+}
+
+// deliver runs a round over the targets not yet final, by the first touch:
+// the reservation, the render of a flow_batch's, the first transaction (with
+// first's Publication), the sends, the second transaction and the outcome
+// (docs/specs/delivery-guarantees.md#reserva-antes-da-primeira-transação).
+func deliver(ctx, db context.Context, log *slog.Logger, history ports.History, routes map[string]route,
+	states map[uuid.UUID]domain.DeliveryState, first domain.HistoryBatch, targets []target) domain.Outcome {
 	sends := map[string][]*send{} // by Channel name
 	deferred := map[string]bool{} // Channels whose bucket has no token within maxRateWait
 	var reserved []*rate.Reservation
-	k := 0
-	for _, r := range m.To {
-		for _, name := range names {
-			id := ids[k]
-			k++
-			state, stored := states[id]
-			if stored && state.Status.Final() {
-				continue
-			}
-			rt := routes[name]
-			d := domain.DeliveryRecord{ID: id, OccurredAt: m.OccurredAt, Project: m.Project, PublicationID: m.ID, Channel: name,
-				RecipientExternalID: r.ExternalID, AttemptCount: state.AttemptCount, At: at}
-			addresses, found := registered[r.ExternalID]
-			address, skipped := domain.AddressOn(rt.channel.AddressLabel, r.Addresses, addresses, found)
-			switch {
-			case rt.refused != "":
-				d.Status, d.Reason = domain.StatusFailed, rt.refused
-			case skipped != "":
-				d.Status, d.Reason = domain.StatusSkipped, skipped
-			case state.AttemptCount >= rt.maxAttempts:
-				d.Status, d.Reason = domain.StatusFailed, domain.AttemptsExhausted
-			case deferred[name]: // no row for a new one, an existing one stays as it is
-				continue
-			default:
-				var reservation *rate.Reservation
-				if rt.channel.Limiter != nil {
-					if reservation = rt.channel.Limiter.Reserve(); reservation.Delay() > maxRateWait {
-						reservation.Cancel()
-						deferred[name] = true
-						continue
-					}
-					reserved = append(reserved, reservation)
+	for _, t := range targets {
+		d := t.delivery
+		state, stored := states[d.ID]
+		if stored && state.Status.Final() {
+			continue
+		}
+		d.AttemptCount = state.AttemptCount
+		rt := routes[d.Channel]
+		switch {
+		case rt.refused != "":
+			d.Status, d.Reason = domain.StatusFailed, rt.refused
+		case t.skipped != "":
+			d.Status, d.Reason = domain.StatusSkipped, t.skipped
+		case state.AttemptCount >= rt.maxAttempts:
+			d.Status, d.Reason = domain.StatusFailed, domain.AttemptsExhausted
+		case deferred[d.Channel]: // no row for a new one, an existing one stays as it is
+			continue
+		default:
+			var reservation *rate.Reservation
+			if rt.channel.Limiter != nil {
+				if reservation = rt.channel.Limiter.Reserve(); reservation.Delay() > maxRateWait {
+					reservation.Cancel()
+					deferred[d.Channel] = true
+					continue
 				}
-				d.Status, d.Address = domain.StatusSending, address
-				d.AttemptCount++
-				a := domain.AttemptRecord{DeliveryID: id, OccurredAt: m.OccurredAt, Number: d.AttemptCount, StartedAt: at,
-					Result: domain.ResultSending, Provider: rt.channel.Provider}
-				first.Attempts = append(first.Attempts, a)
-				sends[name] = append(sends[name], &send{delivery: d, attempt: a, reservation: reservation,
-					outbound: domain.OutboundDelivery{ID: id, Address: address, Content: rt.content}})
 			}
-			first.Deliveries = append(first.Deliveries, d)
+			// Only once reserved: a deferred Delivery is not rendered, and a slow
+			// Channel does not render its tail again on every round.
+			content, err := rt.render(t.data)
+			if err != nil { // its token, the last booked, goes back
+				if reservation != nil {
+					reservation.Cancel()
+				}
+				d.Status, d.Reason = domain.StatusFailed, domain.RenderFailed
+				break
+			}
+			if reservation != nil {
+				reserved = append(reserved, reservation)
+			}
+			d.Status, d.Address = domain.StatusSending, t.address
+			d.AttemptCount++
+			a := domain.AttemptRecord{DeliveryID: d.ID, OccurredAt: d.OccurredAt, Number: d.AttemptCount, StartedAt: d.At,
+				Result: domain.ResultSending, Provider: rt.channel.Provider}
+			first.Attempts = append(first.Attempts, a)
+			sends[d.Channel] = append(sends[d.Channel], &send{delivery: d, attempt: a, reservation: reservation,
+				outbound: domain.OutboundDelivery{ID: d.ID, Address: t.address, Content: content}})
 		}
+		first.Deliveries = append(first.Deliveries, d)
 	}
-	if err := h.history.Record(db, first); err != nil {
-		for _, r := range slices.Backward(reserved) { // the last first: Cancel gives back no token booked after it
-			r.Cancel()
+	if first.Publication != nil || first.Deliveries != nil {
+		if err := history.Record(db, first); err != nil {
+			for _, r := range slices.Backward(reserved) { // the last first: Cancel gives back no token booked after it
+				r.Cancel()
+			}
+			return failed(log, err)
 		}
-		return failed(log, err)
 	}
 	logRecorded(log, first, routes)
 	out := domain.Ack
-	for _, name := range names {
+	for _, name := range slices.Sorted(maps.Keys(routes)) {
 		if deferred[name] {
 			out = domain.RetryRateLimit
 			log.Warn("deliveries deferred", "channel", name)
@@ -281,7 +341,7 @@ func (h *DirectMessages) handle(ctx context.Context, m domain.DirectMessage, err
 		}
 	}
 	if len(second.Deliveries) > 0 {
-		if err := h.history.Record(db, second); err != nil {
+		if err := history.Record(db, second); err != nil {
 			return failed(log, err)
 		}
 	}
@@ -398,10 +458,10 @@ func saveTo(ctx context.Context, recipients ports.Recipients, project string, to
 	}
 }
 
-// registered is the registry's Addresses, by external_id, of the Recipients of
-// m missing an inline Address in the label of some Channel of routes that
+// registered is the registry's Recipients, by external_id, among those of m
+// missing an inline Address in the label of some Channel of routes that
 // delivers: without any, no query.
-func (h *DirectMessages) registered(ctx context.Context, m domain.DirectMessage, routes map[string]route) (map[string]map[string]string, error) {
+func (h *DirectMessages) registered(ctx context.Context, m domain.DirectMessage, routes map[string]route) (map[string]domain.RegisteredRecipient, error) {
 	var labels, lookup []string
 	for _, rt := range routes {
 		if rt.refused == "" {
@@ -416,7 +476,7 @@ func (h *DirectMessages) registered(ctx context.Context, m domain.DirectMessage,
 	if len(lookup) == 0 {
 		return nil, nil
 	}
-	return h.recipients.RecipientAddresses(ctx, m.Project, lookup)
+	return h.recipients.RegisteredRecipients(ctx, m.Project, lookup)
 }
 
 // routes resolves each Channel named in content, in one query for those not
@@ -434,16 +494,13 @@ func (h *DirectMessages) routes(ctx context.Context, m domain.DirectMessage, nam
 			routes[name] = route{refused: domain.ChannelNotConfigured}
 			continue
 		}
-		fields := notifier.Fields()
-		content, ok := fields.CheckContent(m.Content[name])
+		content, ok := notifier.Fields().CheckContent(m.Content[name])
 		if !ok {
 			routes[name] = route{channel: ch, refused: domain.InvalidContent}
 			continue
 		}
-		rt := route{channel: ch, notifier: notifier, maxAttempts: fields.MaxAttempts, content: content}
-		if rt.maxAttempts == 0 {
-			rt.maxAttempts = domain.MaxAttempts
-		}
+		rt := routeOn(ch, notifier)
+		rt.content = content
 		routes[name] = rt
 	}
 	return routes, nil
