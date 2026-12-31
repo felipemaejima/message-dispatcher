@@ -56,13 +56,14 @@ message-dispatcher/
 │   │   ├── channels.go                     # Cria, altera e apaga (com a linha de auditoria), lê e lista os Channels
 │   │   ├── direct_messages.go              # Handler da Direct message no worker: Deliveries, envio e histórico; despacho por type
 │   │   ├── events.go                       # Handler do Event no worker: save, Publication, Flows, lotes e Flow runs
+│   │   ├── flow_batches.go                 # Handler do lote de um Flow no worker: Flow, versão, Recipients, renderização e envio
 │   │   ├── flows.go                        # Cria, altera e apaga (com a linha de auditoria), lê e lista os Flows
 │   │   ├── groups.go                       # Cria e apaga Groups, adiciona e remove membros em lote (com a linha de auditoria), lê e lista
 │   │   ├── instance_keys.go                # Cria, lista e revoga Instance keys
 │   │   ├── project_keys.go                 # Emite, lista e revoga Project keys (com a linha de auditoria)
 │   │   ├── projects.go                     # Cria (com a linha de auditoria) e lista os Projects
 │   │   ├── recipients.go                   # Cadastra, altera por Merge Patch e apaga (com a linha de auditoria), lê e lista os Recipients
-│   │   ├── template_cache.go               # Cache de versões compiladas, por Channel e Provider (sem chamador até os Flows)
+│   │   ├── template_cache.go               # Cache de versões compiladas, por Channel e Provider, que o handler do lote usa
 │   │   └── templates.go                    # Cria, versiona e apaga (soft delete) os Templates, compilando cada conteúdo
 │   ├── domain/
 │   │   ├── audit.go                        # Entrada e item da auditoria, e o ator de uma escrita
@@ -605,8 +606,7 @@ caminho do campo. Todo template roda com `missingkey=error`. Para um valor opcio
 
 #### Dados e envio
 
-O que segue vale quando os Flows enviarem por um Template (resto da spec `flows`); a renderização já
-existe e é provada pelos testes unitários. Um template enxerga só:
+Um Flow envia o Template no lote do Event (ver [Events](#events)), e um template enxerga só:
 
 ```json
 {"data": {…},
@@ -615,7 +615,11 @@ existe e é provada pelos testes unitários. Um template enxerga só:
 
 - **`.data`**: o `data` do Event, inteiro.
 - **`.recipient.attributes`** e **`.recipient.addresses`** (por rótulo,
-  `{{.recipient.addresses.email}}`): sempre presentes, mesmo vazios.
+  `{{.recipient.addresses.email}}`): sempre presentes, mesmo vazios. Os Addresses são os do
+  cadastro com os inline do `to` por cima, no rótulo que trazem. Os `attributes` são os do
+  cadastro com os inline do `to` mesclados por cima (Merge Patch: o inline vence na chave que
+  traz, e um `null` a remove), só neste envio, sem `save`: o cadastro não muda. Um membro de Group
+  vê o cadastro; um Recipient sem `external_id`, ou não cadastrado, vê só o inline.
   **`.recipient.external_id`**: só quando o Recipient tem um.
 - **Números**: um inteiro que cabe em `int64` chega como inteiro (`{{.data.id}}` com `1234567`
   sai `1234567`, `{{if .data.zero}}` com `0` é falso, `{{eq .data.n 3}}` funciona), e o resto
@@ -631,7 +635,8 @@ existe e é provada pelos testes unitários. Um template enxerga só:
 - **`required` no envio**: falta um caminho quando um segmento não existe, quando o valor é
   `null` ou quando um segmento do meio não é objeto; uma string vazia conta como presente. Se
   falta um caminho `data.*`, o Flow não envia nada e o seu run fica `blocked`; se falta um
-  `recipient.*`, só a Delivery daquele Recipient fica `skipped` com `missing_data`.
+  `recipient.*`, conferido sobre os `attributes` já mesclados, só a Delivery daquele Recipient
+  fica `skipped` com `missing_data`.
 - O worker compila cada versão uma vez por Channel e Provider e guarda o resultado em
   memória: um Channel repontado para outro Provider recompila e confere o conteúdo de novo.
 
@@ -758,9 +763,19 @@ O worker **expande** o Event, sem chamar Provider:
 Os Flow runs aparecem no `GET` do `Location` (ver [Consulta do histórico](#consulta-do-histórico)):
 um `expanded` com o número de Recipients emitidos, ou um `blocked` com `missing_data` e os
 caminhos que faltaram. Numa reexpansão, um `blocked` passa a `expanded` (por exemplo, depois de
-um `PUT` no Template sem o caminho), e um `expanded` não muda. O envio dos lotes (o handler do
-`flow_batch`) chega com o último ticket da spec [`flows`](docs/specs/flows.md); até lá, os lotes
-vão para a dead-letter com `unknown_type`.
+um `PUT` no Template sem o caminho), e um `expanded` não muda.
+
+Cada lote passa pelo mesmo caminho de uma Direct message (Attempts, retry, rate limit,
+adiamento e desfecho) e volta para a fila de onde veio. Para cada Recipient × Channel da versão
+do Template congelada, o worker confere o Flow pelo id interno, lê o Channel e os Recipients
+do lote (Addresses e `attributes`) e renderiza só a Delivery que vai sair agora: uma adiada
+pelo rate limit não é renderizada. A Delivery guarda o Flow e a versão do Template (`flow` e
+`template` na [Consulta do histórico](#consulta-do-histórico)), e o seu id inclui o id interno
+do Flow, então uma reexpansão com páginas deslocadas não envia de novo a quem já recebeu.
+**Apagar o Flow** termina as Deliveries que os lotes na fila ainda não enviaram em `skipped`
+com `flow_deleted`, sem ler Channel nem Recipient; um Flow recriado com a mesma `key` tem
+outro id e não ressuscita os lotes do antigo. Um lote não tem o teto de 1 MiB (até cerca de
+1,3 MiB, com 1.000 Recipients e um `data` de 1 MiB).
 
 ### Direct messages
 
@@ -834,7 +849,7 @@ O worker trata cada Publication assim:
 | `x-dispatcher-reason` | Quando |
 |---|---|
 | `malformed` | o corpo não é um objeto JSON |
-| `too_large` | acima de 1 MiB |
+| `too_large` | acima de 1 MiB, numa Direct message ou num Event (o lote interno de um Flow não tem teto) |
 | `unsupported_version` | `version` ausente ou diferente de 2 (uma mensagem v1, por exemplo) |
 | `unknown_type` | `type` ausente ou fora dos tratados |
 | `invalid` | a validação do envelope falhou |
@@ -868,6 +883,9 @@ aparece depois que o worker consome a mensagem.
 | `failed` `provider_rejected` | erro permanente do Provider (no Resend, um 4xx fora o 409 e o 429, inclusive chave errada) |
 | `retrying` | erro transitório ou rate limit (no Resend, 409 de outra chamada em andamento com o mesmo `Idempotency-Key`, 429, 5xx, rede, timeout) com Attempts restantes: a Publication volta pela fila e a Delivery é tentada de novo |
 | `failed` `attempts_exhausted` | o mesmo erro na última Attempt, ou uma Delivery achada na volta com as Attempts já gastas |
+| `skipped` `flow_deleted` | só num Flow: o Flow foi apagado antes de o lote enviar a Delivery |
+| `skipped` `missing_data` | só num Flow: falta um caminho `recipient.*` do `required` do Template |
+| `failed` `render_failed` | só num Flow: o Template não renderiza com os dados do Recipient (chave ausente, mais de 1 MiB num campo); sem Attempt |
 
 **Retry.** Cada Delivery tem até 8 Attempts, ou menos se o Provider declarar um máximo menor
 (o Resend e o `fake` ficam nas 8). Uma Delivery que foi para `retrying` (log `info`
@@ -941,8 +959,9 @@ curl -H "Authorization: Bearer $project_key" "localhost:8080/v1/deliveries/$deli
   Event (`null` na Direct message), e os `flow_runs` vêm por `flow` asc (`[]` na Direct message e
   no Event sem Flow); `reason` e `missing` só no `blocked`, `recipient_count` só no `expanded`;
 - `GET /v1/publications/{id}/deliveries`: a página das Deliveries, por `id`, cada uma `{id,
-  publication_id, occurred_at, channel, recipient: {external_id}, address, status, reason,
-  created_at, updated_at}`;
+  publication_id, occurred_at, channel, recipient: {external_id}, address, status, reason, flow,
+  template: {key, version}, created_at, updated_at}`. `flow` (a `key`) e `template` (a versão
+  congelada na expansão) vêm `null` na Direct message;
 - `GET /v1/deliveries/{id}`: a Delivery, com `attempts: [{number, started_at, duration_ms,
   result, provider, provider_message_id, http_status, provider_code, error}]` por `number`
   (`[]` numa Delivery pulada). Um campo sem valor vem `null`, e o `duration_ms` de uma
@@ -968,7 +987,8 @@ curl -H "Authorization: Bearer $project_key" "localhost:8080/v1/deliveries?from=
 `GET /v1/deliveries` devolve a página das Deliveries, por (`occurred_at`, `id`) desc, com o
 item de `GET /v1/publications/{id}/deliveries`. `from` é obrigatório e `to` vale agora por
 padrão (`from` ≤ `occurred_at` < `to`, em RFC 3339). Os filtros `status`, `reason`,
-`channel`, `recipient` (o `external_id`) e `publication` (o id) se combinam por igualdade;
+`channel`, `recipient` (o `external_id`), `publication` (o id) e `flow` (a `key` do Flow) se
+combinam por igualdade;
 não há busca pelo valor do Address. Sem `from`, com `from`/`to` fora do RFC 3339, um
 `publication` que não é UUID ou um filtro com NUL ou UTF-8 inválido: 400 `validation`.
 

@@ -155,7 +155,7 @@ Enum fechado em `internal/domain`, o mesmo valor no header `x-dispatcher-reason`
 | `reason` | Quando |
 |---|---|
 | `malformed` | o corpo não é um objeto JSON |
-| `too_large` | acima de 1 MiB |
+| `too_large` | acima de 1 MiB, só num `type` `direct_message` ou `event`: o worker lê o `type` primeiro, e o `flow_batch` de `flows` não tem teto ([`too_large` por tipo](flows.md#too_large-por-tipo)). Um corpo que não é objeto JSON continua `malformed` |
 | `unsupported_version` | `version` ausente ou diferente de 2 |
 | `unknown_type` | `type` ausente ou fora dos tratados pelo worker |
 | `invalid` | a validação estrutural falhou; os erros vão no `detail` |
@@ -172,7 +172,7 @@ O `work` ganha nesta spec o `pgxpool` e o cache de Channels de [`channels`](chan
 2. **Project**: a existência é conferida por Publication. Um Project encontrado fica num conjunto em memória sem expiração, porque no v2 Project não é apagado. Não encontrado: `dead_letter(unknown_project)`, sem cache negativo.
 3. **Janela** de `occurred_at`. Fora: `dead_letter(out_of_window)`.
 
-Toda rejeição dos passos 1 a 3 passa antes pelo registro em `rejected_publications`: o handler lê o `project` do corpo, se ele é uma string, e confere se o Project existe. Se existe, grava a rejeição pelo `Reject`. Em `malformed` e `too_large`, o corpo não é lido, e não há registro. Um `Reject` que falha devolve `retry(postgres)`. Uma reentrega depois de um `Reject` gravado pode gravar uma segunda linha, porque a tabela não deduplica. `// ponytail: rejeição repetida na reentrega; chave de deduplicação se incomodar.`
+Toda rejeição dos passos 1 a 3 passa antes pelo registro em `rejected_publications`: o handler lê o `project` do corpo, se ele é uma string, e confere se o Project existe. Se existe, grava a rejeição pelo `Reject`. Em `malformed` e `too_large`, o envelope não é lido, e não há registro. Um `Reject` que falha devolve `retry(postgres)`. Uma reentrega depois de um `Reject` gravado pode gravar uma segunda linha, porque a tabela não deduplica. `// ponytail: rejeição repetida na reentrega; chave de deduplicação se incomodar.`
 4. **Estado atual**: uma query lê, por (`id`, `occurred_at`), as Deliveries da Publication que já existem. As finais (`sent`, `failed`, `skipped`) são puladas. Se todas são finais, o handler devolve `ack` sem escrever nada.
    - **4a. `save`**: se a Publication ainda não tem nenhuma Delivery gravada, os Recipients do `to` com `save` vão para o cadastro num upsert só (ver [`recipients-groups`](recipients-groups.md#worker-a-direct-message-com-o-cadastro)). Com Delivery já gravada, o passo é pulado. O passo 1 já recusa um número de `attributes` acima do [teto](recipients-groups.md#teto-dos-números). Um resultado de merge acima do [teto de elementos](templates.md#teto-de-elementos) desfaz o `save` e rejeita a Publication como no passo 1, com o `field` `to[i].attributes` do Recipient, mais o caminho da violação (`to[2].attributes.tags`); uma recusa do jsonb que ainda escapasse rejeita a Publication como no passo 1 (`dead_letter(invalid)`, com o registro), e uma pane de Postgres devolve `retry(postgres)`.
 5. **Channels**: o cache resolve os nomes das chaves de `content` numa query só para os que faltam.
@@ -263,7 +263,7 @@ Quatro tabelas particionadas por `RANGE` diário, sem partição `DEFAULT` e sem
 - **`address`** guarda o valor usado no envio. É nulo quando a Delivery foi pulada ou falhou antes de ter Address.
 - **`error`** guarda a mensagem do Provider truncada em 1 KiB. O corpo cru da resposta não é guardado.
 - **`rejected_publications`** é particionada por `received_at`, não por `occurred_at`, porque um `occurred_at` ausente ou fora da janela é justamente um dos motivos de rejeição.
-- **Colunas de outras specs**: `flows` acrescenta o id do Flow e a versão do Template em `deliveries` e cria a tabela de Flow runs. `delivery-reports` acrescenta `delivered_at`/`bounced_at`/`complained_at`/`rejected_at`. Todas entram por migration aditiva.
+- **Colunas de outras specs**: [`flows`](flows.md#migrations) acrescenta o Flow e a versão do Template em `deliveries` e cria a tabela de Flow runs. `delivery-reports` acrescenta `delivered_at`/`bounced_at`/`complained_at`/`rejected_at`. Todas entram por migration aditiva.
 - **Dias em UTC**: os limites de partição são dias UTC, criados com `FOR VALUES FROM ('2026-12-27 00:00+00') TO ('2026-12-28 00:00+00')`, com nome `<tabela>_pYYYYMMDD`.
 
 ### O que cada Publication grava
@@ -330,7 +330,7 @@ Todas sob `/v1`, com o cursor e o formato de página de [`foundation`](foundatio
 - **Delivery**: `{id, publication_id, occurred_at, channel, recipient: {external_id}, address, status, reason, created_at, updated_at}`. Em `GET /deliveries/{id}`, mais `attempts: [{number, started_at, duration_ms, result, provider, provider_message_id, http_status, provider_code, error}]`, por `number`, `[]` numa Delivery sem Attempt.
 - **`null`**: o que a coluna guarda como nulo vem `null` no JSON, nunca omitido: `reason` (inclusive na contagem), `recipient.external_id`, `address` e, na Attempt, `provider_message_id`, `http_status`, `provider_code` e `error`. O `duration_ms` é `null` enquanto a Attempt está `sending`.
 - **`address` e o escopo**: em `GET /publications/{id}/deliveries` e `GET /deliveries/{id}`, o `address` vem `null` para uma chave que não cobre `manage` (a `publish`), mesmo quando a coluna tem valor: a Delivery pode guardar o Address do cadastro, que a `publish` não lê ([`recipients-groups`](recipients-groups.md#worker-a-direct-message-com-o-cadastro)). Vale também para o Address inline. A `manage` e a `admin` veem o valor. O `reason` continua visível, e com ele a diferença entre `recipient_not_found` e `missing_address`, aceita na mesma spec.
-- **`GET /deliveries`**: `from` obrigatório, `to` com padrão "agora", ambos sobre `occurred_at` (`from` ≤ `occurred_at` < `to`, em RFC 3339, como em `GET /audit-log`), e os filtros `status`, `reason`, `channel`, `recipient` (`external_id`) e `publication` (id). Os filtros filtram dentro de (`project`, período), por igualdade, e um valor que nada guarda dá página vazia. Um `publication` que não é UUID, ou um filtro com o caractere NUL ou UTF-8 inválido, que o `text` do Postgres nem aceita, responde 400 `validation`. O item é o da Delivery, sem as Attempts. Não há busca pelo valor do Address. O filtro `flow` chega com `flows`.
+- **`GET /deliveries`**: `from` obrigatório, `to` com padrão "agora", ambos sobre `occurred_at` (`from` ≤ `occurred_at` < `to`, em RFC 3339, como em `GET /audit-log`), e os filtros `status`, `reason`, `channel`, `recipient` (`external_id`) e `publication` (id). Os filtros filtram dentro de (`project`, período), por igualdade, e um valor que nada guarda dá página vazia. Um `publication` que não é UUID, ou um filtro com o caractere NUL ou UTF-8 inválido, que o `text` do Postgres nem aceita, responde 400 `validation`. O item é o da Delivery, sem as Attempts. Não há busca pelo valor do Address. O filtro `flow` (a `key` do Flow) é o de [`flows`](flows.md#consulta).
 - **`GET /rejected-publications`**: `from` obrigatório e `to`, sobre `received_at` (`from` ≤ `received_at` < `to`, em RFC 3339, como em `GET /audit-log`), sem outros filtros. Item: `{id, received_at, publication_id, reason, errors}`. `publication_id` é `null` quando o `id` não veio, e `errors` é `null` fora de `invalid`. O port só de leitura é o `ports.HistoryReader`, e "`publish`, `manage`" vale para qualquer Project key (o `admin` cobre os dois).
 - Sem `from` onde ele é obrigatório: 400.
 
@@ -388,7 +388,6 @@ Saem `RESEND_API_KEY` e `EMAIL_FROM`. As variáveis do teste do Resend (`RESEND_
 
 | O quê | Spec dona |
 |---|---|
-| `type: event`, `POST /v1/events`, `flow_batch`, Flow runs, fila `bulk`, filtro `flow` e colunas de Flow e Template em `deliveries` | `flows` |
 | `delivery_report`, colunas `*_at` e a referência opaca no `Send` | `delivery-reports` |
 | Adapter Redis Streams de `Consumer` e `Publisher` | `redis-broker` |
 

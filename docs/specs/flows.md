@@ -1,6 +1,6 @@
 # Spec: flows
 
-Status: planejada
+Status: implementada
 
 Décima das 12 specs do v2, depois de [`recipients-groups`](recipients-groups.md) e [`templates`](templates.md). Ela liga o Template ao envio:
 - o **Event** na fila e em `POST /v1/events`, com `Idempotency-Key`;
@@ -32,7 +32,7 @@ O épico começa depois dos épicos de `recipients-groups` e `templates`. São q
 3. **Event e expansão**, bloqueado pelo 1 e pelo 2: o envelope `event`, `POST /v1/events` com `Idempotency-Key`, o teto no `data`, o handler da expansão, a tabela de Flow runs, a métrica `dispatcher_flow_runs_total` e os Flow runs na consulta.
 4. **`flow_batch`**, bloqueado pelo 3: o handler do lote, as colunas de Flow e Template em `deliveries`, o filtro `flow` e o teste ponta a ponta.
 
-Se o gate de [`benchmark`](benchmark.md#constantes-e-atalhos-que-o-benchmark-decide) for reprovado pelo Postgres, a issue do plano B que ele abre também bloqueia este épico. O 1 e o 2 são independentes entre si. Entre o 3 e o 4, o `flow_batch` emitido vai para a dead-letter com `unknown_type`. Isso só acontece na branch de integração `spec/flows`, que entra na `main` inteira. Cada ticket atualiza as docs que muda (ver [Docs que mudam junto](#docs-que-mudam-junto)).
+O 1 e o 2 são independentes entre si. Entre o 3 e o 4, o `flow_batch` emitido vai para a dead-letter com `unknown_type`. Isso só acontece na branch de integração `spec/flows`, que entra na `main` inteira. Cada ticket atualiza as docs que muda (ver [Docs que mudam junto](#docs-que-mudam-junto)).
 
 ## Event
 
@@ -240,7 +240,7 @@ Objeto interno da fila, fora do contrato público. Quem pode forjá-lo já está
 
 ### `too_large` por tipo
 
-Em [`direct-message`](direct-message.md#motivos-de-dead-letter), o `too_large` vem antes de ler o corpo. Até o ticket 4, isso segue assim, e na branch de integração um lote acima de 1 MiB vai para a dead-letter com `too_large`, não com `unknown_type`. Com o ticket 4, o worker lê o `type` primeiro, e o teto de 1 MiB vale só para `direct_message` e `event`. Um corpo que não é objeto JSON continua `malformed`, e o `too_large` continua sem linha em `rejected_publications`.
+O worker lê o `type` primeiro, e o teto de 1 MiB de [`direct-message`](direct-message.md#motivos-de-dead-letter) vale só para `direct_message` e `event`. Um corpo que não é objeto JSON continua `malformed`, e o `too_large` continua sem linha em `rejected_publications`, porque o envelope não é lido. Até o ticket 4, o `too_large` vinha antes de ler o corpo, e na branch de integração um lote acima de 1 MiB ia para a dead-letter com `too_large`.
 
 ## Worker: o `flow_batch`
 

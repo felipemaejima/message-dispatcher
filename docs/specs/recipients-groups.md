@@ -185,7 +185,7 @@ A lista vai ordenada por `external_id`, então duas chamadas concorrentes travam
 ### Ports
 
 Em `internal/ports`, implementados em `internal/providers/postgres/`:
-- **`Recipients`**: criar, ler, listar, `Patch` e apagar (as escritas com a entrada de auditoria), `Save` e a leitura de Addresses de vários `external_id` de um Project, numa query (o passo 5a);
+- **`Recipients`**: criar, ler, listar, `Patch` e apagar (as escritas com a entrada de auditoria), `Save` e a leitura dos Addresses e dos `attributes` de vários `external_id` de um Project, numa query (o passo 5a, e o passo 5 do [`flow_batch`](flows.md#worker-o-flow_batch) de `flows`, que usa os `attributes` nos dados do template);
 - **`Groups`**: criar, ler, listar e apagar, adicionar e remover membros (com a entrada de auditoria), listar membros e a página da audiência dos Groups de um Flow, num snapshot só (a query de [Audiência](flows.md#audiência) de `flows`).
 
 Os fakes em memória dos testes unitários fazem as vezes da segunda implementação.
@@ -237,7 +237,6 @@ Nenhuma variável nova.
 
 | O quê | Spec dona |
 |---|---|
-| A leitura de `.recipient.attributes` e `.recipient.addresses` no lote, para os [Dados do template](templates.md#dados-do-template), e o `missing_data` | `flows` |
 | Como o S4 cadastra os 100k Recipients antes dos membros do Group | `benchmark` |
 
 Fora do v2: opt-out e preferências do Recipient, segmento por regra, contagem de membros, filtro ou busca na listagem de Recipients, rota de criação de Recipients em lote (o caminho em lote é o `save`), vários device tokens por rótulo (push) e um teto de tamanho próprio para `attributes`.

@@ -233,7 +233,7 @@ Sem `from` e `to`, a janela são todas as amostras; sem `secs`, a duração é o
 
 ### S3 e S4 (ticket 6)
 
-Bloqueado pelo épico de `flows`. A forma do Event, do Flow e do `flow_batch` vem da spec `flows`, e o ticket a segue.
+Bloqueado pelo épico de `flows`. A forma do [Event](flows.md#na-fila), do [Flow](flows.md#flow) e do [`flow_batch`](flows.md#flow_batch) é a de `flows`, e a do Group, a de [`recipients-groups`](recipients-groups.md#group); o ticket a segue.
 - **S3**: pré-carga de Events com `to` de 1 a 10 e sem Group, pela fila direta, para um Flow com um Channel `fake`. Mede o teto em Deliveries/s contra o S1. É o custo do salto extra de broker do `flow_batch`.
 - **S4**:
   - o `setup()` cadastra um Group de 100k membros pela rota de membros em lote, com o `setupTimeout` do k6 aumentado. Um Event para ele é drenado, e o S4 mede a vazão do fan-out;
@@ -296,7 +296,6 @@ Sem mudança no `GLOSSARY.md`, nos ADRs, no `.env.example`, no `payload.json` ne
 | O quê | Dono |
 |---|---|
 | O plano B do histórico, se o gate o acionar | issue aberta pelo ticket 2 |
-| A forma do Event, do Flow, do Group e do `flow_batch` usada no S3 e no S4 | `flows` e `recipients-groups` |
 | A rota de webhook e a assinatura que o gerador do S10 usa | `delivery-reports` |
 | O adapter Redis e a env var que troca o broker | `redis-broker` |
 

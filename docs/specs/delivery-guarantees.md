@@ -144,6 +144,7 @@ O adiamento não pode gastar Attempt, e `direct-message` grava a Attempt `sendin
 11. **Desfecho** pela [precedência](#port-consumer).
 
 - **Sempre há progresso**: a ordem do `to` adia a cauda, então cada volta envia ao menos a primeira Delivery do Channel, a não ser que outras Publications já tenham reservado os próximos 5 s do bucket.
+- **O `flow_batch` de `flows`** passa pela mesma ordem e pelo mesmo desfecho, com a renderização entre a reserva e a primeira transação ([`flows`](flows.md#ordem-1)).
 - O adiamento não gera linha no histórico. Ele aparece como `deferred` nas [métricas do `Consumer`](telemetry.md#consumer) e num log `warn` com `project` e `channel`, um por Channel adiado em cada volta.
 - **Cancelar da última para a primeira**: o `Cancel` do `x/time/rate` não devolve os tokens que outras reservas marcaram depois da cancelada. Por isso, quando a primeira transação falha, as reservas da Publication são canceladas na ordem inversa, e a volta seguinte acha o bucket como estava, menos o token de uma reserva cujo horário já passou: o `Cancel` não devolve esse token. É o caso da primeira reserva quando ela era de espera zero e o relógio andou até a falha; a volta seguinte espera então um intervalo a mais.
 - **SIGTERM durante a espera**: a goroutine do Channel para de esperar e não chama o `Send`, como em qualquer Delivery ainda não chamada. As reservas dos envios que não acontecem são canceladas da última para a primeira, como na falha da primeira transação.
@@ -274,7 +275,6 @@ Sem mudança no `GLOSSARY.md`, no `.env.example` nem no `payload.json`: não há
 | O quê | Spec dona |
 |---|---|
 | Cenários S5, S6 e S7, calibração do prefetch e do semáforo, recalibração do teto de 5 s | [`benchmark`](benchmark.md) |
-| `flow_batch` com o mesmo desfecho | `flows` |
 | `delivery_report` com `ack` ou `retry(postgres)` | `delivery-reports` |
 | Adapter Redis Streams: atraso por sorted set calculado de `n`, reclaim e dead-letter | `redis-broker` |
 
