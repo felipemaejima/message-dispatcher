@@ -19,11 +19,12 @@ import (
 
 // Template is a version of a Template, as the API reads it: CreatedAt is the
 // version's. Content maps each Channel's name to its content, field to source.
+// A listing leaves Required and Content nil.
 type Template struct {
 	Project   string                       `json:"-"`
 	Key       string                       `json:"key"`
 	Version   int                          `json:"version"`
-	Required  []string                     `json:"required"` // never nil
+	Required  []string                     `json:"required"` // never nil in a version read whole
 	Content   map[string]map[string]string `json:"content"`
 	CreatedAt time.Time                    `json:"created_at"`
 }
@@ -46,16 +47,22 @@ type TemplateRef struct {
 var requiredPath = regexp.MustCompile(`^(?:data(?:\.[^.\x00]+)+|recipient\.external_id|recipient\.attributes(?:\.[^.\x00]+)+|recipient\.addresses\.[a-z][a-z0-9_]{0,63})$`)
 
 // CheckRequired returns, as required[i], each path out of the rule (pattern)
-// and each repetition of an earlier one (unique); nil when none is.
+// and each repetition of an earlier one (unique); nil when none is. Over
+// MaxItems paths, it is required max alone.
 func CheckRequired(required []string) FieldErrors {
+	if len(required) > MaxItems {
+		return FieldErrors{{Field: "required", Rule: "max"}}
+	}
 	var errs FieldErrors
+	seen := make(map[string]bool, len(required))
 	for i, path := range required {
 		switch {
 		case !requiredPath.MatchString(path):
 			errs = append(errs, FieldError{Field: fmt.Sprintf("required[%d]", i), Rule: "pattern"})
-		case slices.Contains(required[:i], path):
+		case seen[path]:
 			errs = append(errs, FieldError{Field: fmt.Sprintf("required[%d]", i), Rule: "unique"})
 		}
+		seen[path] = true
 	}
 	return errs
 }
@@ -106,7 +113,9 @@ func CompileContent(content map[string]string, fields []Field) (CompiledContent,
 }
 
 // compileField runs the structural rules on the author's source, then compiles
-// what is executed: for html, the source with the Outlook lids swapped.
+// what is executed: for html, the source with the Outlook lids swapped. The
+// rules parse it with text/template, as html/template does: it adds nothing
+// before the first execution.
 func compileField(f Field, source string) (interface{ Execute(io.Writer, any) error }, *FieldError) {
 	broken := func(rule string, err error) *FieldError {
 		e := FieldError{Field: f.Name, Rule: rule}
@@ -118,31 +127,24 @@ func compileField(f Field, source string) (interface{ Execute(io.Writer, any) er
 	if len(source) > MaxTemplateSource {
 		return nil, broken("too_large", nil)
 	}
-	if f.Kind != KindHTML {
-		t, err := texttemplate.New(f.Name).Option("missingkey=error").Parse(source)
-		if err != nil {
-			return nil, broken("syntax", err)
-		}
-		if len(t.Templates()) > 1 || forbidden(t.Tree.Root, 0) {
-			return nil, broken("forbidden", nil)
-		}
-		t.Funcs(texttemplate.FuncMap{rangeFunc: rangeGuard})
-		guardRanges(t.Tree, t.Tree.Root)
-		return t, nil
-	}
-	original, err := htmltemplate.New(f.Name).Option("missingkey=error").Parse(source)
+	original, err := texttemplate.New(f.Name).Option("missingkey=error").Parse(source)
 	if err != nil {
 		return nil, broken("syntax", err)
 	}
-	if len(original.Templates()) > 1 || forbidden(original.Tree.Root, 0) {
+	if len(original.Templates()) > 1 || forbidden(original.Tree.Root) {
 		return nil, broken("forbidden", nil)
+	}
+	if f.Kind != KindHTML {
+		original.Funcs(texttemplate.FuncMap{rangeFunc: rangeGuard})
+		guardRanges(original.Tree)
+		return original, nil
 	}
 	t, err := htmltemplate.New(f.Name).Option("missingkey=error").Funcs(htmltemplate.FuncMap{lidFunc: lid, rangeFunc: rangeGuard}).
 		Parse(withLids(source, original.Tree.Root))
 	if err != nil {
 		return nil, broken("syntax", err)
 	}
-	guardRanges(t.Tree, t.Tree.Root) // before the first execution, which escapes the tree
+	guardRanges(t.Tree) // before the first execution, which escapes the tree
 	// html/template only escapes on the first execution; any other error (a key
 	// the empty data lacks) is not the author's.
 	var escape *htmltemplate.Error
@@ -152,34 +154,90 @@ func compileField(f Field, source string) (interface{ Execute(io.Writer, any) er
 	return t, nil
 }
 
-// forbidden says whether the tree under n holds what the content may not:
-// template, call, a range over anything but a chain of fields, or more than
-// MaxRangeNesting ranges nested; ranges is the nesting at n.
-func forbidden(n parse.Node, ranges int) bool {
-	any := func(nodes ...parse.Node) bool {
-		return slices.ContainsFunc(nodes, func(n parse.Node) bool { return forbidden(n, ranges) })
+// walk calls visit on n and, while visit returns true, on each node under it,
+// depth first in source order, with the number of range bodies around the
+// node: the else of a range is outside its body.
+func walk(n parse.Node, ranges int, visit func(n parse.Node, ranges int) bool) {
+	if l, ok := n.(*parse.ListNode); ok && l == nil { // a missing else
+		return
 	}
+	if !visit(n, ranges) {
+		return
+	}
+	var branch *parse.BranchNode
+	body := ranges
 	switch n := n.(type) {
 	case *parse.ListNode:
-		return n != nil && any(n.Nodes...)
+		for _, c := range n.Nodes {
+			walk(c, ranges, visit)
+		}
 	case *parse.ActionNode:
-		return forbidden(n.Pipe, ranges)
+		walk(n.Pipe, ranges, visit)
 	case *parse.PipeNode:
-		return n != nil && slices.ContainsFunc(n.Cmds, func(c *parse.CommandNode) bool { return any(c.Args...) })
+		for _, c := range n.Cmds {
+			for _, a := range c.Args {
+				walk(a, ranges, visit)
+			}
+		}
 	case *parse.ChainNode:
-		return forbidden(n.Node, ranges)
-	case *parse.IdentifierNode:
-		return n.Ident == "call"
-	case *parse.TemplateNode:
-		return true
+		walk(n.Node, ranges, visit)
 	case *parse.IfNode:
-		return any(n.Pipe, n.List, n.ElseList)
+		branch = &n.BranchNode
 	case *parse.WithNode:
-		return any(n.Pipe, n.List, n.ElseList)
+		branch = &n.BranchNode
 	case *parse.RangeNode:
-		return ranges == MaxRangeNesting || !fieldChain(n.Pipe) || forbidden(n.List, ranges+1) || forbidden(n.ElseList, ranges)
+		branch, body = &n.BranchNode, ranges+1
 	}
-	return false
+	if branch != nil {
+		walk(branch.Pipe, ranges, visit)
+		walk(branch.List, body, visit)
+		walk(branch.ElseList, ranges, visit)
+	}
+}
+
+// forbidden says whether the tree under root holds what the content may not:
+// template, call, a range over anything but a chain of fields, or more range
+// runs than MaxItems^MaxRangeNesting (see runs): a nested pair, or MaxItems
+// ranges side by side.
+func forbidden(root *parse.ListNode) bool {
+	bad := false
+	walk(root, 0, func(n parse.Node, ranges int) bool {
+		switch n := n.(type) {
+		case *parse.IdentifierNode:
+			bad = bad || n.Ident == "call"
+		case *parse.TemplateNode:
+			bad = true
+		case *parse.RangeNode:
+			// deeper, one body alone runs past the budget, and runs would overflow
+			bad = bad || ranges == MaxRangeNesting || !fieldChain(n.Pipe)
+		}
+		return true
+	})
+	return bad || runs(root) > pow(MaxItems, MaxRangeNesting)
+}
+
+// runs is how many times, at most, the bodies of the innermost ranges under n
+// run, each range iterating up to MaxItems elements: a range runs its body's
+// count MaxItems times, or its else's count, which runs instead.
+// ponytail: os dois ramos de um if somam, embora só um rode; max se alguém bater no teto com eles.
+func runs(n parse.Node) int {
+	total := 0
+	walk(n, 0, func(n parse.Node, _ int) bool {
+		r, ok := n.(*parse.RangeNode)
+		if ok {
+			total += max(MaxItems*max(1, runs(r.List)), runs(r.ElseList))
+		}
+		return !ok
+	})
+	return total
+}
+
+func pow(base, exp int) int {
+	out := 1
+	for range exp {
+		out *= base
+	}
+	return out
 }
 
 // fieldChain says whether a range's pipeline is only a chain of fields: .,
@@ -212,28 +270,16 @@ func rangeGuard(v any) (any, error) {
 	return v, nil
 }
 
-// guardRanges puts rangeFunc in front of the pipeline of each range under n,
+// guardRanges puts rangeFunc in front of the pipeline of each range of tree,
 // a single field chain by the structural rules.
-func guardRanges(tree *parse.Tree, n parse.Node) {
-	switch n := n.(type) {
-	case *parse.ListNode:
-		if n != nil {
-			for _, c := range n.Nodes {
-				guardRanges(tree, c)
-			}
+func guardRanges(tree *parse.Tree) {
+	walk(tree.Root, 0, func(n parse.Node, _ int) bool {
+		if r, ok := n.(*parse.RangeNode); ok {
+			cmd := r.Pipe.Cmds[0]
+			cmd.Args = []parse.Node{parse.NewIdentifier(rangeFunc).SetTree(tree).SetPos(cmd.Args[0].Position()), cmd.Args[0]}
 		}
-	case *parse.IfNode:
-		guardRanges(tree, n.List)
-		guardRanges(tree, n.ElseList)
-	case *parse.WithNode:
-		guardRanges(tree, n.List)
-		guardRanges(tree, n.ElseList)
-	case *parse.RangeNode:
-		cmd := n.Pipe.Cmds[0]
-		cmd.Args = []parse.Node{parse.NewIdentifier(rangeFunc).SetTree(tree).SetPos(cmd.Args[0].Position()), cmd.Args[0]}
-		guardRanges(tree, n.List)
-		guardRanges(tree, n.ElseList)
-	}
+		return true
+	})
 }
 
 // outlookLid is a lid of an Outlook conditional comment: <!--[if …]>, maybe
@@ -251,31 +297,13 @@ func lid(text string) htmltemplate.HTML { return htmltemplate.HTML(text) }
 // a call that emits it as is: html/template strips every comment, and the lids
 // are what Outlook needs. What a lid wraps stays source, escaped by context.
 func withLids(source string, root *parse.ListNode) string {
-	var texts []*parse.TextNode
-	var collect func(parse.Node)
-	collect = func(n parse.Node) {
-		switch n := n.(type) {
-		case *parse.ListNode:
-			if n != nil {
-				for _, c := range n.Nodes {
-					collect(c)
-				}
-			}
-		case *parse.TextNode:
-			texts = append(texts, n)
-		case *parse.IfNode:
-			collect(n.List)
-			collect(n.ElseList)
-		case *parse.WithNode:
-			collect(n.List)
-			collect(n.ElseList)
-		case *parse.RangeNode:
-			collect(n.List)
-			collect(n.ElseList)
+	var texts []*parse.TextNode // in source order, as walk visits them
+	walk(root, 0, func(n parse.Node, _ int) bool {
+		if t, ok := n.(*parse.TextNode); ok {
+			texts = append(texts, t)
 		}
-	}
-	collect(root)
-	slices.SortFunc(texts, func(a, b *parse.TextNode) int { return int(a.Pos) - int(b.Pos) })
+		return true
+	})
 	var out strings.Builder
 	at := 0
 	for _, t := range texts {

@@ -84,7 +84,7 @@ func keys(n int) map[string]any {
 // which are the publisher's, of any size.
 func TestSystemPublishingAttributesWithOver1000ItemsInAnArrayOrObjectHasTheFirstRefusedAtItsPath(t *testing.T) {
 	kept := map[string]any{"list": items(MaxItems), "obj": keys(MaxItems), "deep": []any{map[string]any{"x": items(MaxItems)}}}
-	if got := CheckItemLimit(kept); got != nil {
+	if got := CheckItemLimit(kept, "attributes"); got != nil {
 		t.Errorf("1,000 items and keys: %v, want none", got)
 	}
 	rootOver := keys(MaxItems + 1)
@@ -93,13 +93,13 @@ func TestSystemPublishingAttributesWithOver1000ItemsInAnArrayOrObjectHasTheFirst
 		value any
 		path  string
 	}{
-		"an array":                      {items(MaxItems + 1), ""},
-		"an object":                     {keys(MaxItems + 1), ""},
-		"the object first, then within": {rootOver, ""},
-		"a nested array":                {map[string]any{"a": map[string]any{"tags": items(MaxItems + 1)}}, ".a.tags"},
-		"a nested object, by key":       {map[string]any{"b": items(MaxItems + 1), "a": []any{true, keys(MaxItems + 1)}}, ".a[1]"},
+		"an array":                      {items(MaxItems + 1), "attributes"},
+		"an object":                     {keys(MaxItems + 1), "attributes"},
+		"the object first, then within": {rootOver, "attributes"},
+		"a nested array":                {map[string]any{"a": map[string]any{"tags": items(MaxItems + 1)}}, "attributes.a.tags"},
+		"a nested object, by key":       {map[string]any{"b": items(MaxItems + 1), "a": []any{true, keys(MaxItems + 1)}}, "attributes.a[1]"},
 	} {
-		got := CheckItemLimit(c.value)
+		got := CheckItemLimit(c.value, "attributes")
 
 		if want := (FieldErrors{{Field: c.path, Rule: "too_many_items"}}); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: got %v, want %v", name, got, want)

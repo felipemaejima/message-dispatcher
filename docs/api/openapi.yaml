@@ -914,8 +914,11 @@ paths:
         estruturais. Ordem das recusas: 400 validation (key fora do pattern, rule pattern;
         content vazio ou ausente, rule min; nome de Channel fora da regra, content.<channel> com
         rule pattern; fonte com NUL, content.<channel>.<campo> com rule control; caminho do
-        required fora da regra, required[i] com rule pattern, ou repetido, rule unique; content
-        que nao e objeto ou fonte que nao e string, rule json; campo desconhecido, rule unknown),
+        required fora da regra, required[i] com rule pattern, ou repetido, rule unique; required
+        acima de 1.000 caminhos, required com rule max; null no lugar do conteudo de um Channel
+        ou de uma fonte, content.<channel> ou content.<channel>.<campo> com rule type, sozinho;
+        content que nao e objeto ou fonte que nao e string, rule json; campo desconhecido, rule
+        unknown),
         depois 422 invalid-configuration (Channel inexistente no Project ou com Provider fora do
         registro, content.<channel> com rule unknown; a checagem declarativa, rule unknown ou
         required; as regras estruturais, rule too_large, syntax, forbidden ou escape, com as
@@ -1709,7 +1712,9 @@ components:
         Provider do Channel declara em GET /v1/providers, a fonte do template. Cada fonte tem ate
         64 KiB, compila (html/template no kind html, text/template em text e line, com
         missingkey=error), nao usa define, template, block nem call, faz range so sobre uma cadeia
-        de campos e aninha no maximo 2 range.
+        de campos e cabe no orcamento de range: cada range itera ate 1.000 elementos, e o campo
+        nao roda mais que 1.000 x 1.000 corpos (um par aninhado, ou 1.000 range lado a lado).
+        Um null no lugar do conteudo de um Channel ou de uma fonte: 400, rule type.
       propertyNames:
         pattern: "^[a-z0-9-]{1,64}$"
       additionalProperties:
@@ -1722,8 +1727,10 @@ components:
       description: |
         Caminhos que a versao exige nos dados, sem repeticao; omitido ou null vale []. Formas:
         data.<k>(.<k>)*, recipient.external_id, recipient.attributes.<k>(.<k>)* e
-        recipient.addresses.<rotulo>, com cada <k> nao vazio, sem ponto e sem NUL.
+        recipient.addresses.<rotulo>, com cada <k> nao vazio, sem ponto e sem NUL. Acima de
+        1.000 caminhos: 400, required com rule max.
       uniqueItems: true
+      maxItems: 1000
       items:
         type: string
     Template:

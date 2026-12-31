@@ -47,9 +47,7 @@ func (s *Recipients) Create(ctx context.Context, actor domain.Key, externalID st
 	if out := attributesOutOfRule(attributes); out != nil {
 		broken = append(broken, out...)
 	} else {
-		for _, e := range domain.CheckItemLimit(attributes) {
-			broken = append(broken, domain.FieldError{Field: "attributes" + e.Field, Rule: e.Rule})
-		}
+		broken = append(broken, domain.CheckItemLimit(attributes, "attributes")...)
 	}
 	if broken != nil {
 		return domain.RegisteredRecipient{}, broken

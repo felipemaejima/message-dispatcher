@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -56,7 +57,10 @@ func TestProjectRegisteringATemplateTheEngineRefusesSeesTheFieldAndTheRule(t *te
 		`{{$n := 5}}{{range $n}}x{{end}}`:                  "forbidden",
 		`{{range $}}x{{end}}`:                              "forbidden",
 		`{{range (index .data "x")}}x{{end}}`:              "forbidden",
-		`{{range .data.a}}{{range .b}}{{range .c}}x{{end}}{{end}}{{end}}`: "forbidden",
+		`{{range .data.a}}{{range .b}}{{range .c}}x{{end}}{{end}}{{end}}`:     "forbidden",
+		strings.Repeat(`{{range .data.a}}{{range .data.a}}{{end}}{{end}}`, 3): "forbidden", // 3 × 1.000 × 1.000 iterations
+		strings.Repeat(`{{range .data.a}}{{end}}`, MaxItems+1):                "forbidden",
+		`{{range .data.a}}{{range .b}}{{end}}{{range .c}}{{end}}{{end}}`:      "forbidden",
 	} {
 		for _, field := range []string{"html", "text"} {
 			content := map[string]string{"subject": "s", "html": "h", field: source}
@@ -94,6 +98,7 @@ func TestProjectRegisteringNestedRangesAndOptionalValuesWithinTheRulesPasses(t *
 		`{{with index .data "x"}}{{.}}{{end}}`,
 		`{{range .data.a}}{{else}}{{range .data.b}}{{range .c}}x{{end}}{{end}}{{end}}`,
 		`{{if eq (len .data.a) 3}}{{printf "%.2f" .data.price}}{{end}}`,
+		strings.Repeat(`{{range .data.a}}{{end}}`, MaxItems), // 1.000 × 1.000 iterations, as a nested pair
 		strings.Repeat("a", 64<<10),
 	} {
 		for _, field := range []string{"html", "text"} {
@@ -165,6 +170,21 @@ func TestProjectDeclaringTheDataATemplateRequiresSeesEachPathOutOfTheRuleOrRepea
 		{"required[10]", "pattern"}, {"required[11]", "pattern"}, {"required[12]", "pattern"}, {"required[13]", "pattern"}, {"required[14]", "pattern"}}
 	if !reflect.DeepEqual(rules(got), want) {
 		t.Errorf("got %v, want %v", rules(got), want)
+	}
+}
+
+func TestProjectDeclaringMoreThanAThousandRequiredPathsSeesOneMaxError(t *testing.T) {
+	paths := make([]string, MaxItems+1)
+	for i := range paths {
+		paths[i] = "data.k" + strconv.Itoa(i)
+	}
+
+	if got := CheckRequired(paths[:MaxItems]); got != nil {
+		t.Errorf("a thousand: got %v, want none", rules(got))
+	}
+	paths[0] = "order_id" // out of the rule, but past the cap no path is checked
+	if got := rules(CheckRequired(paths)); !reflect.DeepEqual(got, [][2]string{{"required", "max"}}) {
+		t.Errorf("a thousand and one: got %v, want required max", got)
 	}
 }
 

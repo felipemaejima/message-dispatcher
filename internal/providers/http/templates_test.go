@@ -179,13 +179,16 @@ func TestIntegratedSystemWithAPublishKeyCannotReachTheTemplates(t *testing.T) {
 
 func TestIntegratedSystemSendingATemplateOutOfShapeGets400ListingEachFieldAndNothingStored(t *testing.T) {
 	for body, want := range map[string][]string{
-		`{"key": "Welcome", "content": {"email": {"subject": "s", "html": "h"}}}`:             {"key pattern"},
-		`{"key": "welcome", "content": {}}`:                                                   {"content min"},
-		`{"key": "welcome"}`:                                                                  {"content min"},
-		`{"key": "welcome", "content": {"E-mail": {"subject": "s"}}}`:                         {"content.E-mail pattern"},
-		`{"key": "welcome", "content": {"email": {"subject": "s", "html": "a\u0000b"}}}`:      {"content.email.html control"},
-		`{"key": "welcome", "content": {"email": {"subject": 1}}}`:                            {"<nil> json"},
-		`{"key": "welcome", "content": ["email"]}`:                                            {"<nil> json"},
+		`{"key": "Welcome", "content": {"email": {"subject": "s", "html": "h"}}}`:        {"key pattern"},
+		`{"key": "welcome", "content": {}}`:                                              {"content min"},
+		`{"key": "welcome"}`:                                                             {"content min"},
+		`{"key": "welcome", "content": {"E-mail": {"subject": "s"}}}`:                    {"content.E-mail pattern"},
+		`{"key": "welcome", "content": {"email": {"subject": "s", "html": "a\u0000b"}}}`: {"content.email.html control"},
+		`{"key": "welcome", "content": {"email": {"subject": 1}}}`:                       {"<nil> json"},
+		`{"key": "welcome", "content": ["email"]}`:                                       {"<nil> json"},
+		`{"key": "welcome", "content": {"email": null}}`:                                 {"content.email type"},
+		`{"key": "welcome", "content": {"email": {"subject": null, "html": "h", "text": null}}}`: {
+			"content.email.subject type", "content.email.text type"},
 		`{"key": "welcome", "content": {"email": {"subject": "s", "html": "h"}}, "extra": 1}`: {"<nil> unknown"},
 		`{"key": "welcome", "content": {"email": {"subject": "s", "html": "h"}}, "required": ["order_id", "data.", "recipient.addresses.E-mail", "data.a", "data.a"]}`: {
 			"required[0] pattern", "required[1] pattern", "required[2] pattern", "required[4] unique"},
@@ -225,6 +228,7 @@ func TestIntegratedSystemSendingContentTheConfigurationRefusesGets422WithEachFie
 		`{"key": "welcome", "content": {"sms": {"text": "t"}}}`:  {"content.sms unknown"},
 		`{"key": "welcome", "content": {"gone": {"text": "t"}}}`: {"content.gone unknown"},
 		email(`"subject": "s", "html": "h", "body": "b"`):        {"content.email.body unknown"},
+		email(`"subject": "s", "html": "h", "": "x"`):            {"content.email. unknown"},
 		email(`"html": "h"`):                                                    {"content.email.subject required"},
 		html(strings.Repeat("a", 64<<10+1)):                                     {"content.email.html too_large"},
 		html(`{{define \"x\"}}x{{end}}`):                                        {"content.email.html forbidden"},
@@ -234,6 +238,7 @@ func TestIntegratedSystemSendingContentTheConfigurationRefusesGets422WithEachFie
 		html(`{{range 10}}x{{end}}`):                                            {"content.email.html forbidden"},
 		html(`{{$n := 5}}{{range $n}}x{{end}}`):                                 {"content.email.html forbidden"},
 		html(`{{range .data.a}}{{range .b}}{{range .c}}x{{end}}{{end}}{{end}}`): {"content.email.html forbidden"},
+		html(strings.Repeat(`{{range .data.a}}{{range .b}}x{{end}}{{end}}`, 3)): {"content.email.html forbidden"},
 		html(`{{lower .data.name}}`):                                            {"content.email.html syntax"},
 		html(`<a href=\"{{.data.u}}`):                                           {"content.email.html escape"},
 	} {

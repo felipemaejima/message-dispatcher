@@ -88,12 +88,12 @@ const MaxItems = 1000
 
 // CheckItemLimit is the first array or object of v, JSON as encoding/json
 // decodes it into any, over MaxItems, depth first and by key, with the rule
-// too_many_items, or nil. Field is the path relative to v, to be appended to
-// its own: "" for v itself, then .key and [i] (.tags[3]). Only the first, for
-// each path repeats the keys above it, which are the publisher's, of any size.
-func CheckItemLimit(v any) FieldErrors {
+// too_many_items, or nil. Field is the path at, v's own, followed by the path
+// within v: .key and [i] (attributes.tags[3]). Only the first, for each path
+// repeats the keys above it, which are the publisher's, of any size.
+func CheckItemLimit(v any, at string) FieldErrors {
 	if path, over := firstOverLimit(v); over {
-		return FieldErrors{{Field: path, Rule: "too_many_items"}}
+		return FieldErrors{{Field: at + path, Rule: "too_many_items"}}
 	}
 	return nil
 }
@@ -214,8 +214,7 @@ func (r RegisteredRecipient) Patched(patch RecipientPatch, at time.Time) (Regist
 	}
 	if patch.Attributes != nil {
 		out.Attributes = mergeField(r.Attributes, *patch.Attributes)
-		if over := CheckItemLimit(out.Attributes); over != nil {
-			over[0].Field = "attributes" + over[0].Field
+		if over := CheckItemLimit(out.Attributes, "attributes"); over != nil {
 			return r, false, over
 		}
 	}
