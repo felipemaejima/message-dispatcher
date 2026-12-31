@@ -224,3 +224,45 @@ func TestPartitionJobTickFailingMidBatchesKeepsWhatItDeletedAndTheNextTickFinish
 		t.Errorf("sobraram %d vivas, quer 500", live)
 	}
 }
+
+func TestReplicaBootingDoesNotWaitForAnotherReplicasTickStillDeletingKeys(t *testing.T) {
+	_, pool := idempotencyKeysOn(t)
+	ctx := context.Background()
+	now := time.Now()
+	insertKeys(t, pool, "stale", 1, now.Add(-25*time.Hour))
+	// A transaction holding the stale key stalls the tick inside its batches.
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("erro abrindo a transação: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM idempotency_keys FOR UPDATE`); err != nil {
+		t.Fatalf("erro travando a chave: %v", err)
+	}
+	type result struct {
+		deleted int
+		err     error
+	}
+	tick := make(chan result)
+	go func() {
+		_, _, deleted, err := RunPartitionJob(ctx, pool, 2, now, false)
+		tick <- result{deleted, err}
+	}()
+	for waiting := 0; waiting == 0; time.Sleep(10 * time.Millisecond) {
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting); err != nil {
+			t.Fatalf("erro olhando o tick: %v", err)
+		}
+	}
+
+	boot, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	_, _, _, err = RunPartitionJob(boot, pool, 2, now, true)
+
+	if err != nil {
+		t.Errorf("o boot esperou o tick apagando: %v", err)
+	}
+	tx.Rollback(ctx)
+	if r := <-tick; r.err != nil || r.deleted != 1 {
+		t.Errorf("o tick apagou %d (%v), quer 1", r.deleted, r.err)
+	}
+}
