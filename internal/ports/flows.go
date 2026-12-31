@@ -31,4 +31,8 @@ type Flows interface {
 	// fills with the Flow deleted, together or neither, and returns
 	// ErrNotFound when there is none.
 	DeleteFlow(ctx context.Context, project, key string, audit domain.AuditEntry) error
+	// EventFlows returns, in one query, the Flows of project whose event is
+	// name, each with the current version of its Template and the keys of its
+	// Groups in byte order, by key.
+	EventFlows(ctx context.Context, project, name string) ([]domain.TriggeredFlow, error)
 }

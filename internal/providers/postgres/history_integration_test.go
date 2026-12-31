@@ -365,8 +365,8 @@ func TestReplicasBootingCreateEachPartitionOfTheWindowOnce(t *testing.T) {
 	created, _, _, err := RunPartitionJob(ctx, pool, 2, now, true)
 	again, _, _, errAgain := RunPartitionJob(ctx, pool, 2, now, true)
 
-	if err != nil || errAgain != nil || created != 4*(2+1+8) || again != 0 {
-		t.Errorf("criou %d e depois %d (%v, %v), quer 44 e 0", created, again, err, errAgain)
+	if err != nil || errAgain != nil || created != 5*(2+1+8) || again != 0 {
+		t.Errorf("criou %d e depois %d (%v, %v), quer 55 e 0", created, again, err, errAgain)
 	}
 	// today + 8: one day past the 7 accepted, for the hour after midnight UTC.
 	if names := partitionsOf(t, pool, "deliveries"); len(names) != 11 || names[0] != "deliveries_p20261226" || names[10] != "deliveries_p20270105" {
@@ -394,8 +394,8 @@ func TestHourlyTickDropsOnlyThePartitionsBeforeTheRetentionWindow(t *testing.T) 
 
 	created, dropped, _, err := RunPartitionJob(ctx, pool, 2, boot.AddDate(0, 0, 3), false) // window 2026-12-21 to 2026-12-31
 
-	if err != nil || created != 4*3 || dropped != 4*6 {
-		t.Errorf("criou %d e apagou %d (%v), quer 12 e 24", created, dropped, err)
+	if err != nil || created != 5*3 || dropped != 5*6 {
+		t.Errorf("criou %d e apagou %d (%v), quer 15 e 30", created, dropped, err)
 	}
 	for _, table := range historyTables {
 		names := partitionsOf(t, pool, table)
@@ -464,8 +464,8 @@ func TestHourlyTickGivesUpCreatingWhileAQueryHoldsTheTableAndTheNextOneCreates(t
 	}
 	query.Rollback(ctx)
 	created, dropped, _, err = RunPartitionJob(ctx, pool, 2, boot.AddDate(0, 0, 1), false)
-	if names := partitionsOf(t, pool, "deliveries"); err != nil || created != 3 || dropped != 4 || names[0] != "deliveries_p20261219" || names[10] != "deliveries_p20261229" {
-		t.Errorf("no tick seguinte criou %d e apagou %d (%v), partições %v, quer 3, 4 e de deliveries_p20261219 a deliveries_p20261229", created, dropped, err, names)
+	if names := partitionsOf(t, pool, "deliveries"); err != nil || created != 4 || dropped != 5 || names[0] != "deliveries_p20261219" || names[10] != "deliveries_p20261229" {
+		t.Errorf("no tick seguinte criou %d e apagou %d (%v), partições %v, quer 4, 5 e de deliveries_p20261219 a deliveries_p20261229", created, dropped, err, names)
 	}
 }
 
@@ -530,5 +530,54 @@ func TestSystemPublishingAFieldNameWithANULStillGetsTheRejectionRecorded(t *test
 
 	if err != nil || count(t, pool, "rejected_publications") != 1 {
 		t.Errorf("erro %v, quer a rejeição gravada", err)
+	}
+}
+
+func TestAFlowRunMovesFromBlockedToExpandedButNeverBackAndIsCountedEachTime(t *testing.T) {
+	history, _ := historyOn(t)
+	ctx := context.Background()
+	project := metricProject()
+	pub, at := uuid.New(), time.Now().UTC().Truncate(time.Microsecond)
+	run := func(status domain.FlowRunStatus, version int, missing []string, count int) domain.FlowRun {
+		r := domain.FlowRun{ID: domain.FlowRunID(project, pub, 42), OccurredAt: at, Project: project, PublicationID: pub,
+			Flow: domain.FlowRef{ID: 42, Key: "receipts"}, Template: domain.TemplateRef{Key: "receipt", Version: version},
+			Status: status, Missing: missing, RecipientCount: count, At: at}
+		if status == domain.FlowRunBlocked {
+			r.Reason = domain.FlowRunMissingData
+		}
+		return r
+	}
+	read := func() domain.FlowRun {
+		t.Helper()
+		p, err := history.Publication(ctx, project, pub, nil)
+		if err != nil || p.Name != "order.paid" || p.Type != "event" || len(p.FlowRuns) != 1 {
+			t.Fatalf("Publication %+v (%v), quer o Event order.paid com um Flow run", p, err)
+		}
+		return p.FlowRuns[0]
+	}
+	publication := &domain.PublicationRecord{Project: project, ID: pub, OccurredAt: at, Type: "event", Name: "order.paid", RecipientCount: 0, ReceivedAt: at}
+
+	if err := history.Record(ctx, domain.HistoryBatch{Publication: publication, FlowRuns: []domain.FlowRun{run(domain.FlowRunBlocked, 1, []string{"data.z", "data.a"}, 0)}}); err != nil {
+		t.Fatal(err)
+	}
+	if r := read(); r.Status != domain.FlowRunBlocked || r.Reason != "missing_data" || !slices.Equal(r.Missing, []string{"data.z", "data.a"}) || r.RecipientCount != 0 {
+		t.Errorf("Flow run %+v, quer blocked com os caminhos na ordem", r)
+	}
+	if err := history.Record(ctx, domain.HistoryBatch{FlowRuns: []domain.FlowRun{run(domain.FlowRunExpanded, 2, nil, 5)}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, again := range []domain.FlowRun{run(domain.FlowRunBlocked, 3, []string{"data.a"}, 0), run(domain.FlowRunExpanded, 3, nil, 9)} {
+		if err := history.Record(ctx, domain.HistoryBatch{FlowRuns: []domain.FlowRun{again}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if r := read(); r.Status != domain.FlowRunExpanded || r.Template.Version != 2 || r.Missing != nil || r.Reason != "" || r.RecipientCount != 5 {
+		t.Errorf("Flow run %+v, quer o expanded da versão 2 com 5, intocado depois", r)
+	}
+	for status, want := range map[string]float64{"blocked": 1, "expanded": 1} {
+		if n := testutil.ToFloat64(flowRunsTotal.WithLabelValues(project, status)); n != want {
+			t.Errorf("flow_runs_total %s %v, quer %v", status, n, want)
+		}
 	}
 }

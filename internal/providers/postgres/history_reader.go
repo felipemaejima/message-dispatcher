@@ -32,10 +32,29 @@ func (h *History) Publication(ctx context.Context, project string, id uuid.UUID,
 		var c domain.DeliveryCount
 		return c, r.Scan(&c.Status, &c.Reason, &c.Count)
 	})
+	if err != nil {
+		return s, err
+	}
 	if counts == nil {
 		counts = []domain.DeliveryCount{}
 	}
-	return domain.PublicationSummary{PublicationRecord: p, DeliveryCounts: counts}, err
+	rows, err = h.pool.Query(ctx, `SELECT flow_id, flow_key, template_key, template_version, status, reason, missing, recipient_count
+		FROM flow_runs WHERE project = $1 AND publication_id = $2 AND occurred_at = $3 ORDER BY flow_key, flow_id`, project, pgUUID(id), p.OccurredAt)
+	if err != nil {
+		return s, err
+	}
+	runs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (domain.FlowRun, error) {
+		run := domain.FlowRun{Project: project, PublicationID: id, OccurredAt: p.OccurredAt}
+		var reason pgtype.Text
+		var count pgtype.Int4
+		err := r.Scan(&run.Flow.ID, &run.Flow.Key, &run.Template.Key, &run.Template.Version, &run.Status, &reason, &run.Missing, &count)
+		run.ID, run.Reason, run.RecipientCount = domain.FlowRunID(project, id, run.Flow.ID), reason.String, int(count.Int32)
+		return run, err
+	})
+	if runs == nil {
+		runs = []domain.FlowRun{}
+	}
+	return domain.PublicationSummary{PublicationRecord: p, DeliveryCounts: counts, FlowRuns: runs}, err
 }
 
 func (h *History) PublicationDeliveries(ctx context.Context, project string, id uuid.UUID, occurredAt *time.Time, after uuid.UUID, limit int) ([]domain.Delivery, error) {
@@ -96,7 +115,7 @@ func atOccurredAt(query string, occurredAt *time.Time, args ...any) (string, []a
 
 // publication is the only stored Publication id of project at occurredAt.
 func (h *History) publication(ctx context.Context, project string, id uuid.UUID, occurredAt *time.Time) (domain.PublicationRecord, error) {
-	query, args := atOccurredAt(`SELECT occurred_at, type, recipient_count, received_at FROM publications WHERE project = $1 AND id = $2`,
+	query, args := atOccurredAt(`SELECT occurred_at, type, coalesce(name, ''), recipient_count, received_at FROM publications WHERE project = $1 AND id = $2`,
 		occurredAt, project, pgUUID(id))
 	rows, err := h.pool.Query(ctx, query, args...)
 	if err != nil {
@@ -104,7 +123,7 @@ func (h *History) publication(ctx context.Context, project string, id uuid.UUID,
 	}
 	found, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (domain.PublicationRecord, error) {
 		p := domain.PublicationRecord{Project: project, ID: id}
-		return p, r.Scan(&p.OccurredAt, &p.Type, &p.RecipientCount, &p.ReceivedAt)
+		return p, r.Scan(&p.OccurredAt, &p.Type, &p.Name, &p.RecipientCount, &p.ReceivedAt)
 	})
 	if err != nil {
 		return domain.PublicationRecord{}, err

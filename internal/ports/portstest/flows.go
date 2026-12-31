@@ -18,6 +18,8 @@ type Flows struct {
 	Templates *Templates
 	Groups    *Groups
 	Audit     []domain.AuditEntry
+	ids       []int64 // the internal id of each of Stored: a Flow created again gets a new one
+	lastID    int64
 }
 
 var _ ports.Flows = (*Flows)(nil)
@@ -34,6 +36,8 @@ func (s *Flows) CreateFlow(ctx context.Context, f domain.Flow, audit domain.Audi
 		f.Groups = []string{}
 	}
 	s.Stored = append(s.Stored, f)
+	s.lastID++
+	s.ids = append(s.ids, s.lastID)
 	audit.After = f
 	s.Audit = append(s.Audit, audit)
 	return f, nil
@@ -87,8 +91,26 @@ func (s *Flows) DeleteFlow(_ context.Context, project, key string, audit domain.
 	}
 	audit.Before = s.Stored[i]
 	s.Stored = slices.Delete(s.Stored, i, i+1)
+	s.ids = slices.Delete(s.ids, i, i+1)
 	s.Audit = append(s.Audit, audit)
 	return nil
+}
+
+func (s *Flows) EventFlows(ctx context.Context, project, name string) ([]domain.TriggeredFlow, error) {
+	var out []domain.TriggeredFlow
+	for i, f := range s.Stored {
+		if f.Project != project || f.Event != name {
+			continue
+		}
+		t, err := s.Templates.Template(ctx, project, f.Template)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, domain.TriggeredFlow{FlowRef: domain.FlowRef{ID: s.ids[i], Key: f.Key},
+			Template: domain.TemplateRef{Key: t.Key, Version: t.Version}, Required: t.Required, Groups: f.Groups})
+	}
+	slices.SortFunc(out, func(a, b domain.TriggeredFlow) int { return strings.Compare(a.Key, b.Key) })
+	return out, nil
 }
 
 // citing returns the keys of the Flows of project that cites says cite the

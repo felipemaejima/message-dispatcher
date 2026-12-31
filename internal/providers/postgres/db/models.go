@@ -79,6 +79,23 @@ type FlowGroup struct {
 	GroupKey string
 }
 
+type FlowRun struct {
+	ID              pgtype.UUID
+	OccurredAt      pgtype.Timestamptz
+	Project         string
+	PublicationID   pgtype.UUID
+	FlowID          int64
+	FlowKey         string
+	TemplateKey     string
+	TemplateVersion int32
+	Status          string
+	Reason          pgtype.Text
+	Missing         []string
+	RecipientCount  pgtype.Int4
+	CreatedAt       pgtype.Timestamptz
+	UpdatedAt       pgtype.Timestamptz
+}
+
 type Group struct {
 	Project   string
 	Key       string
@@ -123,6 +140,7 @@ type Publication struct {
 	Type           string
 	RecipientCount int32
 	ReceivedAt     pgtype.Timestamptz
+	Name           pgtype.Text
 }
 
 type Recipient struct {

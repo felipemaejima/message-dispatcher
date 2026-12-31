@@ -125,3 +125,29 @@ func (g *Groups) changeMembers(ctx context.Context, project, key string, externa
 func (g *Groups) ListMembers(ctx context.Context, project, key, after string, limit int) ([]string, error) {
 	return db.New(g.pool).ListMembers(ctx, db.ListMembersParams{Project: project, GroupKey: key, After: after, MaxRows: int32(limit)})
 }
+
+// Audience reads the pages in a read-only REPEATABLE READ transaction, open
+// while page runs: one pooled connection and one snapshot held while the lots
+// of a Flow are published, a few seconds for a Group of 1M.
+func (g *Groups) Audience(ctx context.Context, project string, groups, exclude []string, size int, page func([]string) error) error {
+	if exclude == nil {
+		exclude = []string{} // <> ALL(NULL) holds for no row
+	}
+	return pgx.BeginTxFunc(ctx, g.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		q := db.New(tx)
+		after := ""
+		for {
+			ids, err := q.AudiencePage(ctx, db.AudiencePageParams{Project: project, GroupKeys: groups, After: after, Exclude: exclude, MaxRows: int32(size)})
+			if err != nil || len(ids) == 0 {
+				return err
+			}
+			if err := page(ids); err != nil {
+				return err
+			}
+			if len(ids) < size {
+				return nil
+			}
+			after = ids[len(ids)-1]
+		}
+	})
+}

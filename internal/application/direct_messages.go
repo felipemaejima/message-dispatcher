@@ -21,22 +21,64 @@ import (
 // Publication, makes its Deliveries, sends them through each Channel's Provider
 // and records the outcomes, in two transactions. Safe for concurrent use.
 type DirectMessages struct {
-	history    ports.History
-	projects   ports.Projects
+	admission
 	recipients ports.Recipients
 	channels   *ChannelCache
 	notifiers  map[string]ports.Notifier // the Provider registry, by Provider name
-	retention  time.Duration             // HISTORY_RETENTION_DAYS
 	logger     *slog.Logger
+}
+
+func NewDirectMessages(history ports.History, projects ports.Projects, recipients ports.Recipients, channels *ChannelCache,
+	notifiers map[string]ports.Notifier, retentionDays int, logger *slog.Logger) *DirectMessages {
+	return &DirectMessages{admission: admission{history: history, projects: projects, retention: time.Duration(retentionDays) * 24 * time.Hour,
+		known: map[string]bool{}}, recipients: recipients, channels: channels, notifiers: notifiers, logger: logger}
+}
+
+// admission is what a Publication passes before its handler acts on it: its
+// structure, its Project and its window. Safe for concurrent use.
+type admission struct {
+	history   ports.History
+	projects  ports.Projects
+	retention time.Duration // HISTORY_RETENTION_DAYS
 
 	mu    sync.Mutex
 	known map[string]bool // Projects found: never deleted in v2, so kept without expiry
 }
 
-func NewDirectMessages(history ports.History, projects ports.Projects, recipients ports.Recipients, channels *ChannelCache,
-	notifiers map[string]ports.Notifier, retentionDays int, logger *slog.Logger) *DirectMessages {
-	return &DirectMessages{history: history, projects: projects, recipients: recipients, channels: channels, notifiers: notifiers,
-		retention: time.Duration(retentionDays) * 24 * time.Hour, logger: logger, known: map[string]bool{}}
+// admit is the outcome of the Publication e that err refused, whose Project
+// does not exist or that occurred out of the window around at; ok when it
+// passes them all.
+func (a *admission) admit(ctx context.Context, log *slog.Logger, e domain.Envelope, err error, at time.Time) (domain.Outcome, bool) {
+	if r := (*domain.Rejection)(nil); errors.As(err, &r) {
+		return a.reject(ctx, log, e, *r), false
+	}
+	switch found, err := a.projectExists(ctx, e.Project); {
+	case err != nil:
+		return failed(log, err), false
+	case !found:
+		return deadLetter(log, domain.ReasonUnknownProject), false
+	}
+	if e.OccurredAt.Before(at.Add(-a.retention)) || e.OccurredAt.After(at.Add(domain.DaysAhead*24*time.Hour)) {
+		return a.reject(ctx, log, e, domain.Rejection{Reason: domain.ReasonOutOfWindow}), false
+	}
+	return domain.Outcome{}, true
+}
+
+// Handler hands each message to the handler of its type, reading it once: an
+// Event to events, anything else to direct, which dead-letters what it does
+// not handle.
+func Handler(direct *DirectMessages, events *Events) func(ctx context.Context, body []byte) domain.Outcome {
+	return func(ctx context.Context, body []byte) domain.Outcome {
+		switch p, err := domain.ParsePublication(body); p := p.(type) {
+		case domain.Event:
+			return events.handle(ctx, p, err)
+		case domain.DirectMessage:
+			return direct.handle(ctx, p, err)
+		default:
+			e, _ := p.(domain.Envelope)
+			return direct.handle(ctx, domain.DirectMessage{Envelope: e}, err)
+		}
+	}
 }
 
 // route is how a Channel named in content delivers: its Provider, the most
@@ -69,20 +111,16 @@ const maxRateWait = 5 * time.Second
 // write happens, on a context without its cancellation.
 func (h *DirectMessages) Handle(ctx context.Context, body []byte) domain.Outcome {
 	m, err := domain.ParseDirectMessage(body)
-	log := h.logger.With(logAttrs(m)...)
+	return h.handle(ctx, m, err)
+}
+
+// handle is Handle of m, which ParseDirectMessage read with err.
+func (h *DirectMessages) handle(ctx context.Context, m domain.DirectMessage, err error) domain.Outcome {
+	log := h.logger.With(logAttrs(m.Envelope)...)
 	db := context.WithoutCancel(ctx)
-	if r := (*domain.Rejection)(nil); errors.As(err, &r) {
-		return h.reject(db, log, m, *r)
-	}
-	switch found, err := h.projectExists(db, m.Project); {
-	case err != nil:
-		return failed(log, err)
-	case !found:
-		return deadLetter(log, domain.ReasonUnknownProject)
-	}
 	at := now()
-	if m.OccurredAt.Before(at.Add(-h.retention)) || m.OccurredAt.After(at.Add(domain.DaysAhead*24*time.Hour)) {
-		return h.reject(db, log, m, domain.Rejection{Reason: domain.ReasonOutOfWindow})
+	if out, ok := h.admit(db, log, m.Envelope, err, at); !ok {
+		return out
 	}
 
 	names := slices.Sorted(maps.Keys(m.Content))
@@ -100,20 +138,9 @@ func (h *DirectMessages) Handle(ctx context.Context, body []byte) domain.Outcome
 		return domain.Ack
 	}
 	if len(states) == 0 { // the save runs only before any Delivery is stored: a later round would undo a PATCH made in between
-		var unstorable domain.FieldErrors
-		var refused domain.RecipientRefused
-		switch err := h.save(db, m, at); {
-		case errors.As(err, &refused): // the same on every redelivery, as below
-			i := slices.IndexFunc(m.To, func(r domain.Recipient) bool { return r.ExternalID == refused.ExternalID })
-			for j := range refused.Errors {
-				refused.Errors[j].Field = fmt.Sprintf("to[%d].", i) + refused.Errors[j].Field
-			}
-			return h.reject(db, log, m, domain.Rejection{Reason: domain.ReasonInvalid, Errors: refused.Errors})
-		case errors.As(err, &unstorable): // the same on every redelivery: rejected, not retried
-			for i := range unstorable {
-				unstorable[i].Field = "to." + unstorable[i].Field
-			}
-			return h.reject(db, log, m, domain.Rejection{Reason: domain.ReasonInvalid, Errors: unstorable})
+		switch rejection, err := saveTo(db, h.recipients, m.Project, m.To, at); {
+		case rejection != nil:
+			return h.reject(db, log, m.Envelope, *rejection)
 		case err != nil:
 			return failed(log, err)
 		}
@@ -339,18 +366,36 @@ func outcome(s *send, maxAttempts int, providerID string, err error) {
 	}
 }
 
-// save merges into the registry, at at, the Recipients of m with save.
-func (h *DirectMessages) save(ctx context.Context, m domain.DirectMessage, at time.Time) error {
+// saveTo merges into the registry of project, at at, the Recipients of to with
+// save. A refusal that every redelivery would meet again comes back as the
+// Rejection to dead-letter, with its fields under to; any other error is to retry.
+func saveTo(ctx context.Context, recipients ports.Recipients, project string, to []domain.Recipient, at time.Time) (*domain.Rejection, error) {
 	patches := map[string]domain.RecipientPatch{}
-	for _, r := range m.To {
+	for _, r := range to {
 		if r.Save {
 			patches[r.ExternalID] = r.Patch()
 		}
 	}
 	if len(patches) == 0 {
-		return nil
+		return nil, nil
 	}
-	return h.recipients.SaveRecipients(ctx, m.Project, patches, at)
+	var unstorable domain.FieldErrors
+	var refused domain.RecipientRefused
+	switch err := recipients.SaveRecipients(ctx, project, patches, at); {
+	case errors.As(err, &refused):
+		i := slices.IndexFunc(to, func(r domain.Recipient) bool { return r.ExternalID == refused.ExternalID })
+		for j := range refused.Errors {
+			refused.Errors[j].Field = fmt.Sprintf("to[%d].", i) + refused.Errors[j].Field
+		}
+		return &domain.Rejection{Reason: domain.ReasonInvalid, Errors: refused.Errors}, nil
+	case errors.As(err, &unstorable):
+		for i := range unstorable {
+			unstorable[i].Field = "to." + unstorable[i].Field
+		}
+		return &domain.Rejection{Reason: domain.ReasonInvalid, Errors: unstorable}, nil
+	default:
+		return nil, err
+	}
 }
 
 // registered is the registry's Addresses, by external_id, of the Recipients of
@@ -406,34 +451,34 @@ func (h *DirectMessages) routes(ctx context.Context, m domain.DirectMessage, nam
 
 // projectExists asks Postgres once per Project found, and every time for one
 // not found: no negative cache.
-func (h *DirectMessages) projectExists(ctx context.Context, slug string) (bool, error) {
-	h.mu.Lock()
-	found := h.known[slug]
-	h.mu.Unlock()
+func (a *admission) projectExists(ctx context.Context, slug string) (bool, error) {
+	a.mu.Lock()
+	found := a.known[slug]
+	a.mu.Unlock()
 	if found {
 		return true, nil
 	}
-	_, err := h.projects.Project(ctx, slug)
+	_, err := a.projects.Project(ctx, slug)
 	if errors.Is(err, ports.ErrNotFound) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	h.mu.Lock()
-	h.known[slug] = true
-	h.mu.Unlock()
+	a.mu.Lock()
+	a.known[slug] = true
+	a.mu.Unlock()
 	return true, nil
 }
 
 // reject records a Publication refused before any Delivery, for its Project to
 // see, and dead-letters it. Nothing is recorded without a Project that exists:
 // malformed and too_large never read one.
-func (h *DirectMessages) reject(ctx context.Context, log *slog.Logger, m domain.DirectMessage, r domain.Rejection) domain.Outcome {
+func (a *admission) reject(ctx context.Context, log *slog.Logger, m domain.Envelope, r domain.Rejection) domain.Outcome {
 	if m.Project == "" {
 		return deadLetter(log, r.Reason)
 	}
-	switch found, err := h.projectExists(ctx, m.Project); {
+	switch found, err := a.projectExists(ctx, m.Project); {
 	case err != nil:
 		return failed(log, err)
 	case !found:
@@ -444,7 +489,7 @@ func (h *DirectMessages) reject(ctx context.Context, log *slog.Logger, m domain.
 		rejection.PublicationID = &m.ID
 	}
 	// ponytail: rejeição repetida na reentrega; chave de deduplicação se incomodar.
-	if err := h.history.Reject(ctx, rejection); err != nil {
+	if err := a.history.Reject(ctx, rejection); err != nil {
 		return failed(log, err)
 	}
 	return deadLetter(log, r.Reason)
@@ -465,7 +510,7 @@ func failed(log *slog.Logger, err error) domain.Outcome {
 }
 
 // logAttrs is the project and publication_id of m that came, as log attributes.
-func logAttrs(m domain.DirectMessage) []any {
+func logAttrs(m domain.Envelope) []any {
 	var attrs []any
 	if m.Project != "" {
 		attrs = append(attrs, "project", m.Project)

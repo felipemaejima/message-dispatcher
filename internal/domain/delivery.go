@@ -135,7 +135,7 @@ type Outcome struct {
 
 var (
 	Ack            = Outcome{Kind: OutcomeAck}
-	Requeue        = Outcome{Kind: OutcomeRequeue} // what SIGTERM left unsent
+	Requeue        = Outcome{Kind: OutcomeRequeue} // what SIGTERM left unsent, or an Event whose lot the broker did not take
 	RetryRateLimit = Outcome{Kind: OutcomeRetry, Cause: CauseRateLimit}
 	RetryPostgres  = Outcome{Kind: OutcomeRetry, Cause: CausePostgres}
 )
@@ -177,11 +177,12 @@ type DeliveryState struct {
 }
 
 // HistoryBatch is one transaction of the history: the Publication (nil when
-// already written), and Deliveries and Attempts to insert or move forward.
+// already written), and Deliveries, Attempts and Flow runs to insert or move forward.
 type HistoryBatch struct {
 	Publication *PublicationRecord
 	Deliveries  []DeliveryRecord
 	Attempts    []AttemptRecord
+	FlowRuns    []FlowRun
 }
 
 // PublicationRecord is the row of an accepted Publication: no content nor to.
@@ -190,6 +191,7 @@ type PublicationRecord struct {
 	ID             uuid.UUID
 	OccurredAt     time.Time
 	Type           string
+	Name           string // the Event's; "" in a Direct message
 	RecipientCount int
 	ReceivedAt     time.Time
 }

@@ -1458,6 +1458,103 @@ paths:
           $ref: "#/components/responses/Problem"
         "500":
           $ref: "#/components/responses/Problem"
+  /events:
+    post:
+      summary: Publica um Event no Project da chave
+      description: |
+        So Project key publish ou admin, com as regras de POST /v1/direct-messages: a API
+        carimba version 2, type event, o project da chave, um UUID v4 novo em id e occurred_at
+        (agora, UTC, em microssegundos), valida o objeto carimbado com a mesma funcao do worker
+        e publica exatamente esse objeto na fila normal, com publisher confirms. A API nao
+        resolve Flows nem confere o required dos Templates, porque a fila direta nao passa por
+        ela: um Event sem Flow e aceito e nao gera envio. A resposta nao diz nada sobre os
+        Flows; os Flow runs aparecem no GET do Location depois que o worker expande o Event.
+
+        400 validation, com todos os errors de uma vez: campo desconhecido (inclusive id,
+        occurred_at, version e type), project diferente do da chave (field project, rule eq),
+        name fora de ^[a-z0-9][a-z0-9._-]{0,127}$ (pattern) ou ausente (required), data que nao
+        e objeto (type), data com array ou objeto acima de 1000 elementos ou chaves
+        (too_many_items, com o caminho da primeira violacao: data.items), to acima de 1000
+        Recipients (max), e as regras de Recipient de POST /v1/direct-messages. 413
+        payload-too-large para um body ou um objeto carimbado acima de 1 MiB. 500 internal como
+        em POST /v1/direct-messages.
+
+        Idempotency-Key: o mecanismo de POST /v1/direct-messages, com a impressao digital sobre
+        event, um NUL e os bytes crus do body. O replay republica o mesmo objeto, e o worker
+        reexpande o Event: o save roda de novo, e quem ja recebeu nao recebe de novo.
+      security:
+        - bearer: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: A mesma regra de POST /v1/direct-messages.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name]
+              properties:
+                project:
+                  type: string
+                  description: Opcional; se vier, igual ao Project da chave
+                name:
+                  type: string
+                  pattern: "^[a-z0-9][a-z0-9._-]{0,127}$"
+                  description: O nome do Event, que aciona os Flows com esse event
+                data:
+                  type: object
+                  description: Opcional, padrao {}; os dados que os Templates leem em .data
+                to:
+                  type: array
+                  maxItems: 1000
+                  description: Opcional; os Recipients alem dos membros dos Groups dos Flows. Os attributes inline valem para o envio
+                  items:
+                    $ref: "#/components/schemas/Recipient"
+      responses:
+        "202":
+          description: Publicado e confirmado pelo broker
+          headers:
+            Location:
+              description: /v1/publications/{id}?occurred_at=... (URL-escaped)
+              schema:
+                type: string
+            Idempotent-Replayed:
+              description: true no replay de um Idempotency-Key; ausente fora dele
+              schema:
+                type: string
+                enum: ["true"]
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, occurred_at]
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  occurred_at:
+                    type: string
+                    format: date-time
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "409":
+          $ref: "#/components/responses/Problem"
+        "413":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+        "500":
+          $ref: "#/components/responses/Problem"
   /rejected-publications:
     get:
       summary: Lista as Publications que o worker recusou no Project da chave, da mais nova para a mais antiga
@@ -2168,14 +2265,17 @@ components:
                 type: string
     Publication:
       type: object
-      required: [id, type, occurred_at, received_at, recipient_count, delivery_counts]
+      required: [id, type, name, occurred_at, received_at, recipient_count, delivery_counts, flow_runs]
       properties:
         id:
           type: string
           format: uuid
         type:
           type: string
-          enum: [direct_message]
+          enum: [direct_message, event]
+        name:
+          type: [string, "null"]
+          description: O nome do Event; null na Direct message
         occurred_at:
           type: string
           format: date-time
@@ -2185,6 +2285,7 @@ components:
           description: Quando o worker a consumiu
         recipient_count:
           type: integer
+          description: O tamanho do to
         delivery_counts:
           type: array
           description: Quantas Deliveries em cada status e reason, por status e reason; [] sem Delivery
@@ -2198,6 +2299,43 @@ components:
                 type: [string, "null"]
               count:
                 type: integer
+        flow_runs:
+          type: array
+          description: |
+            Um por Flow que o Event acionou, por flow asc (um Flow recriado com a mesma key
+            desempata pela ordem de criacao); [] na Direct message e no Event sem Flow. Na
+            reexpansao, um blocked passa a expanded, e um expanded nao muda.
+          items:
+            type: object
+            required: [flow, template, status, reason, missing, recipient_count]
+            properties:
+              flow:
+                type: string
+                description: A key do Flow
+              template:
+                type: object
+                required: [key, version]
+                description: A versao do Template congelada na expansao
+                properties:
+                  key:
+                    type: string
+                  version:
+                    type: integer
+              status:
+                type: string
+                enum: [expanded, blocked]
+              reason:
+                type: [string, "null"]
+                enum: [missing_data, null]
+                description: missing_data no blocked
+              missing:
+                type: [array, "null"]
+                items:
+                  type: string
+                description: No blocked, os caminhos data.* do required que faltaram no data
+              recipient_count:
+                type: [integer, "null"]
+                description: No expanded, os Recipients emitidos (to e membros dos Groups, sem repeticao)
     DeliveryStatus:
       type: string
       enum: [sending, retrying, sent, failed, skipped]

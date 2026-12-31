@@ -48,6 +48,14 @@ func getPublication(history ports.HistoryReader) gin.HandlerFunc {
 		Reason *domain.DeliveryReason `json:"reason"`
 		Count  int                    `json:"count"`
 	}
+	type flowRun struct {
+		Flow           string               `json:"flow"`
+		Template       domain.TemplateRef   `json:"template"`
+		Status         domain.FlowRunStatus `json:"status"`
+		Reason         *string              `json:"reason"`
+		Missing        []string             `json:"missing"` // null unless blocked
+		RecipientCount *int                 `json:"recipient_count"`
+	}
 	return handle(func(c *gin.Context) error {
 		id, at, err := lookup(c)
 		if err != nil {
@@ -62,8 +70,15 @@ func getPublication(history ports.HistoryReader) gin.HandlerFunc {
 		for i, n := range p.DeliveryCounts {
 			counts[i] = count{n.Status, null(n.Reason), n.Count}
 		}
-		c.JSON(http.StatusOK, gin.H{"id": p.ID, "type": p.Type, "occurred_at": p.OccurredAt.UTC(), "received_at": p.ReceivedAt.UTC(),
-			"recipient_count": p.RecipientCount, "delivery_counts": counts})
+		runs := make([]flowRun, len(p.FlowRuns))
+		for i, r := range p.FlowRuns {
+			runs[i] = flowRun{Flow: r.Flow.Key, Template: r.Template, Status: r.Status, Reason: null(r.Reason), Missing: r.Missing}
+			if r.Status == domain.FlowRunExpanded {
+				runs[i].RecipientCount = &r.RecipientCount
+			}
+		}
+		c.JSON(http.StatusOK, gin.H{"id": p.ID, "type": p.Type, "name": null(p.Name), "occurred_at": p.OccurredAt.UTC(),
+			"received_at": p.ReceivedAt.UTC(), "recipient_count": p.RecipientCount, "delivery_counts": counts, "flow_runs": runs})
 		return nil
 	})
 }

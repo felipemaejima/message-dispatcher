@@ -220,3 +220,56 @@ func TestARecipientDeletedInTheMiddleOfAddingMembersLeavesNoOrphanMember(t *test
 		t.Errorf("membros %v, quer nenhum", got)
 	}
 }
+
+func TestTheAudienceOfAFlowDedupsMembersOfTwoGroupsInByteOrderFromOneSnapshot(t *testing.T) {
+	groups, _, _ := groupsOn(t, "b", "a", "B", "é", "c", "x", "d")
+	ctx := context.Background()
+	g, entry := groupCreation("acme", "staff")
+	if err := groups.CreateGroup(ctx, g, entry); err != nil {
+		t.Fatal(err)
+	}
+	if err := groups.AddMembers(ctx, "acme", "vip", []string{"a", "b", "B"}, membersEntry("add_members")); err != nil {
+		t.Fatal(err)
+	}
+	if err := groups.AddMembers(ctx, "acme", "staff", []string{"b", "c", "é", "x"}, membersEntry("add_members")); err != nil {
+		t.Fatal(err)
+	}
+
+	var pages [][]string
+	err := groups.Audience(ctx, "acme", []string{"vip", "staff"}, []string{"x"}, 2, func(ids []string) error {
+		if len(pages) == 0 { // d joins between two pages of the same snapshot
+			if err := groups.AddMembers(ctx, "acme", "vip", []string{"d"}, membersEntry("add_members")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		pages = append(pages, ids)
+		return nil
+	})
+
+	want := [][]string{{"B", "a"}, {"b", "c"}, {"é"}}
+	if err != nil || !slices.EqualFunc(pages, want, slices.Equal) {
+		t.Errorf("páginas %q (%v), quer %q: sem repetir b, sem x, sem o d que entrou no meio", pages, err, want)
+	}
+	if err := groups.Audience(ctx, "acme", []string{"vip"}, nil, 10, func(ids []string) error {
+		pages = append(pages, ids)
+		return nil
+	}); err != nil || !slices.Equal(pages[len(pages)-1], []string{"B", "a", "b", "d"}) {
+		t.Errorf("página sem exclusão %q (%v), quer o vip inteiro com o d", pages[len(pages)-1], err)
+	}
+}
+
+func TestTheAudienceStopsAtThePagesErrorAndHandsItBack(t *testing.T) {
+	groups, _, _ := groupsOn(t, "a", "b")
+	ctx := context.Background()
+	if err := groups.AddMembers(ctx, "acme", "vip", []string{"a", "b"}, membersEntry("add_members")); err != nil {
+		t.Fatal(err)
+	}
+	refused := errors.New("broker refused")
+	calls := 0
+
+	err := groups.Audience(ctx, "acme", []string{"vip"}, nil, 1, func([]string) error { calls++; return refused })
+
+	if !errors.Is(err, refused) || calls != 1 {
+		t.Errorf("erro %v depois de %d páginas, quer o da página depois de 1", err, calls)
+	}
+}

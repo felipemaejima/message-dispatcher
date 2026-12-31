@@ -200,13 +200,14 @@ O handler do Event só expande: ele não chama Provider. Ele faz o `save`, resol
   ```
 
   A memória fica numa página. Um Flow sem Group e com `to` vazio fica `expanded` com 0 Recipients e não emite nada.
+- **No port**: o `Audience` do port `Groups` entrega as páginas a um callback, que publica cada lote, e o adapter é dono da transação do snapshot; o erro do callback (o lote não publicado) volta como veio, separado de uma falha de Postgres.
 - **Congelado na expansão**: o conjunto de Flows, os membros dos Groups (o lote leva os `external_id`) e a versão do Template. **Lido em cada lote**: os Addresses e os `attributes` do Recipient e o Channel.
 - **Um snapshot para as páginas**: as páginas de um Flow são lidas numa transação só leitura `REPEATABLE READ`, aberta durante a emissão dos lotes dele. Assim quem entra num Group durante a paginação não recebe, e quem sai recebe, como decidido. O custo é uma conexão do pool e um snapshot presos enquanto os lotes do Flow são publicados, alguns segundos para um Group de 1M.
 - **Head-of-line**: um Group de 1M gera cerca de 16 min de lotes na `bulk` a 1.000 Deliveries/s por réplica. Os Events urgentes andam na fila normal e não esperam por eles. Dois volumosos, de Projects diferentes ou não, continuam em FIFO entre si.
 
 ### Replay e reentrega
 
-- **O `save` roda em toda expansão**: na reentrega depois de um crash ou de uma pane, e no replay por `Idempotency-Key` ou por republicação direta. Um `PATCH` no Recipient feito entre a primeira expansão e uma reexpansão pode ser sobrescrito pelo merge. Isso foi aceito com a janela de reexpansão do [Execução de Flow](https://github.com/felipemaejima/message-dispatcher/issues/14#issuecomment-8120754248).
+- **O `save` roda em toda expansão**: na reentrega depois de um crash ou de uma pane, e no replay por `Idempotency-Key` ou por republicação direta. Um `PATCH` no Recipient feito entre a primeira expansão e uma reexpansão pode ser sobrescrito pelo merge. Isso foi aceito com a janela de reexpansão do [Execução de Flow](https://github.com/felipemaejima/message-dispatcher/issues/14#issuecomment-8120754248). O risco de sobrescrever o cadastro sem auditoria é o do [ADR 0007](../adr/0007-save-overwrites-registry.md): uma chave `publish` vazada troca o Address de um Recipient, e os envios aos Groups dele seguem para o Address trocado.
 - **O replay reexpande contra o estado daquele momento**: quem entrou num Group ou num Flow novo depois recebe, e quem já recebeu não recebe de novo, porque o id da Delivery não depende do lote. O congelamento vale dentro de uma expansão, não entre replays.
 - **Duplicata aceita**: um crash entre emitir os lotes e dar `ack` reemite os lotes. Dois lotes com a mesma Delivery processados ao mesmo tempo podem enviar duas vezes, e a chave de idempotência do Provider é a camada extra. `// ponytail: lotes reemitidos podem correr juntos; regra de "em voo" (Attempt sending mais nova que o timeout do Provider adia a Delivery) se aparecerem duplicatas.`
 
@@ -239,7 +240,7 @@ Objeto interno da fila, fora do contrato público. Quem pode forjá-lo já está
 
 ### `too_large` por tipo
 
-Em [`direct-message`](direct-message.md#motivos-de-dead-letter), o `too_large` vem antes de ler o corpo. Agora o worker lê o `type` primeiro, e o teto de 1 MiB vale só para `direct_message` e `event`. Um corpo que não é objeto JSON continua `malformed`, e o `too_large` continua sem linha em `rejected_publications`.
+Em [`direct-message`](direct-message.md#motivos-de-dead-letter), o `too_large` vem antes de ler o corpo. Até o ticket 4, isso segue assim, e na branch de integração um lote acima de 1 MiB vai para a dead-letter com `too_large`, não com `unknown_type`. Com o ticket 4, o worker lê o `type` primeiro, e o teto de 1 MiB vale só para `direct_message` e `event`. Um corpo que não é objeto JSON continua `malformed`, e o `too_large` continua sem linha em `rejected_publications`.
 
 ## Worker: o `flow_batch`
 
@@ -296,7 +297,7 @@ O lote passa pelo pipeline da Publication: as regras de Attempt, o retry, o rate
 
 Duas migrations aditivas, com `<n>` o próximo número livre na `main` quando cada ticket for implementado, como em [`templates`](templates.md#postgres):
 
-- **Ticket 3, `<n>_flow_runs.sql`**:
+- **Ticket 3, `009_flow_runs.sql`**:
   - `publications` ganha `name` text nulo, preenchido só no Event;
   - tabela `flow_runs`, particionada por `occurred_at` como as outras do histórico:
 
@@ -328,7 +329,7 @@ Duas migrations aditivas, com `<n>` o próximo número livre na `main` quando ca
 
 ### Consulta
 
-- **`GET /publications/{id}`** ganha `name` (só no Event) e `flow_runs: [{flow, template: {key, version}, status, reason, missing, recipient_count}]`, por `flow` asc, vazio na Direct message.
+- **`GET /publications/{id}`** ganha `name` (o do Event, `null` na Direct message) e `flow_runs: [{flow, template: {key, version}, status, reason, missing, recipient_count}]`, por `flow` asc (um Flow recriado com a mesma `key` desempata pela ordem de criação), vazio na Direct message. `reason`, `missing` e `recipient_count` são `null` quando não se aplicam.
 - **Delivery**: ganha `flow` (a `key`, ou `null`) e `template` (`{key, version}`, ou `null`).
 - **`GET /deliveries`** ganha o filtro `flow` (a `key`).
 

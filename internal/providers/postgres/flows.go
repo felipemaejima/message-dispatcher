@@ -166,3 +166,13 @@ func sortedGroups(groups []string) []string {
 	}
 	return []string{}
 }
+
+func (s *Flows) EventFlows(ctx context.Context, project, name string) ([]domain.TriggeredFlow, error) {
+	rows, err := db.New(s.pool).EventFlows(ctx, db.EventFlowsParams{Project: project, Event: name})
+	out := make([]domain.TriggeredFlow, len(rows))
+	for i, r := range rows {
+		out[i] = domain.TriggeredFlow{FlowRef: domain.FlowRef{ID: r.ID, Key: r.Key},
+			Template: domain.TemplateRef{Key: r.TemplateKey, Version: int(r.TemplateVersion)}, Required: r.Required, Groups: r.Groups}
+	}
+	return out, err
+}

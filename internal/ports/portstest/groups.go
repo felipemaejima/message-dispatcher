@@ -137,6 +137,22 @@ func (g *Groups) ListMembers(_ context.Context, project, key, after string, limi
 	return ids[:min(limit, len(ids))], nil
 }
 
+func (g *Groups) Audience(_ context.Context, project string, groups, exclude []string, size int, page func([]string) error) error {
+	var ids []string // the snapshot: read whole before the first page
+	for _, m := range g.Members {
+		if m.Project == project && slices.Contains(groups, m.Group) && !slices.Contains(exclude, m.ExternalID) && !slices.Contains(ids, m.ExternalID) {
+			ids = append(ids, m.ExternalID)
+		}
+	}
+	slices.Sort(ids)
+	for chunk := range slices.Chunk(ids, size) {
+		if err := page(chunk); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (g *Groups) index(project, key string) int {
 	return slices.IndexFunc(g.Stored, func(s domain.Group) bool { return s.Project == project && s.Key == key })
 }

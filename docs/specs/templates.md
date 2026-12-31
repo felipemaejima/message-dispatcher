@@ -192,7 +192,7 @@ Nenhum array e nenhum objeto, em qualquer profundidade, passa de **1.000** eleme
 | `attributes` de cada Recipient do `to` de uma Publication | 400 `validation` na API; dead-letter `invalid` na fila, pela validação do envelope |
 | `attributes` do `POST` de Recipient, que não tem merge, e o resultado do merge no `PATCH` | 400 `validation`, sem escrita |
 | resultado do merge do `save` da Direct message, no worker (passo 4a de [`recipients-groups`](recipients-groups.md#worker-a-direct-message-com-o-cadastro)) | a transação do `Save` é desfeita, a Publication vai para a dead-letter `invalid` com a linha em `rejected_publications` e o `field` `to[i].attributes`, antes de qualquer Delivery gravada |
-| `data` do Event e o `save` do Event | a mesma regra, aplicada por `flows` |
+| `data` do [Event](flows.md#na-fila), na API e na fila, e o resultado do merge do `save` do Event, na expansão | a mesma regra: 400 `validation` na API e dead-letter `invalid` na fila com o caminho em `detail`; no `save`, a transação desfeita e a dead-letter `invalid` com o `field` `to[i].attributes`, sem linha de `publications` ([`flows`](flows.md#ordem)) |
 
 - **O merge conta, não só o patch**: um array no patch substitui o atual inteiro, mas um objeto mescla. 900 chaves gravadas mais 200 novas passam sozinhas e somam 1.100.
 - **O merge roda sob o lock**, no adapter e no fake (ver [Merge sob lock](recipients-groups.md#merge-sob-lock)), então a conferência do resultado também: é `domain.RegisteredRecipient.Patched` que a faz, para os quatro chamadores (o `Patch` e o `Save` de cada implementação do port).
@@ -317,10 +317,9 @@ Nenhuma variável nova.
 | O quê | Spec dona |
 |---|---|
 | Chamar a renderização no `flow_batch`, revalidar no envio contra o Provider atual e ligar o cache no `work` | `flows` |
-| Os `reason` `invalid_content` (Template), `render_failed` e `missing_data` nas Deliveries de Flow, e o Flow run `blocked` pelo `required` | `flows` |
-| A versão congelada na expansão, levada no `flow_batch`, e a versão do Template em `deliveries` e nos Flow runs | `flows` |
+| Os `reason` `invalid_content` (Template), `render_failed` e `missing_data` nas Deliveries de Flow | `flows` |
+| A versão do Template em `deliveries` | `flows` |
 | Decodificar o `data` do lote e os `attributes` lidos no lote com `UseNumber`, antes do `TemplateData` | `flows` |
-| O teto de elementos no `data` do Event (API e fila) e no `save` do Event | `flows` |
 | Template e Flow no `setup()` do k6 dos cenários de Event → Flow | `benchmark` |
 
 Fora do v2: MJML, preview de Template, tipos ou JSON Schema no `required`, conferência cruzada entre a árvore e o `required`, funções próprias e templates reutilizáveis (`define`/`template`/`block`).

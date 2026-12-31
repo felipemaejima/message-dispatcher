@@ -406,9 +406,11 @@ func work(ctx context.Context, args []string, getenv func(string) string, stdout
 	logger.Info("topology declared", "queue", cfg.queue)
 	logger.Info("worker started", "queue", cfg.queue, "telemetry_addr", cfg.telemetryAddr)
 
-	handler := application.NewDirectMessages(postgres.NewHistory(pool), postgres.NewProjects(pool), postgres.NewRecipients(pool),
-		application.NewChannelCache(channels, logger), registry, cfg.retentionDays, logger)
-	consume := func(ctx context.Context) error { return broker.Consume(ctx, handler.Handle) }
+	history, projects, recipients := postgres.NewHistory(pool), postgres.NewProjects(pool), postgres.NewRecipients(pool)
+	handler := application.Handler(
+		application.NewDirectMessages(history, projects, recipients, application.NewChannelCache(channels, logger), registry, cfg.retentionDays, logger),
+		application.NewEvents(history, projects, recipients, postgres.NewFlows(pool), postgres.NewGroups(pool), broker, cfg.retentionDays, logger))
+	consume := func(ctx context.Context) error { return broker.Consume(ctx, handler) }
 	if err := consumeWithPauses(ctx, logger, 5*time.Second, consume, pool.Ping); err != nil {
 		logger.Error("worker stopped", "error", err) // the broker connection dropped: the restart reconnects
 		return 1
