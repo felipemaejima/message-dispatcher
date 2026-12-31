@@ -25,15 +25,15 @@ Termos em [`GLOSSARY.md`](../../GLOSSARY.md) (**Publication**, **Direct message*
 
 ## Tickets
 
-Oito fatias. A primeira é a base. A segunda é o gate, e só ela bloqueia os épicos de `recipients-groups` e `templates`. A terceira, a quarta e a quinta dependem da segunda, porque usam o `prefetch` calibrado e o teto do S1, e são independentes entre si. As três últimas nascem bloqueadas pelos épicos das áreas que medem:
+Oito fatias. A primeira é a base. A segunda é o gate, e só ela bloqueia os épicos de `recipients-groups` e `templates`. A terceira, a quarta e a quinta dependem da segunda, porque usam o `prefetch` calibrado e o teto do S1, e são independentes entre si. As três últimas nasceram bloqueadas pelos épicos das áreas que medem, `flows`, `delivery-reports` e `redis-broker`, todos já na `main`:
 1. **Harness e S1**: o overlay, o `bench/run.sh`, o `make bench`, a biblioteca de setup do k6, a pré-carga, o `report.sql`, as amostras, `bench/results/` e as docs. O S1 no perfil de referência.
 2. **Calibração do `prefetch` e gate**: a varredura do `prefetch` no S1, os payloads de 1 KB, 64 KB e 1 MiB, o S2 com o veredito do gate, a curva a 50/70/90% do teto e os dois registros.
 3. **Escala**: o S1 com 1, 2 e 4 réplicas.
 4. **S5, S6 e S7**: n Channels e a calibração do semáforo, o custo do retry e a chegada acima do rate limit.
 5. **S8 e S9**: o Postgres sob carga longa e as contagens de uma Publication de 2M Deliveries.
-6. **S3 e S4**, bloqueado pelo épico de `flows`: Event → Flow, Group grande, tamanho do lote e head-of-line da `bulk`.
-7. **S10**, bloqueado pelo épico de `delivery-reports`: envios e Delivery reports juntos.
-8. **S1 no Redis**, bloqueado pelo épico de `redis-broker`.
+6. **S3 e S4**: Event → Flow, Group grande, tamanho do lote e head-of-line da `bulk`.
+7. **S10**: envios e Delivery reports juntos.
+8. **S1 no Redis**: o S1 com `BROKER=redis`, comparado ao S1 no RabbitMQ.
 
 A tag `v2.0.0` só sai com o relatório completo: um registro em `docs/benchmarks/` para cada um dos oito tickets.
 
@@ -233,7 +233,7 @@ Sem `from` e `to`, a janela são todas as amostras; sem `secs`, a duração é o
 
 ### S3 e S4 (ticket 6)
 
-Bloqueado pelo épico de `flows`. A forma do [Event](flows.md#na-fila), do [Flow](flows.md#flow) e do [`flow_batch`](flows.md#flow_batch) é a de `flows`, e a do Group, a de [`recipients-groups`](recipients-groups.md#group); o ticket a segue.
+A forma do [Event](flows.md#na-fila), do [Flow](flows.md#flow) e do [`flow_batch`](flows.md#flow_batch) é a de `flows`, e a do Group, a de [`recipients-groups`](recipients-groups.md#group); o ticket a segue.
 - **S3**: pré-carga de Events com `to` de 1 a 10 e sem Group, pela fila direta, para um Flow com um Channel `fake`. Mede o teto em Deliveries/s contra o S1. É o custo do salto extra de broker do `flow_batch`.
 - **S4**:
   - o `setup()` cadastra um Group de 100k membros pela rota de membros em lote, com o `setupTimeout` do k6 aumentado. Um Event para ele é drenado, e o S4 mede a vazão do fan-out;
@@ -244,11 +244,11 @@ Bloqueado pelo épico de `flows`. A forma do [Event](flows.md#na-fila), do [Flow
 
 ### S10 (ticket 7)
 
-Bloqueado pelo épico de `delivery-reports`. O gate não mede webhook, e o `fake` não emite reports ([Status de entrega](https://github.com/felipemaejima/message-dispatcher/issues/22#issuecomment-8126285074)). O S10 junta o S2 a 1.000/s com um gerador de 1.000 Delivery reports/s na rota de webhook, e mede o efeito dos reports sobre a vazão e a latência do envio. O gerador nasce com o ticket. A assinatura, o Channel que recebe os reports e a ligação com Deliveries existentes seguem [Para o S10](delivery-reports.md#para-o-s10).
+O gate não mede webhook, e o `fake` não emite reports ([Status de entrega](https://github.com/felipemaejima/message-dispatcher/issues/22#issuecomment-8126285074)). O S10 junta o S2 a 1.000/s com um gerador de 1.000 Delivery reports/s na rota de webhook, e mede o efeito dos reports sobre a vazão e a latência do envio. O gerador nasce com o ticket. A assinatura, o Channel que recebe os reports e a ligação com Deliveries existentes seguem [Para o S10](delivery-reports.md#para-o-s10).
 
 ### S1 no Redis (ticket 8)
 
-Bloqueado pelo épico de `redis-broker`. O S1 com o broker trocado pela env var de `redis-broker`, como em [Para o S1 no Redis](redis-broker.md#para-o-s1-no-redis), com o perfil de referência, comparado ao S1 no RabbitMQ.
+O S1 com o broker trocado pela env var de `redis-broker`, como em [Para o S1 no Redis](redis-broker.md#para-o-s1-no-redis), com o perfil de referência, comparado ao S1 no RabbitMQ. O adapter Redis já está na `main`; falta o próprio ticket: hoje o `make bench` ainda recusa `BROKER=redis` e sai com 2 (ver [`make bench`](#make-bench)), e o ticket entrega o que [Para o S1 no Redis](redis-broker.md#para-o-s1-no-redis) lista.
 - **Pré-carga**: o ticket começa pelo spike que confirma o `XADD` pelo `sendCommand` do módulo Redis do k6 ([Metodologia](https://github.com/felipemaejima/message-dispatcher/issues/7)). Se o `XADD` não funcionar, a pré-carga vai pela API com o `worker` em 0 réplicas, que publica pelo `Publisher` do broker configurado.
 - A profundidade vem de `XINFO GROUPS` (`lag`), por `docker compose exec`.
 
