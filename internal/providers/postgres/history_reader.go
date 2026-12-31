@@ -131,15 +131,19 @@ func (h *History) publication(ctx context.Context, project string, id uuid.UUID,
 	return ports.OnlyOne(found, func(p domain.PublicationRecord) time.Time { return p.OccurredAt })
 }
 
-const deliveryColumns = `id, publication_id, occurred_at, channel, recipient_external_id, address, status, reason, created_at, updated_at`
+const deliveryColumns = `id, publication_id, occurred_at, channel, recipient_external_id, address, status, reason, flow_key,
+	template_key, template_version, created_at, updated_at`
 
 func scanDelivery(r pgx.CollectableRow) (domain.Delivery, error) {
 	var d domain.Delivery
 	var id, publication pgtype.UUID
-	var externalID, address, reason pgtype.Text
-	err := r.Scan(&id, &publication, &d.OccurredAt, &d.Channel, &externalID, &address, &d.Status, &reason, &d.CreatedAt, &d.UpdatedAt)
+	var externalID, address, reason, flow, template pgtype.Text
+	var version pgtype.Int4
+	err := r.Scan(&id, &publication, &d.OccurredAt, &d.Channel, &externalID, &address, &d.Status, &reason, &flow, &template, &version,
+		&d.CreatedAt, &d.UpdatedAt)
 	d.ID, d.PublicationID = id.Bytes, publication.Bytes
 	d.RecipientExternalID, d.Address, d.Reason = externalID.String, address.String, domain.DeliveryReason(reason.String)
+	d.Flow, d.Template = flow.String, domain.TemplateRef{Key: template.String, Version: int(version.Int32)}
 	return d, err
 }
 
@@ -167,6 +171,9 @@ func (h *History) ListDeliveries(ctx context.Context, f ports.DeliveryFilter, li
 	}
 	if f.Publication != nil {
 		where("publication_id", pgUUID(*f.Publication))
+	}
+	if f.Flow != "" {
+		where("flow_key", f.Flow)
 	}
 	args = append(args, limit)
 	rows, err := h.pool.Query(ctx, query+fmt.Sprintf(` ORDER BY occurred_at DESC, id DESC LIMIT $%d`, len(args)), args...)

@@ -185,7 +185,8 @@ func TestIntegratedSystemSeesEachDeliveryOfItsPublicationWithTheRecipientAndOutc
 
 	want := `{"data": [{"id": "` + h.ReadDeliveries[0].ID.String() + `", "publication_id": "0f8e2a4c-1b3d-4e5f-8a9b-0c1d2e3f4a5b",
 		"occurred_at": "2026-12-27T14:03:00.123456Z", "channel": "email", "recipient": {"external_id": "u1"}, "address": "a@b.com",
-		"status": "sent", "reason": null, "created_at": "2026-12-27T14:03:01.123456Z", "updated_at": "2026-12-27T14:03:02.123456Z"}],
+		"status": "sent", "reason": null, "flow": null, "template": null, "created_at": "2026-12-27T14:03:01.123456Z",
+		"updated_at": "2026-12-27T14:03:02.123456Z"}],
 		"next_cursor": null}`
 	if w.Code != http.StatusOK || !sameJSON(t, w.Body.String(), want) {
 		t.Errorf("status %d, body %s, want 200 with %s", w.Code, w.Body.String(), want)
@@ -229,7 +230,8 @@ func TestIntegratedSystemSeesADeliveryWithItsAttempts(t *testing.T) {
 
 	want := `{"id": "` + id + `", "publication_id": "0f8e2a4c-1b3d-4e5f-8a9b-0c1d2e3f4a5b",
 		"occurred_at": "2026-12-27T14:03:00.123456Z", "channel": "email", "recipient": {"external_id": "u1"}, "address": "a@b.com",
-		"status": "sent", "reason": null, "created_at": "2026-12-27T14:03:01.123456Z", "updated_at": "2026-12-27T14:03:02.123456Z",
+		"status": "sent", "reason": null, "flow": null, "template": null, "created_at": "2026-12-27T14:03:01.123456Z",
+		"updated_at": "2026-12-27T14:03:02.123456Z",
 		"attempts": [
 			{"number": 1, "started_at": "2026-12-27T14:03:01.123456Z", "duration_ms": 80, "result": "transient", "provider": "resend",
 				"provider_message_id": null, "http_status": 503, "provider_code": null, "error": "down"},
@@ -237,6 +239,19 @@ func TestIntegratedSystemSeesADeliveryWithItsAttempts(t *testing.T) {
 				"provider_message_id": "re_1", "http_status": 200, "provider_code": null, "error": null}]}`
 	if w.Code != http.StatusOK || !sameJSON(t, w.Body.String(), want) {
 		t.Errorf("status %d, body %s, want 200 with %s", w.Code, w.Body.String(), want)
+	}
+}
+
+func TestIntegratedSystemSeesTheFlowAndTheTemplateVersionOfADeliveryOfAFlow(t *testing.T) {
+	h := storedHistory()
+	h.ReadDeliveries[0].Flow, h.ReadDeliveries[0].Template = "receipts", domain.TemplateRef{Key: "receipt", Version: 3}
+
+	var d map[string]any
+	w := readHistory(h, manageKey, "/v1/deliveries/"+h.ReadDeliveries[0].ID.String())
+	json.Unmarshal(w.Body.Bytes(), &d)
+
+	if template, _ := d["template"].(map[string]any); d["flow"] != "receipts" || template["key"] != "receipt" || template["version"] != 3.0 {
+		t.Errorf("body %s, want flow receipts and template receipt v3", w.Body.String())
 	}
 }
 

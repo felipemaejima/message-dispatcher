@@ -99,7 +99,7 @@ func (h *History) ListDeliveries(_ context.Context, f ports.DeliveryFilter, limi
 		if d.Project == f.Project && !d.OccurredAt.Before(f.From) && d.OccurredAt.Before(f.To) && newestFirst(d.Delivery, after) > 0 &&
 			(f.Status == "" || d.Status == f.Status) && (f.Reason == "" || d.Reason == f.Reason) &&
 			(f.Channel == "" || d.Channel == f.Channel) && (f.Recipient == "" || d.RecipientExternalID == f.Recipient) &&
-			(f.Publication == nil || d.PublicationID == *f.Publication) {
+			(f.Publication == nil || d.PublicationID == *f.Publication) && (f.Flow == "" || d.Flow == f.Flow) {
 			d.Attempts = nil
 			out = append(out, d.Delivery)
 		}

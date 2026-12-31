@@ -95,6 +95,8 @@ type delivery struct {
 	Address   *string                `json:"address"`
 	Status    domain.DeliveryStatus  `json:"status"`
 	Reason    *domain.DeliveryReason `json:"reason"`
+	Flow      *string                `json:"flow"`     // the key; null in a Direct message
+	Template  *domain.TemplateRef    `json:"template"` // null in a Direct message
 	CreatedAt time.Time              `json:"created_at"`
 	UpdatedAt time.Time              `json:"updated_at"`
 }
@@ -106,8 +108,11 @@ func newDelivery(d domain.Delivery, k domain.Key) delivery {
 		d.Address = ""
 	}
 	out := delivery{ID: d.ID, PublicationID: d.PublicationID, OccurredAt: d.OccurredAt.UTC(), Channel: d.Channel, Address: null(d.Address),
-		Status: d.Status, Reason: null(d.Reason), CreatedAt: d.CreatedAt.UTC(), UpdatedAt: d.UpdatedAt.UTC()}
+		Status: d.Status, Reason: null(d.Reason), Flow: null(d.Flow), CreatedAt: d.CreatedAt.UTC(), UpdatedAt: d.UpdatedAt.UTC()}
 	out.Recipient.ExternalID = null(d.RecipientExternalID)
+	if d.Template.Key != "" {
+		out.Template = &d.Template
+	}
 	return out
 }
 
@@ -201,9 +206,9 @@ func listDeliveries(history ports.HistoryReader) gin.HandlerFunc {
 			return err
 		}
 		f.Status, f.Reason = domain.DeliveryStatus(c.Query("status")), domain.DeliveryReason(c.Query("reason"))
-		f.Channel, f.Recipient = c.Query("channel"), c.Query("recipient")
+		f.Channel, f.Recipient, f.Flow = c.Query("channel"), c.Query("recipient"), c.Query("flow")
 		// text refuses a NUL and invalid UTF-8: nothing holds them, and Postgres would answer an error.
-		if filters := string(f.Status) + string(f.Reason) + f.Channel + f.Recipient; strings.ContainsRune(filters, 0) || !utf8.ValidString(filters) {
+		if filters := string(f.Status) + string(f.Reason) + f.Channel + f.Recipient + f.Flow; strings.ContainsRune(filters, 0) || !utf8.ValidString(filters) {
 			return newProblem(http.StatusBadRequest, slugValidation, "a filter must be UTF-8 without NUL")
 		}
 		if s := c.Query("publication"); s != "" {

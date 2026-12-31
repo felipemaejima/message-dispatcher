@@ -235,23 +235,31 @@ func recordDeliveries(ctx context.Context, tx pgx.Tx, ds []domain.DeliveryRecord
 	projects, channels, statuses := make([]string, n), make([]string, n), make([]string, n)
 	externalIDs, addresses, reasons := make([]pgtype.Text, n), make([]pgtype.Text, n), make([]pgtype.Text, n)
 	counts := make([]int32, n)
+	flowIDs, flowKeys, templateKeys, versions := make([]pgtype.Int8, n), make([]pgtype.Text, n), make([]pgtype.Text, n), make([]pgtype.Int4, n)
 	for i, d := range ds {
 		ids[i], occurred[i], projects[i], publications[i], channels[i] = pgUUID(d.ID), d.OccurredAt, d.Project, pgUUID(d.PublicationID), d.Channel
 		externalIDs[i], addresses[i], statuses[i], reasons[i] = text(d.RecipientExternalID), text(d.Address), string(d.Status), text(string(d.Reason))
 		counts[i], at[i] = int32(d.AttemptCount), d.At
+		if d.Flow.ID != 0 { // a flow_batch's: NULL in a Direct message
+			flowIDs[i], flowKeys[i] = pgtype.Int8{Int64: d.Flow.ID, Valid: true}, text(d.Flow.Key)
+			templateKeys[i], versions[i] = text(d.Template.Key), pgtype.Int4{Int32: int32(d.Template.Version), Valid: true}
+		}
 	}
-	// pgx surfaces the query's error through ForEachRow.
+	// pgx surfaces the query's error through ForEachRow. The Flow and the
+	// Template never change on a conflict: the same id is the same lot's.
 	rows, _ := tx.Query(ctx, `INSERT INTO deliveries (id, occurred_at, project, publication_id, channel, recipient_external_id,
-			address, status, reason, attempt_count, created_at, updated_at)
-		SELECT id, occurred_at, project, publication_id, channel, recipient_external_id, address, status, reason, attempt_count, at, at
+			address, status, reason, attempt_count, flow_id, flow_key, template_key, template_version, created_at, updated_at)
+		SELECT id, occurred_at, project, publication_id, channel, recipient_external_id, address, status, reason, attempt_count,
+			flow_id, flow_key, template_key, template_version, at, at
 		FROM unnest($1::uuid[], $2::timestamptz[], $3::text[], $4::uuid[], $5::text[], $6::text[], $7::text[], $8::text[],
-			$9::text[], $10::int[], $11::timestamptz[])
-			AS d (id, occurred_at, project, publication_id, channel, recipient_external_id, address, status, reason, attempt_count, at)
+			$9::text[], $10::int[], $11::timestamptz[], $12::bigint[], $13::text[], $14::text[], $15::int[])
+			AS d (id, occurred_at, project, publication_id, channel, recipient_external_id, address, status, reason, attempt_count, at,
+				flow_id, flow_key, template_key, template_version)
 		ON CONFLICT (id, occurred_at) DO UPDATE SET status = excluded.status, reason = excluded.reason,
 			attempt_count = excluded.attempt_count, address = coalesce(excluded.address, deliveries.address), updated_at = excluded.updated_at
 		WHERE deliveries.status NOT IN ('sent', 'failed', 'skipped')
 		RETURNING new.id, new.occurred_at, old.status, new.status, new.reason`,
-		ids, occurred, projects, publications, channels, externalIDs, addresses, statuses, reasons, counts, at)
+		ids, occurred, projects, publications, channels, externalIDs, addresses, statuses, reasons, counts, at, flowIDs, flowKeys, templateKeys, versions)
 	var changed []changedDelivery
 	var c changedDelivery
 	var id pgtype.UUID
