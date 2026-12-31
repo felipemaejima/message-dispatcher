@@ -91,7 +91,7 @@ Todas sob `/v1`, com as regras gerais de [`foundation`](foundation.md#api-regras
 
 ## Middleware de autenticação
 
-Fica em `internal/providers/http/` e é aplicado por grupo de rota, não globalmente: `GET /v1/openapi.yaml` continua sem auth, e a rota de webhook de `delivery-reports` também fica fora do Bearer.
+Fica em `internal/providers/http/` e é aplicado por grupo de rota, não globalmente: `GET /v1/openapi.yaml` continua sem auth, e a [rota de webhook](delivery-reports.md#rota-de-webhook) também fica fora do Bearer: ela é registrada fora dos grupos do middleware, e a única autenticação dela é a assinatura do Provider.
 
 1. Lê `Authorization: Bearer <chave>` (o esquema sem distinção de maiúsculas, como manda a RFC 9110). Header ausente, outro esquema ou chave vazia: **401**.
 2. Calcula o SHA-256 e busca a chave pelo hash (índice único). Não encontrada ou revogada: **401**. O corpo é o mesmo nos três casos, para não dizer se a chave existiu.
@@ -148,7 +148,7 @@ O que `foundation` deixou para cá:
 
 - **`docs/api/openapi.yaml`**: os paths das seis rotas, o `securitySchemes` `bearer` (`type: http`, `scheme: bearer`) e a `security` em cada rota autenticada. O teste de drift de `foundation` passa a cobri-las.
 - **`docs/api/problems.md`** ganha:
-  - `unauthorized` (401): sem chave, ou chave inválida ou revogada;
+  - `unauthorized` (401): sem chave, ou chave inválida ou revogada; na [rota de webhook](delivery-reports.md#rota-de-webhook), também a assinatura inválida, sem `WWW-Authenticate`;
   - `forbidden` (403): tipo de chave errado para a rota, ou escopo insuficiente;
   - `already-exists` (409): a chave natural já existe (aqui, o slug do Project). As specs seguintes reaproveitam esse `type` nas suas criações.
 
@@ -169,7 +169,6 @@ Nenhuma variável nova: o `serve` e o `instance-key` usam o `DATABASE_URL` que `
 | `project` obrigatório no payload, carimbado pela API, e dead-letter de Publication com Project ausente ou inexistente | `direct-message` |
 | Rotas de publicação e de consulta do histórico, com os seus escopos | `direct-message` |
 | Linhas de auditoria de Channels, com as credenciais redigidas | `channels` |
-| Rota de webhook fora do Bearer | `delivery-reports` |
 
 Fora do v2: login humano, JWT/OAuth, gestão de Instance keys pela API, leitura da auditoria pela Instance key, emissão de chave pelo `admin`, expiração de chave, renomear ou apagar Project e rate limit da API (fica com o proxy do operador).
 

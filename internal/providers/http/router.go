@@ -69,6 +69,7 @@ func router(logger *slog.Logger, s Services) *gin.Engine {
 	r.Use(recovery(logger), requestID, logRequests(logger), limitBody, unescapeParams)
 	v1 := r.Group("/v1")
 	v1.GET("/openapi.yaml", func(c *gin.Context) { c.Data(http.StatusOK, "application/yaml", api.OpenAPI) })
+	v1.POST("/webhooks/:project/:channel", receiveReports(logger, s.Channels, s.Notifiers, s.Publisher))
 	projects := v1.Group("/projects", authenticate(s.Keys), onlyInstanceKey)
 	projects.POST("", createProject(s.Projects))
 	projects.GET("", listProjects(s.Projects))
@@ -153,8 +154,8 @@ func requestID(c *gin.Context) {
 // logRequests writes one line per request, also when a panic passes through on
 // its way to recovery, at debug for a 2xx, info for a 4xx and error for a 5xx
 // (docs/specs/telemetry.md#log). It logs the route template, never the path nor
-// the query, which may carry an external_id, and the key_id and project of an
-// authenticated key. It also counts the request and its duration by the same
+// the query, which may carry an external_id, the key_id and project of an
+// authenticated key, and what the handler put under logAttrsKey. It also counts the request and its duration by the same
 // route (docs/specs/telemetry.md#http).
 func logRequests(logger *slog.Logger) gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -184,6 +185,10 @@ func logRequests(logger *slog.Logger) gin.HandlerFunc {
 					attrs = append(attrs, "project", k.Project)
 				}
 			}
+			extra, _ := c.Get(logAttrsKey)
+			if extra, ok := extra.([]any); ok {
+				attrs = append(attrs, extra...)
+			}
 			level := slog.LevelDebug
 			switch {
 			case status >= http.StatusInternalServerError:
@@ -191,7 +196,7 @@ func logRequests(logger *slog.Logger) gin.HandlerFunc {
 			case status >= http.StatusBadRequest:
 				level = slog.LevelInfo
 			}
-			if status >= http.StatusInternalServerError && len(c.Errors) > 0 { // only abort's 500 is meant for the log
+			if status >= http.StatusInternalServerError && len(c.Errors) > 0 { // a 5xx's cause, from abort or c.Error, goes only to the log
 				attrs = append(attrs, "error", c.Errors.Errors())
 			}
 			logger.Log(c.Request.Context(), level, "request", attrs...)

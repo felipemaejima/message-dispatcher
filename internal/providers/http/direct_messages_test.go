@@ -152,10 +152,11 @@ func TestIntegratedSystemPublishingHTMLDenseContentUnderTheCapIsAccepted(t *test
 	}
 }
 
-func TestIntegratedSystemPublishingWhileTheBrokerFailsGets500WithoutDetail(t *testing.T) {
+func TestIntegratedSystemPublishingWhileTheBrokerFailsGets503UnavailableToRepeatLater(t *testing.T) {
 	w := postDirectMessage(&portstest.Publisher{Err: errors.New("amqp: no route")}, publishKey, directMessage)
 
-	if body := problemBody(t, w); w.Code != http.StatusInternalServerError || body["type"] != problemsURL+"internal" || body["detail"] != nil {
-		t.Errorf("status %d, body %s, want 500 internal without detail", w.Code, w.Body.String())
+	body := problemBody(t, w)
+	if w.Code != http.StatusServiceUnavailable || body["type"] != problemsURL+"unavailable" || strings.Contains(w.Body.String(), "amqp") {
+		t.Errorf("status %d, body %s, want 503 unavailable without the broker's error", w.Code, w.Body.String())
 	}
 }

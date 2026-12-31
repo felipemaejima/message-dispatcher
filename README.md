@@ -57,6 +57,7 @@ message-dispatcher/
 │   ├── application/
 │   │   ├── channel_cache.go                # Cache de Channels do worker: 30 s por réplica, uma query por miss, bucket e semáforo
 │   │   ├── channels.go                     # Cria, altera e apaga (com a linha de auditoria), lê e lista os Channels
+│   │   ├── delivery_reports.go             # Handler do delivery_report no worker: grava o report na Delivery
 │   │   ├── direct_messages.go              # Handler da Direct message no worker: Deliveries, envio e histórico; despacho por type
 │   │   ├── events.go                       # Handler do Event no worker: save, Publication, Flows, lotes e Flow runs
 │   │   ├── flow_batches.go                 # Handler do lote de um Flow no worker: Flow, versão, Recipients, renderização e envio
@@ -81,6 +82,7 @@ message-dispatcher/
 │   │   ├── provider.go                     # Campos que um Provider declara, a checagem declarativa e a do conteúdo
 │   │   ├── publication.go                  # Envelope v2, validação da Direct message e motivos de dead-letter
 │   │   ├── recipient.go                    # Recipient do cadastro, o MergePatch (RFC 7396) e as regras de external_id e de Address
+│   │   ├── report.go                       # Referência opaca da Delivery, tipos de Delivery report e validação do delivery_report
 │   │   └── template.go                     # Versão de Template, o schema required, a compilação, os dados e a renderização
 │   ├── ports/
 │   │   ├── audit_log.go                    # Interface: leitura da auditoria
@@ -334,7 +336,7 @@ Todo corpo vai até 1 MiB (413 `payload-too-large` acima disso). JSON malformado
 campo desconhecido ou regra quebrada respondem 400 `validation`, com a extensão
 `errors` trazendo o caminho JSON de cada campo (`to[3].external_id`) e a regra.
 
-Toda rota, menos o `openapi.yaml`, exige `Authorization: Bearer <chave>`. Sem chave,
+Toda rota, menos o `openapi.yaml` e a [rota de webhook](#delivery-reports-do-resend), exige `Authorization: Bearer <chave>`. Sem chave,
 com outro esquema, com chave desconhecida ou revogada, a resposta é 401 `unauthorized`,
 com `WWW-Authenticate: Bearer` e o mesmo corpo nos quatro casos. A chave errada para a
 rota responde 403 `forbidden`: as rotas de `/v1/projects` só aceitam a Instance key, e as
@@ -417,7 +419,8 @@ revogue a velha: um Project pode ter várias chaves ativas ao mesmo tempo.
 Um **Channel** é uma rota de entrega nomeada do Project, ligada a um dos Providers que
 `GET /v1/providers` lista: o `name` que o Project escolhe, o Provider, o rótulo de Address que ele lê
 (`address_label`), os `settings` (o que não é segredo, no Resend o `from`), as
-`credentials` (os segredos, no Resend a `api_key`) e o `rate_limit` opcional, em req/s por
+`credentials` (os segredos, no Resend a `api_key` e o `webhook_secret` opcional dos
+[Delivery reports](#delivery-reports-do-resend)) e o `rate_limit` opcional, em req/s por
 réplica. Com uma Project key `manage` ou `admin`:
 
 ```bash
@@ -501,6 +504,52 @@ troca o nonce. Lê as mesmas variáveis do `serve`.
 **A credencial do broker equivale a acesso total** ([ADR 0001](docs/adr/0001-multi-project-tenancy.md)):
 publicar direto na fila não passa pela API nem por chave, e o payload pode afirmar qualquer
 `project`. Guarde-a como a do Postgres.
+
+#### Delivery reports do Resend
+
+O Resend avisa o que aconteceu com cada e-mail que aceitou chamando a rota de webhook, e o
+worker grava o aviso no `reports` da Delivery ([Delivery reports](#consulta-do-histórico)).
+Para um Channel `resend` receber os reports:
+
+1. exponha a API atrás do proxy reverso com TLS ([Em produção](#em-produção)): a URL do
+   Channel é `https://<host>/v1/webhooks/{project}/{channel}`, com o slug do Project e o
+   `name` do Channel;
+2. no painel do Resend (Webhooks), cadastre essa URL à mão (a API não registra o webhook no
+   Resend) e marque os eventos `email.delivered`, `email.bounced`, `email.complained`,
+   `email.failed` e `email.suppressed`. Os outros são aceitos e não gravam nada;
+3. grave no Channel o segredo de assinatura que o painel mostra (`whsec_...`). O `PATCH`
+   substitui o objeto `credentials` inteiro, então leve também a `api_key`:
+
+```bash
+curl -X PATCH -H "Authorization: Bearer $project_key" \
+  -d '{"credentials": {"api_key": "re_...", "webhook_secret": "whsec_..."}}' localhost:8080/v1/channels/email
+```
+
+Um `webhook_secret` fora de `whsec_` seguido de uma chave não vazia em base64 padrão responde 422
+`invalid-configuration`. A rota não leva Bearer (um `Authorization` é ignorado): a única
+autenticação é a assinatura Svix que o Resend manda (`svix-id`, `svix-timestamp` a até 5 min do
+relógio da API e `svix-signature`), conferida com o `webhook_secret`. A API lê o Channel do
+banco a cada pedido, então um `PATCH` vale na hora.
+
+**O webhook é da conta do Resend, não do Channel**: cada URL cadastrada recebe os eventos de
+todos os e-mails da conta. Com dois Channels na mesma conta, cadastre uma URL para cada um,
+cada qual com o seu segredo; cada Channel grava só os reports das suas Deliveries, e os do
+outro contam como `ignored` em `dispatcher_delivery_reports_total`. O painel filtra por evento,
+não por Channel.
+
+| Resposta | Quando |
+|---|---|
+| 204 | aceito: cada report vai para a fila `bulk` como `delivery_report`, e o worker o grava em segundos. Também o que nunca será gravado: evento fora da lista acima, e-mail enviado por fora do serviço (sem a tag `dispatcher_ref`) ou corpo assinado que a API não entende (log `warn`) |
+| 401 `unauthorized` | assinatura ausente ou errada, ou `svix-timestamp` fora de 5 min; sem `WWW-Authenticate` |
+| 404 `not-found` | `{project}` ou `{channel}` fora da regra (slug do Project, `name` do Channel), Project ou Channel inexistente, Channel sem `webhook_secret`, Channel `fake` (que não emite reports), credencial que nenhuma chave decifra ou Provider fora do registro |
+| 413 `payload-too-large` | corpo acima de 1 MiB |
+| 500 `internal` | Postgres fora |
+| 503 `unavailable` | o broker não confirmou: o Resend refaz, e o primeiro report de cada tipo vence |
+
+**401 e 404 desligam os reports da conta**: o Resend refaz cada evento recusado por cerca de
+27,5 h e depois desativa o endpoint, que só volta reativado no painel. Repontar o Channel para
+outro Provider, trocar o segredo no painel sem o `PATCH` ou apagar o Channel leva a isso:
+atualize o painel junto.
 
 ### Recipients
 
@@ -873,7 +922,7 @@ uma vez, com o caminho JSON (`to[3].external_id`) e a regra (`required`, `type`,
 `save` sem `external_id`). Um objeto
 que passa de 1 MiB depois do carimbo responde 413. A API não confere os Channels nem o
 conteúdo: isso é do worker, porque a configuração pode mudar até a entrega. Se o broker cair,
-recusar ou não confirmar em 5 s, a resposta é 500 `internal`, e o resto da API segue de pé; a
+recusar ou não confirmar em 5 s, a resposta é 503 `unavailable`, e o resto da API segue de pé; a
 conexão reabre no publish seguinte.
 
 **`Idempotency-Key`**: repita um POST só depois de um 5xx ou de um timeout, e sempre com o
@@ -939,7 +988,8 @@ O worker trata cada Publication assim:
 Antes da dead-letter, o worker grava a recusa em `rejected_publications` se o `project` do
 corpo existe, para quem publicou ver por quê: o `id` (se veio), o `reason` e, em `invalid`, os
 erros `{field, rule}`, nunca o corpo. `malformed`, `too_large` e `unknown_project` não gravam
-nada. Uma reentrega da mesma mensagem pode gravar uma segunda linha, e uma falha do Postgres
+nada, nem um `delivery_report` inválido (`invalid` ou `unsupported_version`), que não é
+Publication. Uma reentrega da mesma mensagem pode gravar uma segunda linha, e uma falha do Postgres
 ao gravar devolve a mensagem à fila e pausa o worker (ver abaixo). A listagem, com uma Project key `publish`, `manage` ou
 `admin`, sempre no Project da chave:
 
@@ -1041,8 +1091,9 @@ curl -H "Authorization: Bearer $project_key" "localhost:8080/v1/deliveries/$deli
   no Event sem Flow); `reason` e `missing` só no `blocked`, `recipient_count` só no `expanded`;
 - `GET /v1/publications/{id}/deliveries`: a página das Deliveries, por `id`, cada uma `{id,
   publication_id, occurred_at, channel, recipient: {external_id}, address, status, reason, flow,
-  template: {key, version}, created_at, updated_at}`. `flow` (a `key`) e `template` (a versão
-  congelada na expansão) vêm `null` na Direct message;
+  template: {key, version}, created_at, updated_at, reports: {delivered_at, bounced_at,
+  complained_at, rejected_at}}`. `flow` (a `key`) e `template` (a versão congelada na expansão)
+  vêm `null` na Direct message;
 - `GET /v1/deliveries/{id}`: a Delivery, com `attempts: [{number, started_at, duration_ms,
   result, provider, provider_message_id, http_status, provider_code, error}]` por `number`
   (`[]` numa Delivery pulada). Um campo sem valor vem `null`, e o `duration_ms` de uma
@@ -1050,6 +1101,24 @@ curl -H "Authorization: Bearer $project_key" "localhost:8080/v1/deliveries/$deli
 
 O `address` vem `null` para a chave `publish`, mesmo quando a Delivery teve um: ele pode ser o
 Address do cadastro de Recipients, que a `publish` não lê. A `manage` e a `admin` veem o valor.
+
+**Delivery reports.** O `reports` traz o que o Provider informou depois de aceitar a Delivery,
+cada campo com o horário do evento no Provider, ou `null` enquanto ele não informou:
+
+| Campo | O Provider informou que |
+|---|---|
+| `delivered_at` | entregou ao servidor do destinatário |
+| `bounced_at` | o servidor do destinatário recusou (qualquer bounce) |
+| `complained_at` | o destinatário marcou como spam |
+| `rejected_at` | desistiu de enviar depois de aceitar (no Resend, `email.failed` e `email.suppressed`) |
+
+Vale o primeiro report de cada tipo: uma repetição, um report fora de ordem ou um replay não
+muda o valor. O `status` nunca muda por um report: `sent` quer dizer "aceito pelo Provider", e
+uma Delivery `sent` pode ter `bounced_at`. A [rota de webhook](#delivery-reports-do-resend)
+recebe os reports do Provider e os publica na fila `bulk` como `delivery_report` (um objeto
+interno, como o `flow_batch`), e o worker grava cada um só na Delivery do Project e do Channel
+da URL ([spec](docs/specs/delivery-reports.md)). O `Send` leva a referência que o Provider
+ecoa: no Resend, a tag `dispatcher_ref` de cada e-mail.
 
 **O histórico é eventual**: o `GET` responde 404 até o worker consumir a Publication, e
 também para um `id` inexistente, que não é UUID ou de outro Project. O `occurred_at` é
@@ -1156,8 +1225,9 @@ do `worker`.
 | `dispatcher_history_batch_size` | histogram | (nenhum) | Deliveries por gravação (buckets 1 a 10000) |
 | `dispatcher_history_write_seconds` | histogram | (nenhum) | duração da transação de cada gravação |
 | `dispatcher_flow_runs_total` | counter | `project`, `status` | Flow runs que nasceram ou passaram de `blocked` a `expanded`, com o `status` novo |
+| `dispatcher_delivery_reports_total` | counter | `project`, `channel`, `provider`, `type`, `result` | Delivery reports gravados, com o tipo (`delivered`, `bounced`, `complained`, `rejected`) em `type` e `recorded` (preencheu o campo) ou `ignored` (repetido, ou sem Delivery do Project e do Channel) em `result`. Não contam em `dispatcher_deliveries_total` |
 
-Os valores de `status`, `reason` e `result` são os do histórico, nunca o texto do Provider.
+Os valores de `status`, `reason`, `result` e `type` são os do histórico, nunca o texto do Provider.
 
 #### Métricas do `Consumer` e do HTTP
 
@@ -1176,8 +1246,12 @@ Os valores de `status`, `reason` e `result` são os do histórico, nunca o texto
 - **`reason`**: uma unidade por dead-letter aplicada (publish na `.dead` confirmado e `ack` na
   original; no Redis, o `XADD` na `.dead` e o `XACKDEL` num `EXEC`), com o
   `x-dispatcher-reason` de [Direct messages](#direct-messages) (no Redis, o campo `reason`), inclusive
-  `malformed` e `too_large`, que não ganham linha em `GET /v1/rejected-publications`. No Redis,
-  conta também o poison, `delivery_limit`, que também não ganha linha.
+  `malformed` e `too_large`, que não ganham linha em `GET /v1/rejected-publications`. Conta
+  toda dead-letter que o worker decide, inclusive a de um lote de Flow ou de um
+  `delivery_report` inválido, que não são Publications: assim, no RabbitMQ, a profundidade da
+  `.dead` menos a soma da métrica continua sendo o poison. No Redis, conta também o poison,
+  `delivery_limit`, que também não ganha linha. O log separa o report (`delivery report
+  dead-lettered`).
 - **`queue`**: a fila de onde a mensagem veio, `default` (`MESSAGES_QUEUE`) ou `bulk`.
 - **`route`**: o template da rota (`/v1/publications/:id`), nunca o caminho com os valores; uma
   rota inexistente é `unmatched`. **`method`**: um dos nove métodos padrão, ou `other`.
@@ -1325,21 +1399,24 @@ O `serve`, o `work`, o `instance-key` e o `rotate-credentials` abrem um `pgxpool
   boot, antes de o processo abrir o pool ou o broker, não loga.
 - **API**: uma linha `request` por request, com `request_id` (o `X-Request-Id`), `method`,
   `route` (o template, como `/v1/publications/:id`, ou `unmatched`), `status`, `duration_ms` e,
-  com a chave autenticada, `key_id` e `project`. Um 500 leva o erro interno em `error`. Um panic
+  com a chave autenticada, `key_id` e `project`. Na rota de webhook, que não tem chave, leva
+  `project` e `channel` só depois que o Channel foi achado: um segmento fora da regra ou
+  inexistente não entra no log. Um 500 ou um 503 leva o erro interno em `error`. Um panic
   escreve, ao lado, uma linha `panic` com `request_id`, `panic` e `stack`.
 
 | Nível | O quê |
 |---|---|
-| `debug` | request 2xx; Delivery `sent` ou `skipped`; cada Attempt (`attempt`, com o `result`); Flow expandido, com `recipient_count` |
+| `debug` | request 2xx; Delivery `sent` ou `skipped`; cada Attempt (`attempt`, com o `result`); Flow expandido, com `recipient_count`; Delivery report `recorded` ou `ignored` (`delivery report recorded`/`delivery report ignored`, com `project`, `channel`, `delivery_id` e `type`); report descartado na rota de webhook, sem referência legível (`delivery report discarded`, com `project`, `channel` e `provider`) |
 | `info` | boot (`api started`, `worker started`, com as portas), `topology declared`, desligamento; rodada do job de partições que criou ou apagou algo; `rotate-credentials` com as contagens; `consumer resumed`; request 4xx; Delivery que vai para `retrying` |
-| `warn` | Delivery `failed`; dead-letter, com `reason`; adiamento por rate limit, com `project` e `channel`; Flow `blocked` (`flow blocked`, com `flow_run_id` e `missing`); lote que o broker não aceitou; volta do atraso do Redis que falhou (`delayed messages not moved`, com `queue` e `error`) |
+| `warn` | Delivery `failed`; dead-letter, com `reason` (a de um `delivery_report` é `delivery report dead-lettered`); adiamento por rate limit, com `project` e `channel`; Flow `blocked` (`flow blocked`, com `flow_run_id` e `missing`); lote que o broker não aceitou; corpo de webhook assinado que a API não entende (`webhook body not understood`, com `project`, `channel` e `provider`: o formato do Provider mudou); volta do atraso do Redis que falhou (`delayed messages not moved`, com `queue` e `error`) |
 | `error` | Postgres ou broker fora (`health check failed` uma vez por pane, `consumer paused` uma vez por pausa, a conexão do broker perdida); credencial que nenhuma chave decifra, com `project` e `channel`; request 5xx e panic |
 
 No padrão (`info`), o sucesso por unidade não aparece. Nunca entram em log, em nenhum nível: o
 Address, o `external_id` e os `attributes` do Recipient; `content`, `data` e o corpo da
 Publication; as chaves e o header `Authorization` (o `key_id` entra); `credentials`, `settings`,
 `CREDENTIALS_KEY` e `CREDENTIALS_KEY_PREVIOUS`; os bodies de request e response, o caminho cru e
-a query string; o valor do `Idempotency-Key` e a impressão digital; o texto do erro do Provider.
+a query string; o valor do `Idempotency-Key` e a impressão digital; o texto do erro do Provider;
+o corpo do webhook, os headers de assinatura e o `webhook_secret`.
 
 ### Comandos disponíveis
 
@@ -1467,7 +1544,7 @@ Para adicionar uma nova implementação, basta criar um novo provider respeitand
 
 ### Novo notifier (serviço de disparo)
 
-Crie uma pasta em `internal/providers/notifiers/<nome>/` implementando a interface `ports/notifier.go` (`Fields`, `ValidateChannel` e `Send` com a configuração do Channel) e registre-o na função `notifiers` do `cmd/main.go`, pelo nome do Provider. Exemplos de notifiers que podem ser adicionados:
+Crie uma pasta em `internal/providers/notifiers/<nome>/` implementando a interface `ports/notifier.go` (`Fields`, `ValidateChannel`, `Send` com a configuração do Channel e `ParseReports`, que verifica e traduz o webhook do Provider, ou devolve `domain.ErrNoReports` se ele não emite reports) e registre-o na função `notifiers` do `cmd/main.go`, pelo nome do Provider. Exemplos de notifiers que podem ser adicionados:
 
 - WhatsApp
 - SMS

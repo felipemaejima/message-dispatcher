@@ -23,9 +23,10 @@ const DaysAhead = 7
 
 // The types of the envelope the worker handles.
 const (
-	TypeDirectMessage = "direct_message"
-	TypeEvent         = "event"
-	TypeFlowBatch     = "flow_batch" // internal, out of the public contract (docs/specs/flows.md#flow_batch)
+	TypeDirectMessage  = "direct_message"
+	TypeEvent          = "event"
+	TypeFlowBatch      = "flow_batch"      // internal, out of the public contract (docs/specs/flows.md#flow_batch)
+	TypeDeliveryReport = "delivery_report" // internal, and no Publication (docs/specs/delivery-reports.md#delivery_report-na-fila)
 )
 
 // Envelope is what every Publication carries, as read. OccurredAt is in UTC,
@@ -153,10 +154,10 @@ func parseAs[T any](body []byte, typ string, wrap func(Envelope) T) (T, error) {
 }
 
 // ParsePublication reads a body off the queue by its type: a DirectMessage, an
-// Event or a FlowBatch, or, refused before its type was known, the Envelope it
-// could read.
+// Event, a FlowBatch or a delivery_report's ReportRecord, or, refused before
+// its type was known, the Envelope it could read.
 func ParsePublication(body []byte) (any, error) {
-	return parseBody(body, TypeDirectMessage, TypeEvent, TypeFlowBatch)
+	return parseBody(body, TypeDirectMessage, TypeEvent, TypeFlowBatch, TypeDeliveryReport)
 }
 
 // parseBody reads body as a Publication of one of types and validates its
@@ -177,6 +178,9 @@ func parseBody(body []byte, types ...string) (any, error) {
 	dec.UseNumber()                                                                          // attributes go to the registry with every digit
 	if err := dec.Decode(&raw); err != nil || raw == nil || dec.Decode(new(any)) != io.EOF { // EOF: nothing after the object
 		return Envelope{}, &Rejection{Reason: ReasonMalformed}
+	}
+	if raw["type"] == TypeDeliveryReport && slices.Contains(types, TypeDeliveryReport) { // no id nor occurred_at: no envelope
+		return readReport(raw)
 	}
 	var e Envelope
 	var errs FieldErrors

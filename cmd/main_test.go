@@ -517,6 +517,9 @@ func (allowing) ValidateChannel(_, _ map[string]any) error { return nil }
 func (allowing) Send(context.Context, domain.ChannelConfig, domain.OutboundDelivery) (string, error) {
 	return "", nil
 }
+func (allowing) ParseReports(domain.ChannelConfig, http.Header, []byte) ([]domain.DeliveryReport, error) {
+	return nil, domain.ErrNoReports
+}
 
 func TestOperatorBootingWithAProviderAllowingAttemptsOutOf0To8IsRefused(t *testing.T) {
 	for _, n := range []int{9, -1} {

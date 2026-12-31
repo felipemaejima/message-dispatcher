@@ -173,7 +173,8 @@ func createPublication(typ string, publisher ports.Publisher, idempotencyKeys po
 		ctx, cancel := context.WithTimeout(c.Request.Context(), publishTimeout)
 		defer cancel()
 		if err := publisher.Publish(ctx, domain.QueueDefault, stamped); err != nil {
-			return err
+			_ = c.Error(err)
+			return newProblem(http.StatusServiceUnavailable, slugUnavailable, "the broker did not take the publication: repeat later")
 		}
 		if replayed {
 			c.Header("Idempotent-Replayed", "true")

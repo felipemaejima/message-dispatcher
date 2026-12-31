@@ -194,7 +194,7 @@ Depois da autenticação, da validação do body (400) e do carimbo candidato co
 
 - O "agora" das 24 h e dos 30 s é o relógio do processo, passado ao port, como no job de partições.
 - O objeto do replay, remontado com o carimbo guardado, é byte a byte o que o original publicou. O teste de 1 MiB roda no carimbo candidato, antes da tomada, e o `occurred_at` publicado tem largura fixa (6 casas de fração, ver o [Carimbo](direct-message.md#api-post-v1direct-messages)): o candidato pesa o mesmo que qualquer replay do mesmo body, então um body aceito nunca responde 413 no replay.
-- `Idempotent-Replayed: true` só sai no 202: um replay cujo publish falha responde 500 sem ele.
+- `Idempotent-Replayed: true` só sai no 202: um replay cujo publish falha responde 503 sem ele.
 
 | Caso | Status | `type` |
 |---|---|---|
@@ -203,7 +203,8 @@ Depois da autenticação, da validação do body (400) e do carimbo candidato co
 | mesma chave, body diferente | 422 | `idempotency-key-reused` |
 | mesma chave em voo | 409 | `idempotency-key-in-flight` |
 | header fora da regra | 400 | `validation` |
-| falha ao publicar, ou Postgres fora | 500 | `internal` |
+| falha ao publicar | 503 | `unavailable` |
+| Postgres fora | 500 | `internal` |
 
 - **O replay republica sempre**, mesmo quando o original foi publicado. O worker deduplica por (`project`, `id`, `occurred_at`) e pula as Deliveries finais. Assim, o replay do cliente faz o papel de relay, sem outbox: um publish que falhou ou ficou sem confirm é refeito com o mesmo `id`.
 - **Replay com o original ainda em andamento**: o worker não sabe que a Publication é um replay.
@@ -275,7 +276,6 @@ Sem mudança no `GLOSSARY.md`, no `.env.example` nem no `payload.json`: não há
 | O quê | Spec dona |
 |---|---|
 | Cenários S5, S6 e S7, calibração do prefetch e do semáforo, recalibração do teto de 5 s | [`benchmark`](benchmark.md) |
-| `delivery_report` com `ack` ou `retry(postgres)` | `delivery-reports` |
 
 Fora do v2: limitador global entre réplicas, reprocessar a dead-letter pela API, guardar a resposta do POST para o replay e exactly-once.
 

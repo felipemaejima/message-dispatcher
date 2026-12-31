@@ -1,6 +1,6 @@
 # Spec: delivery-reports
 
-Status: planejada
+Status: implementada
 
 Décima primeira das 12 specs do v2, depois de [`flows`](flows.md). Ela traz para o histórico o que o Provider informa depois de aceitar uma Delivery:
 - a referência opaca da Delivery, enviada no `Send` e ecoada pelo Provider;
@@ -26,7 +26,7 @@ Termos em [`GLOSSARY.md`](../../GLOSSARY.md) (**Delivery report**, **Delivery**,
 
 O épico começa depois do épico de `flows`, porque o `delivery_report` anda na fila `bulk`. São dois tickets:
 
-1. **Referência e gravação**: a referência opaca em `internal/domain`, o `Send` levando-a (a tag do Resend), a migration `<n>_delivery_reports.sql`, o envelope `delivery_report` e o seu handler no worker, o `RecordReport` do port `History`, a métrica, o objeto `reports` na consulta e a parte do OpenAPI e do README que cabe a eles. Testável publicando um `delivery_report` direto na fila.
+1. **Referência e gravação**: a referência opaca em `internal/domain`, o `Send` levando-a (a tag do Resend), a migration `011_delivery_reports.sql`, o envelope `delivery_report` e o seu handler no worker, o `RecordReport` do port `History`, a métrica, o objeto `reports` na consulta e a parte do OpenAPI e do README que cabe a eles. Testável publicando um `delivery_report` direto na fila.
 2. **Rota de webhook**, bloqueado pelo 1: o `ParseReports` no `Notifier` (Resend e `fake`), o `webhook_secret` do Resend, a rota, o `type` `unavailable`, a parte do OpenAPI, do `problems.md` e do README que cabe a eles, e o teste ponta a ponta.
 
 Cada ticket atualiza as docs que muda (ver [Docs que mudam junto](#docs-que-mudam-junto)).
@@ -82,7 +82,8 @@ type Notifier interface {
 |---|---|
 | `credentials` | `webhook_secret` (`string`, opcional) |
 
-- **`ValidateChannel`**: com `webhook_secret` presente, exige o prefixo `whsec_` e o resto em base64 padrão decodificável. Sem rede, e a mensagem de erro nunca ecoa o valor.
+- **`ValidateChannel`**: com `webhook_secret` presente, exige o prefixo `whsec_` e o resto em base64 padrão decodificável e não vazio. Sem rede, e a mensagem de erro nunca ecoa o valor.
+  - **Não vazio**: `whsec_` sozinho decodifica para uma chave vazia, e com ela qualquer um assina. O mesmo vale no `ParseReports`: um segredo que não dá chave é `ErrNoReports`.
 - **Sem `webhook_secret`**: `ParseReports` devolve `domain.ErrNoReports`.
 - **Assinatura** ([Svix](https://docs.svix.com/receiving/verifying-payloads/how-manual), que o Resend usa), com a stdlib, sem SDK:
   - lê os headers `svix-id`, `svix-timestamp` e `svix-signature`. Algum ausente: `ErrInvalidSignature`;
@@ -99,8 +100,9 @@ type Notifier interface {
 | `email.failed`, `email.suppressed` | `rejected` |
 | os demais (`email.sent`, `email.delivery_delayed`, `email.opened`, `email.clicked`, `email.scheduled`, `email.received`, eventos que não são de e-mail) | lista vazia |
 
-  - `Ref` = `data.tags.dispatcher_ref`, vazio se ausente.
+  - `Ref` = `data.tags.dispatcher_ref`, vazio se ausente, inclusive com `data` ausente ou `null`.
   - `ReportedAt` = o `created_at` do nível de cima, o horário do evento. O `data.created_at` é o da criação do e-mail.
+  - **Corpo não entendido** (o "outro erro" da tabela acima: 204 e log `warn`): corpo que não é um objeto JSON e, num evento do enum, `created_at` ausente, fora do RFC 3339 ou antes do ano 0000 em UTC, `data` que não é objeto nem `null`, ou `data.tags` que não é objeto nem `null`. Sem `created_at` não há o horário do evento para gravar, e um `data` de outro formato é o formato do Resend que mudou.
 - **Um webhook é da conta do Resend, não do Channel.** Dois Channels na mesma conta recebem os reports um do outro, e cada um grava só os seus (ver [Gravação](#worker-o-delivery_report)). O operador pode filtrar por evento no painel do Resend, mas não por Channel.
 
 ### `fake`
@@ -174,7 +176,7 @@ Objeto interno da fila, fora do contrato público, como o `flow_batch`. Não é 
 
 ### Ordem
 
-1. **Validação** com a função de `internal/domain`, inclusive o `DecodeDeliveryRef` com o intervalo do `occurred_at`. Falhou: `dead_letter(invalid)`, ou `unsupported_version`, com os motivos de [`direct-message`](direct-message.md#motivos-de-dead-letter). Não há linha em `rejected_publications`: não é Publication, e quem o publicou foi a própria API. Como a API já valida, só um `delivery_report` publicado direto na fila chega aqui inválido.
+1. **Validação** com a função de `internal/domain`, inclusive o `DecodeDeliveryRef` com o intervalo do `occurred_at`. Falhou: `dead_letter(invalid)`, ou `unsupported_version`, com os motivos de [`direct-message`](direct-message.md#motivos-de-dead-letter). Não há linha em `rejected_publications`: não é Publication, e quem o publicou foi a própria API. O log `warn` é `delivery report dead-lettered`, com o `reason`, e não o da Publication. A dead-letter conta em `dispatcher_rejected_publications_total`, como toda dead-letter do worker ([`telemetry`](telemetry.md#consumer)). Como a API já valida, só um `delivery_report` publicado direto na fila chega aqui inválido.
 2. **Gravação**: `RecordReport` do port `History`.
 3. **Desfecho**: `ack`. Uma falha de Postgres devolve `retry(postgres)`, que pausa o consumo como em [`delivery-guarantees`](delivery-guarantees.md#pausa-por-pane-de-postgres).
 
@@ -199,9 +201,9 @@ WHERE project = $project AND channel = $channel AND id = $id AND occurred_at = $
 
 ## Histórico
 
-### Migration `<n>_delivery_reports.sql`
+### Migration `011_delivery_reports.sql`
 
-Aditiva, com `<n>` o próximo número livre na `main` quando o ticket 1 for implementado:
+Aditiva, com o próximo número livre na `main` quando o ticket 1 foi implementado:
 - `deliveries` ganha `delivered_at`, `bounced_at`, `complained_at` e `rejected_at`, `timestamptz` nulos, sem padrão e sem índice. Na tabela pai particionada, o `ADD COLUMN` nulo sem padrão só mexe no catálogo e chega a todas as partições.
 - **Sem índice**, para que o `UPDATE` seja HOT, como o de `status`.
 - A retenção é a das partições de `deliveries`.
@@ -246,7 +248,7 @@ Sem filtro novo em `GET /deliveries`. Os escopos não mudam.
 - **`docs/api/openapi.yaml`**: o path `POST /webhooks/{project}/{channel}` com `security: []`, corpo `application/json` livre e as respostas da tabela; o objeto `reports` no schema da Delivery; o `webhook_secret` no exemplo de `credentials` do Resend.
 - **`docs/api/problems.md`**:
   - `unauthorized` passa a citar a assinatura inválida da rota de webhook, sem `WWW-Authenticate`;
-  - `unavailable` (503), novo: uma dependência de que o pedido precisa está fora, e repetir depois resolve.
+  - `unavailable` (503), novo: uma dependência de que o pedido precisa está fora, e repetir depois resolve. `POST /v1/direct-messages` e `POST /v1/events` passam a usá-lo também na falha ao publicar ([`direct-message`](direct-message.md#api-post-v1direct-messages)).
 
 ## `.env.example`
 

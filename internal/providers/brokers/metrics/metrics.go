@@ -16,7 +16,7 @@ var (
 	}, []string{"outcome", "queue"})
 	RejectedPublications = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "dispatcher_rejected_publications_total",
-		Help: "Publications the worker dead-lettered, by reason and queue.",
+		Help: "Messages the worker dead-lettered, Publications, flow_batch and delivery_report alike, by reason and queue.",
 	}, []string{"reason", "queue"})
 )
 

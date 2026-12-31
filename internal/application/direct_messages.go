@@ -71,11 +71,13 @@ func (a *Admission) admit(ctx context.Context, log *slog.Logger, e domain.Envelo
 }
 
 // Handler hands each message to the handler of its type, reading it once: an
-// Event to events, a flow_batch to batches, anything else to direct, which
-// dead-letters what it does not handle.
-func Handler(direct *DirectMessages, events *Events, batches *FlowBatches) func(ctx context.Context, body []byte) domain.Outcome {
+// Event to events, a flow_batch to batches, a delivery_report to reports,
+// anything else to direct, which dead-letters what it does not handle.
+func Handler(direct *DirectMessages, events *Events, batches *FlowBatches, reports *DeliveryReports) func(ctx context.Context, body []byte) domain.Outcome {
 	return func(ctx context.Context, body []byte) domain.Outcome {
 		switch p, err := domain.ParsePublication(body); p := p.(type) {
+		case domain.ReportRecord:
+			return reports.handle(ctx, p, err)
 		case domain.Event:
 			return events.handle(ctx, p, err)
 		case domain.FlowBatch:
@@ -264,7 +266,7 @@ func deliver(ctx, db context.Context, log *slog.Logger, history ports.History, r
 				Result: domain.ResultSending, Provider: rt.channel.Provider}
 			first.Attempts = append(first.Attempts, a)
 			sends[d.Channel] = append(sends[d.Channel], &send{delivery: d, attempt: a, reservation: reservation,
-				outbound: domain.OutboundDelivery{ID: d.ID, Address: t.address, Content: content}})
+				outbound: domain.OutboundDelivery{ID: d.ID, Ref: domain.EncodeDeliveryRef(d.ID, d.OccurredAt), Address: t.address, Content: content}})
 		}
 		first.Deliveries = append(first.Deliveries, d)
 	}

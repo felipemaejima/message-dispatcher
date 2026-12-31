@@ -3,17 +3,23 @@ package main
 import (
 	"cmp"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/felipemaejima/message-dispatcher/internal/application"
+	"github.com/felipemaejima/message-dispatcher/internal/domain"
 	"github.com/felipemaejima/message-dispatcher/internal/providers/postgres"
 )
 
@@ -470,5 +476,127 @@ func TestSystemPublishingAnEventGetsEachRecipientOfItsFlowSentTheTemplateOnce(t 
 	want := []string{"u1 inline@x.com receipts receipt v1", "u2 u2@x.com receipts receipt v1", "u3 u3@x.com receipts receipt v1"}
 	if !slices.Equal(got, want) {
 		t.Errorf("Deliveries do Flow %q, quer %q: o u1 do to vence o do Group", got, want)
+	}
+}
+
+// e2eWebhookSecret is the webhook_secret the test's Channel gets: whsec_ and a key in base64.
+const e2eWebhookSecret = "whsec_ZTJlLXdlYmhvb2stc2VjcmV0LWRvLXRlc3Rl"
+
+// webhook posts a Resend event of typ, created at createdAt, with the reference
+// ref, to the webhook of project and channel, signed with secret as Svix signs
+// it, and returns the status and headers.
+func webhook(t *testing.T, project, channel, secret, typ, createdAt, ref string) (int, http.Header) {
+	t.Helper()
+	body := `{"type": "` + typ + `", "created_at": "` + createdAt + `", "data": {"to": ["a@b.com"], "tags": {"dispatcher_ref": "` + ref + `"}}}`
+	id, timestamp := fmt.Sprintf("msg_%d", time.Now().UnixNano()), strconv.FormatInt(time.Now().Unix(), 10)
+	key, _ := base64.StdEncoding.DecodeString(strings.TrimPrefix(secret, "whsec_"))
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(id + "." + timestamp + "." + body))
+	req, err := http.NewRequest(http.MethodPost, os.Getenv("API_URL")+"/v1/webhooks/"+project+"/"+channel, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("svix-id", id)
+	req.Header.Set("svix-timestamp", timestamp)
+	req.Header.Set("svix-signature", "v1,"+base64.StdEncoding.EncodeToString(mac.Sum(nil)))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST webhook: %v", err)
+	}
+	resp.Body.Close()
+	return resp.StatusCode, resp.Header
+}
+
+// TestProviderReportingADeliveryThroughTheWebhookHasItInTheHistoryWithTheStatusUnchanged
+// runs the first two acceptance criteria of docs/specs/delivery-reports.md against
+// the api and worker of the make up, without the network: a fake Channel
+// repointed to resend with a webhook_secret, which the webhook route never calls.
+func TestProviderReportingADeliveryThroughTheWebhookHasItInTheHistoryWithTheStatusUnchanged(t *testing.T) {
+	project := newProjectWithEmailChannel(t, "admin")
+	call(t, http.MethodPost, "/v1/channels", project.Key, `{"name": "sandbox", "provider": "fake", "address_label": "email"}`, http.StatusCreated, nil)
+	location := call(t, http.MethodPost, "/v1/direct-messages", project.Key, `{"content": {"email": {"subject": "Oi", "html": "<p>e2e</p>"}},
+		"to": [{"addresses": {"email": "a@b.com"}}]}`, http.StatusAccepted, nil).Get("Location")
+	path, query, _ := strings.Cut(location, "?")
+	var page struct {
+		Data []struct {
+			ID         string    `json:"id"`
+			OccurredAt time.Time `json:"occurred_at"`
+			Status     string    `json:"status"`
+		} `json:"data"`
+	}
+	for deadline := time.Now().Add(15 * time.Second); len(page.Data) != 1 || page.Data[0].Status != "sent"; time.Sleep(200 * time.Millisecond) {
+		status, _, answer := send(t, http.MethodGet, path+"/deliveries?"+query, project.Key, "")
+		json.Unmarshal(answer, &page)
+		if (status != http.StatusOK && status != http.StatusNotFound) || time.Now().After(deadline) {
+			t.Fatalf("GET %s: status %d, body %s, quer a Delivery sent", path, status, answer)
+		}
+	}
+	d := page.Data[0]
+	ref := domain.EncodeDeliveryRef(uuid.MustParse(d.ID), d.OccurredAt)
+	call(t, http.MethodPatch, "/v1/channels/email", project.Key, `{"provider": "resend", "settings": {"from": "noreply@example.com"},
+		"credentials": {"api_key": "re_fake", "webhook_secret": "`+e2eWebhookSecret+`"}}`, http.StatusOK, nil)
+
+	type reports struct {
+		DeliveredAt *time.Time `json:"delivered_at"`
+		BouncedAt   *time.Time `json:"bounced_at"`
+	}
+	// reportsOnceSet reads the Delivery until done says its reports are in.
+	reportsOnceSet := func(done func(reports) bool) (string, reports) {
+		t.Helper()
+		var got struct {
+			Status  string  `json:"status"`
+			Reports reports `json:"reports"`
+		}
+		for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+			call(t, http.MethodGet, "/v1/deliveries/"+d.ID+"?"+query, project.Key, "", http.StatusOK, &got)
+			if done(got.Reports) {
+				return got.Status, got.Reports
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("reports %+v, ainda sem o esperado", got.Reports)
+			}
+		}
+	}
+	deliveredAt := time.Date(2026, 12, 27, 14, 3, 5, 123000000, time.UTC)
+	if status, _ := webhook(t, project.Slug, "email", e2eWebhookSecret, "email.delivered", deliveredAt.Format(time.RFC3339Nano), ref); status != http.StatusNoContent {
+		t.Fatalf("email.delivered: status %d, quer 204", status)
+	}
+	if status, r := reportsOnceSet(func(r reports) bool { return r.DeliveredAt != nil }); status != "sent" || !r.DeliveredAt.Equal(deliveredAt) {
+		t.Errorf("status %s e delivered_at %v, quer sent e %v", status, r.DeliveredAt, deliveredAt)
+	}
+
+	// The second delivered is ignored: the worker's metric says when it was handled.
+	if status, _ := webhook(t, project.Slug, "email", e2eWebhookSecret, "email.delivered", "2026-12-27T15:00:00Z", ref); status != http.StatusNoContent {
+		t.Fatalf("segundo email.delivered: status %d, quer 204", status)
+	}
+	ignored := `dispatcher_delivery_reports_total{channel="email",project="` + project.Slug + `",provider="resend",result="ignored",type="delivered"} 1`
+	for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		resp, err := http.Get("http://worker:9090/metrics")
+		if err != nil {
+			t.Fatalf("GET /metrics do worker: %v", err)
+		}
+		metrics, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if strings.Contains(string(metrics), "\n"+ignored+"\n") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("/metrics do worker sem %q", ignored)
+		}
+	}
+	bouncedAt := time.Date(2026, 12, 27, 16, 0, 0, 0, time.UTC)
+	if status, _ := webhook(t, project.Slug, "email", e2eWebhookSecret, "email.bounced", bouncedAt.Format(time.RFC3339Nano), ref); status != http.StatusNoContent {
+		t.Fatalf("email.bounced: status %d, quer 204", status)
+	}
+	if status, r := reportsOnceSet(func(r reports) bool { return r.BouncedAt != nil }); status != "sent" || !r.BouncedAt.Equal(bouncedAt) || !r.DeliveredAt.Equal(deliveredAt) {
+		t.Errorf("status %s, delivered_at %v e bounced_at %v, quer sent, %v e %v", status, r.DeliveredAt, r.BouncedAt, deliveredAt, bouncedAt)
+	}
+
+	status, header := webhook(t, project.Slug, "email", "whsec_b3V0cm8tc2VncmVkby1kZS1vdXRyYS1jb250YQ==", "email.delivered", "2026-12-27T17:00:00Z", ref)
+	if status != http.StatusUnauthorized || header.Get("WWW-Authenticate") != "" {
+		t.Errorf("assinatura errada: status %d, WWW-Authenticate %q, quer 401 sem ele", status, header.Get("WWW-Authenticate"))
+	}
+	if status, _ := webhook(t, project.Slug, "sandbox", e2eWebhookSecret, "email.delivered", "2026-12-27T17:00:00Z", ref); status != http.StatusNotFound {
+		t.Errorf("Channel fake: status %d, quer 404", status)
 	}
 }

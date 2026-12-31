@@ -244,7 +244,7 @@ Bloqueado pelo épico de `flows`. A forma do [Event](flows.md#na-fila), do [Flow
 
 ### S10 (ticket 7)
 
-Bloqueado pelo épico de `delivery-reports`. O gate não mede webhook, e o `fake` não emite reports ([Status de entrega](https://github.com/felipemaejima/message-dispatcher/issues/22#issuecomment-8126285074)). O S10 junta o S2 a 1.000/s com um gerador de 1.000 Delivery reports/s na rota de webhook, e mede o efeito dos reports sobre a vazão e a latência do envio. O gerador nasce com o ticket. A assinatura, o Channel que recebe os reports e a ligação com Deliveries existentes seguem a spec `delivery-reports`.
+Bloqueado pelo épico de `delivery-reports`. O gate não mede webhook, e o `fake` não emite reports ([Status de entrega](https://github.com/felipemaejima/message-dispatcher/issues/22#issuecomment-8126285074)). O S10 junta o S2 a 1.000/s com um gerador de 1.000 Delivery reports/s na rota de webhook, e mede o efeito dos reports sobre a vazão e a latência do envio. O gerador nasce com o ticket. A assinatura, o Channel que recebe os reports e a ligação com Deliveries existentes seguem [Para o S10](delivery-reports.md#para-o-s10).
 
 ### S1 no Redis (ticket 8)
 
@@ -296,7 +296,6 @@ Sem mudança no `GLOSSARY.md`, nos ADRs, no `.env.example`, no `payload.json` ne
 | O quê | Dono |
 |---|---|
 | O plano B do histórico, se o gate o acionar | issue aberta pelo ticket 2 |
-| A rota de webhook e a assinatura que o gerador do S10 usa | `delivery-reports` |
 
 Fora do v2: Prometheus e Grafana no bench, benchmark no CI, micro-benchmarks com `go test -bench` (só se um caso pedir) e o bench em Kubernetes.
 
