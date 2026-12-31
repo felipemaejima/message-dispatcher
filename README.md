@@ -105,7 +105,7 @@ message-dispatcher/
 │       │   │   ├── broker.go               # Publisher e Consumer RabbitMQ, e a topologia (fila e .dead)
 │       │   │   └── broker_integration_test.go
 │       │   └── redis/
-│       │       ├── broker.go               # Publisher e Consumer Redis Streams, a topologia (os dois streams e o grupo) e o mover do atraso
+│       │       ├── broker.go               # Publisher e Consumer Redis Streams, a topologia (os dois streams e o grupo), o mover do atraso, o reclaim e o poison
 │       │       └── broker_integration_test.go
 │       ├── notifiers/
 │       │   ├── fake/
@@ -232,10 +232,18 @@ Cada broker mora num arquivo Compose próprio, e só o do escolhido é lido:
   (`<MESSAGES_QUEUE>.delayed` ou `<MESSAGES_QUEUE>.bulk.delayed`), com o horário da volta, e
   cada `work` a devolve ao stream de origem a cada 1 s, também durante a pausa. A dead-letter
   é o stream `<MESSAGES_QUEUE>.dead`, com os campos `body` e `reason`. Na saída limpa, o `work`
-  sai do grupo (`XGROUP DELCONSUMER`). Um erro do Redis na leitura ou num desfecho faz o
-  `work` sair com 1, e o Compose o sobe de novo.
-- **Até o reclaim chegar** ([spec](docs/specs/redis-broker.md#reclaim-e-poison)), uma réplica
-  que cai com mensagens em mãos as deixa presas no PEL do grupo: nada as entrega de novo.
+  sai do grupo (`XGROUP DELCONSUMER`). Um erro do Redis na leitura, no heartbeat ou num
+  desfecho faz o `work` sair com 1, e o Compose o sobe de novo.
+- **Reclaim** ([spec](docs/specs/redis-broker.md#reclaim-e-poison)): a cada 20 s, o `work`
+  renova (`XCLAIM … JUSTID`) as mensagens que tem em mãos, por mais que o handler demore, e a
+  leitura leva `CLAIM 60000`: uma mensagem parada há 60 s no PEL de qualquer consumer, porque a
+  réplica dela caiu, vai para quem ler primeiro. Uma réplica que cai tem as mensagens entregues
+  de novo em cerca de 60 s. Um handler que fica 60 s sem heartbeat (travado ou sem rede) pode
+  ter a mensagem tomada e processada duas vezes.
+- **Poison**: o claim traz quantas vezes a mensagem já foi entregue, e só uma queda soma (o
+  retry e o adiamento voltam como entrada nova). Acima de 20 entregas, o `work` a manda para a
+  `.dead` com `reason` `delivery_limit`, sem processá-la, e loga `warn` `publication dead-lettered`
+  com `reason` e `queue`.
 
 No RabbitMQ, o `serve` e o `work` declaram a topologia ao subir: a fila `MESSAGES_QUEUE`, a
 `<MESSAGES_QUEUE>.bulk`, com os mesmos argumentos, e a `<MESSAGES_QUEUE>.dead`, a dead-letter
@@ -271,8 +279,11 @@ desfecho e sai dentro dos 30 s do Compose (ver [Direct messages](#direct-message
   2, 4, …, 14 min nos dois. No RabbitMQ, um adiamento depois de retries espera pelo
   `delivery-count` da mensagem; no Redis, que não tem esse contador, não espera mais que 2 min.
 - **Crash**: o RabbitMQ devolve a mensagem quando a conexão fecha. O Redis a devolve em cerca
-  de 60 s, pelo reclaim (ainda não implementado: ver acima).
+  de 60 s, pelo reclaim.
 - **Poison**: o RabbitMQ conta retries e quedas no `delivery-count`. O Redis conta só quedas.
+  Nos dois, acima de 20 a mensagem vai para a `.dead` com `delivery_limit`: no RabbitMQ pelo
+  broker, contada pelo `rabbitmq_prometheus`; no Redis pelo `work`, contada em
+  `dispatcher_rejected_publications_total`.
 
 ### Instance key
 
@@ -921,6 +932,7 @@ O worker trata cada Publication assim:
 | `invalid` | a validação do envelope falhou |
 | `unknown_project` | o `project` não existe |
 | `out_of_window` | `occurred_at` fora de `agora − HISTORY_RETENTION_DAYS` até `agora + 7 dias` |
+| `delivery_limit` | só no Redis: entregue mais de 20 vezes por quedas do worker (o poison); nunca grava em `rejected_publications` |
 
 Antes da dead-letter, o worker grava a recusa em `rejected_publications` se o `project` do
 corpo existe, para quem publicou ver por quê: o `id` (se veio), o `reason` e, em `invalid`, os
@@ -964,7 +976,8 @@ manda a Publication para a `.dead`: ela leva `ack` quando todas ficam finais, e 
 reenviar publica de novo. A `.dead` recebe, além das recusas acima, a mensagem devolvida com o
 `delivery-count` acima de 20 (o `delivery-limit`, com `x-death` `delivery_limit`): o retry
 conta no máximo 7, e o resto vem de quedas do worker com a mensagem em mãos, ou seja, um
-poison que derruba o worker repetidamente.
+poison que derruba o worker repetidamente. No Redis, o poison chega à `.dead` com o campo
+`reason` `delivery_limit`, pelo [reclaim](#escolha-do-broker), contando só as quedas.
 
 **Rate limit.** O `rate_limit` de um Channel espaça os envios dele por igual (burst 1), **por
 réplica** do worker: N réplicas mandam até N × a taxa, então cadastre a taxa do Provider
@@ -1161,7 +1174,8 @@ Os valores de `status`, `reason` e `result` são os do histórico, nunca o texto
 - **`reason`**: uma unidade por dead-letter aplicada (publish na `.dead` confirmado e `ack` na
   original; no Redis, o `XADD` na `.dead` e o `XACKDEL` num `EXEC`), com o
   `x-dispatcher-reason` de [Direct messages](#direct-messages) (no Redis, o campo `reason`), inclusive
-  `malformed` e `too_large`, que não ganham linha em `GET /v1/rejected-publications`.
+  `malformed` e `too_large`, que não ganham linha em `GET /v1/rejected-publications`. No Redis,
+  conta também o poison, `delivery_limit`, que também não ganha linha.
 - **`queue`**: a fila de onde a mensagem veio, `default` (`MESSAGES_QUEUE`) ou `bulk`.
 - **`route`**: o template da rota (`/v1/publications/:id`), nunca o caminho com os valores; uma
   rota inexistente é `unmatched`. **`method`**: um dos nove métodos padrão, ou `other`.
@@ -1200,7 +1214,9 @@ O Redis não tem exporter no Compose (o Prometheus implantado está fora do v2).
   e `ZCARD <stream>.delayed`, as mensagens esperando o atraso;
 - **Dead-letter**: `XLEN messages.dead`, inspecionada com `XRANGE` (cada entrada traz `body` e
   `reason`) e apagada com `XDEL`. A dead-letter feita pelo worker conta em
-  `dispatcher_rejected_publications_total`.
+  `dispatcher_rejected_publications_total`;
+- **Poison**: sem exporter, é o `dispatcher_rejected_publications_total{reason="delivery_limit"}`,
+  que o `work` conta ao mandar para a `.dead` a mensagem entregue mais de 20 vezes.
 
 ```bash
 docker compose exec redis redis-cli XINFO GROUPS messages
