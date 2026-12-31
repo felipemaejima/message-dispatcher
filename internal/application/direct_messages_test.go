@@ -1085,6 +1085,26 @@ func TestSystemPublishingToARateLimitedChannelHasTheTailBeyond5sDeferredWithoutR
 	})
 }
 
+func TestProjectReadingTheAttemptsOfARateLimitedChannelSeesWhenEachProviderCallStartedAndHowLongItTook(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorker()
+		w.rateLimited(1)
+		w.notifier.onSend = func(context.Context) { time.Sleep(200 * time.Millisecond) } // the Provider takes 200 ms to answer
+		recorded := time.Now()
+
+		w.handle(t, manyRecipients(t, 3))
+
+		for i := range 3 {
+			id := domain.DeliveryID("acme", uuid.MustParse(publicationUUID), "", fmt.Sprintf("e:u-%02d", i), "email")
+			a := w.history.Attempts[portstest.AttemptKey{Delivery: id, Number: 1}]
+			// u-00 is sent at once; each next one waits for its token, 1 s after the previous one.
+			if want := recorded.Add(time.Duration(i) * time.Second); !a.StartedAt.Equal(want) || a.Duration != 200*time.Millisecond {
+				t.Errorf("u-%02d's Attempt started at %v and took %v, want %v and 200ms", i, a.StartedAt, a.Duration, want)
+			}
+		}
+	})
+}
+
 func TestRecipientsOfARateLimitedChannelNeverGetSendsFasterThanItsRateWhenTheProviderAnswersSlowly(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorker()
@@ -1232,6 +1252,31 @@ func TestWorkerStoppingWhileDeliveriesWaitForTheirTokensStopsWaitingRequeuesThem
 		channels, _ := w.channels.Channels(context.Background(), "acme", []string{"email"})
 		if wait := channels["email"].Limiter.Reserve().Delay(); wait != time.Second {
 			t.Errorf("the next send waits %v, want 1s: only u-00's token stays spent", wait)
+		}
+	})
+}
+
+func TestProjectReadingTheAttemptsOfDeliveriesTheWorkerStoppedBeforeSendingSeesTheTimeTheyWereRecorded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorker()
+		w.rateLimited(1)
+		ctx, stop := context.WithCancel(context.Background())
+		w.notifier.onSend = func(context.Context) { // SIGTERM arrives 300 ms into the first send
+			time.Sleep(300 * time.Millisecond)
+			stop()
+		}
+		recorded := time.Now()
+
+		w.Handle(ctx, manyRecipients(t, 3))
+
+		for i, want := range []domain.AttemptResult{domain.ResultSucceeded, domain.ResultSending, domain.ResultSending} {
+			id := domain.DeliveryID("acme", uuid.MustParse(publicationUUID), "", fmt.Sprintf("e:u-%02d", i), "email")
+			if a := w.history.Attempts[portstest.AttemptKey{Delivery: id, Number: 1}]; a.Result != want || !a.StartedAt.Equal(recorded) {
+				t.Errorf("u-%02d's Attempt %+v, want %s, started at %v", i, a, want, recorded)
+			}
+		}
+		if took := time.Since(recorded); took != 300*time.Millisecond {
+			t.Errorf("took %v, want the 300 ms of the send in flight", took)
 		}
 	})
 }

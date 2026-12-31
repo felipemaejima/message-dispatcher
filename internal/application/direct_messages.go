@@ -325,11 +325,11 @@ func deliver(ctx, db context.Context, log *slog.Logger, history ports.History, r
 						return
 					}
 				}
-				start := time.Now()
+				s.attempt.StartedAt = time.Now() // the first transaction's was provisional: the waits above do not count
 				// The call in flight outlives the cancellation, bounded by the adapter's timeout.
 				providerID, err := rt.notifier.Send(db, config, s.outbound)
 				<-rt.channel.Slots
-				s.attempt.Duration = time.Since(start)
+				s.attempt.Duration = time.Since(s.attempt.StartedAt)
 				outcome(s, rt.maxAttempts, providerID, err)
 			}
 		})
