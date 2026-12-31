@@ -2,7 +2,10 @@ package application
 
 import (
 	"reflect"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
 	"github.com/felipemaejima/message-dispatcher/internal/ports"
@@ -54,6 +57,48 @@ func TestWorkerSendingAVersionCompilesItOncePerChannelAndProvider(t *testing.T) 
 		if _, errs := cache.Content(k.t, k.channel, "resend"); errs == nil {
 			t.Errorf("%s/%s/%d %s: got the cached content, want it compiled anew", k.t.Project, k.t.Key, k.t.Version, k.channel)
 		}
+	}
+}
+
+// gateNotifier is a Provider whose Fields, which a compilation reads once,
+// counts the call, signals entered on the first and waits for release.
+type gateNotifier struct {
+	*recordingNotifier
+	calls            atomic.Int32
+	entered, release chan struct{}
+}
+
+func (g *gateNotifier) Fields() domain.ProviderFields {
+	if g.calls.Add(1) == 1 {
+		close(g.entered)
+	}
+	<-g.release
+	return g.recordingNotifier.Fields()
+}
+
+func TestWorkerSendingTwoKeysAtOnceCompilesEachOnceWithoutOneWaitingForTheOther(t *testing.T) {
+	gate := &gateNotifier{recordingNotifier: &recordingNotifier{}, entered: make(chan struct{}), release: make(chan struct{})}
+	cache := NewTemplateCache(map[string]ports.Notifier{"slow": gate, "resend": &recordingNotifier{}})
+	v1 := domain.Template{Project: "acme", Key: "welcome", Version: 1,
+		Content: map[string]map[string]string{"email": {"subject": "Oi", "html": "<p>oi</p>"}}}
+	var slow sync.WaitGroup
+	for range 8 {
+		slow.Go(func() { cache.Content(v1, "email", "slow") })
+	}
+	<-gate.entered
+
+	done := make(chan struct{})
+	go func() { cache.Content(v1, "email", "resend"); close(done) }()
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Error("other key: still waiting for the compilation in progress, want it compiled meanwhile")
+	}
+	close(gate.release)
+	slow.Wait()
+	if n := gate.calls.Load(); n != 1 {
+		t.Errorf("8 concurrent sends of one key: %d compilations, want 1", n)
 	}
 }
 

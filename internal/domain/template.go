@@ -283,9 +283,10 @@ func guardRanges(tree *parse.Tree) {
 }
 
 // outlookLid is a lid of an Outlook conditional comment: <!--[if …]>, maybe
-// followed by <!-->, and <![endif]-->, maybe preceded by <!--. The condition
-// holds no braces nor angle brackets, so a lid never wraps an action.
-var outlookLid = regexp.MustCompile(`<!--\[if [^\]{}<>]+\]>(?:<!-->)?|(?:<!--)?<!\[endif\]-->`)
+// followed by <!--> or the empty comment <!-- -->, and <![endif]-->, maybe
+// preceded by <!--. The condition holds no braces nor angle brackets, so a lid
+// never wraps an action.
+var outlookLid = regexp.MustCompile(`<!--\[if [^\]{}<>]+\]>(?:<!-->|<!--\s*-->)?|(?:<!--)?<!\[endif\]-->`)
 
 // lidFunc is the internal function each lid becomes: the author's source never
 // reaches it, for it is checked without it, and an unknown function is syntax.

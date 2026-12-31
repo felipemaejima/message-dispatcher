@@ -15,7 +15,6 @@ import (
 
 	"github.com/felipemaejima/message-dispatcher/internal/application"
 	"github.com/felipemaejima/message-dispatcher/internal/providers/postgres"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // call sends body to the API of the make up with key, decodes the answer into
@@ -51,12 +50,12 @@ func send(t *testing.T, method, path, key, body string) (int, http.Header, []byt
 	return resp.StatusCode, resp.Header, answer
 }
 
-// e2eProject is a Project made for one test, with an admin key.
+// e2eProject is a Project made for one test, with a key of the scope it asks.
 type e2eProject struct{ Slug, Key string }
 
 // newProjectWithEmailChannel skips outside the make up; else it makes a
-// Project, its admin key and a Channel email on the fake Provider.
-func newProjectWithEmailChannel(t *testing.T) e2eProject {
+// Project, its key of scope and a Channel email on the fake Provider.
+func newProjectWithEmailChannel(t *testing.T, scope string) e2eProject {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("integracao: exige o make up")
@@ -76,7 +75,7 @@ func newProjectWithEmailChannel(t *testing.T) e2eProject {
 	}
 	project := e2eProject{Slug: fmt.Sprintf("e2e-%d", time.Now().UnixNano())} // Projects are never deleted
 	call(t, http.MethodPost, "/v1/projects", instanceKey, `{"slug": "`+project.Slug+`"}`, http.StatusCreated, nil)
-	call(t, http.MethodPost, "/v1/projects/"+project.Slug+"/keys", instanceKey, `{"scope": "admin"}`, http.StatusCreated, &project)
+	call(t, http.MethodPost, "/v1/projects/"+project.Slug+"/keys", instanceKey, `{"scope": "`+scope+`"}`, http.StatusCreated, &project)
 	call(t, http.MethodPost, "/v1/channels", project.Key, `{"name": "email", "provider": "fake", "address_label": "email"}`, http.StatusCreated, nil)
 	return project
 }
@@ -84,7 +83,7 @@ func newProjectWithEmailChannel(t *testing.T) e2eProject {
 // TestSystemPublishingThroughTheAPIGetsItsDirectMessageSentByTheWorkerAndRecorded
 // runs against the api and worker of the make up, with the fake Provider on.
 func TestSystemPublishingThroughTheAPIGetsItsDirectMessageSentByTheWorkerAndRecorded(t *testing.T) {
-	key := newProjectWithEmailChannel(t)
+	key := newProjectWithEmailChannel(t, "admin")
 	// make up waits for both healthy; their telemetry port answers on the Compose network.
 	for _, health := range []string{"http://api:9090/health", "http://worker:9090/health"} {
 		resp, err := http.Get(health)
@@ -160,10 +159,11 @@ func TestSystemPublishingThroughTheAPIGetsItsDirectMessageSentByTheWorkerAndReco
 
 // TestIntegratedSystemVersioningATemplateThroughTheAPIGetsTheNumberingThatNeverRestarts
 // runs the first two scenarios of docs/specs/templates.md against the api of the
-// make up, with a manage key and a Channel on the fake Provider.
+// make up, with an admin key, which manages, and a Channel on the fake Provider.
 func TestIntegratedSystemVersioningATemplateThroughTheAPIGetsTheNumberingThatNeverRestarts(t *testing.T) {
-	ctx := context.Background()
-	pool, project, key := templateProject(t)
+	project := newProjectWithEmailChannel(t, "manage")
+	key := project.Key
+	from := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
 	type version struct {
 		Version int `json:"version"`
 	}
@@ -177,11 +177,9 @@ func TestIntegratedSystemVersioningATemplateThroughTheAPIGetsTheNumberingThatNev
 		return out
 	}
 	audited := func() int {
-		var n int
-		if err := pool.QueryRow(ctx, `SELECT count(*) FROM audit_log WHERE project = $1 AND resource_type = 'template'`, project).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n
+		var audit struct{ Data []json.RawMessage }
+		call(t, http.MethodGet, "/v1/audit-log?resource_type=template&from="+from, key, "", http.StatusOK, &audit)
+		return len(audit.Data)
 	}
 
 	var v version
@@ -214,42 +212,11 @@ func TestIntegratedSystemVersioningATemplateThroughTheAPIGetsTheNumberingThatNev
 	}
 }
 
-// templateProject skips unless the make up is reachable, and returns a pool on
-// its database, a new Project and a manage key of it, with a Channel email on
-// the fake Provider. The pool closes at the end of the test.
-func templateProject(t *testing.T) (*pgxpool.Pool, string, string) {
-	t.Helper()
-	if testing.Short() {
-		t.Skip("integracao: exige o make up")
-	}
-	if os.Getenv("API_URL") == "" || os.Getenv("DATABASE_URL") == "" {
-		t.Skip("integracao: sem API_URL e DATABASE_URL no ambiente")
-	}
-	ctx := context.Background()
-	pool, err := postgres.Open(ctx, os.Getenv("DATABASE_URL"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
-	instanceKey, err := application.NewInstanceKeys(postgres.NewKeys(pool)).Create(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	project := fmt.Sprintf("e2e-tpl-%d", time.Now().UnixNano())
-	call(t, http.MethodPost, "/v1/projects", instanceKey, `{"slug": "`+project+`"}`, http.StatusCreated, nil)
-	var key struct {
-		Key string `json:"key"`
-	}
-	call(t, http.MethodPost, "/v1/projects/"+project+"/keys", instanceKey, `{"scope": "manage"}`, http.StatusCreated, &key)
-	call(t, http.MethodPost, "/v1/channels", key.Key, `{"name": "email", "provider": "fake", "address_label": "email"}`, http.StatusCreated, nil)
-	return pool, project, key.Key
-}
-
 // TestIntegratedSystemDeletingAChannelATemplateDeclaresThroughTheAPIGets409UntilTheTemplateIsDeleted
 // runs the Channel em uso scenario of docs/specs/templates.md against the api of
-// the make up, with a manage key and a Channel on the fake Provider.
+// the make up, with an admin key, which manages, and a Channel on the fake Provider.
 func TestIntegratedSystemDeletingAChannelATemplateDeclaresThroughTheAPIGets409UntilTheTemplateIsDeleted(t *testing.T) {
-	_, _, key := templateProject(t)
+	key := newProjectWithEmailChannel(t, "manage").Key
 	call(t, http.MethodPost, "/v1/templates", key, `{"key": "welcome", "content": {"email": {"subject": "Oi", "html": "<p>1</p>"}}}`, http.StatusCreated, nil)
 
 	var problem struct {
@@ -267,7 +234,7 @@ func TestIntegratedSystemDeletingAChannelATemplateDeclaresThroughTheAPIGets409Un
 // TestIntegratedSystemReachesARecipientWithASlashAtItsLocationAndDeletingItKeepsItsDeliveries
 // runs against the api and worker of the make up.
 func TestIntegratedSystemReachesARecipientWithASlashAtItsLocationAndDeletingItKeepsItsDeliveries(t *testing.T) {
-	project := newProjectWithEmailChannel(t)
+	project := newProjectWithEmailChannel(t, "admin")
 	from := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
 
 	location := call(t, http.MethodPost, "/v1/recipients", project.Key, `{"external_id": "a/b", "addresses": {"email": "a@b.com"}}`,
@@ -344,7 +311,7 @@ func ptr(s *string) string {
 // TestSystemPublishingToAnExternalIDGetsItsRegisteredAddressUnlessOneComesInline
 // runs against the api and worker of the make up.
 func TestSystemPublishingToAnExternalIDGetsItsRegisteredAddressUnlessOneComesInline(t *testing.T) {
-	project := newProjectWithEmailChannel(t)
+	project := newProjectWithEmailChannel(t, "admin")
 	call(t, http.MethodPost, "/v1/recipients", project.Key, `{"external_id": "u1", "addresses": {"email": "u1@x.com"}}`, http.StatusCreated, nil)
 
 	for to, want := range map[string]string{
@@ -361,7 +328,7 @@ func TestSystemPublishingToAnExternalIDGetsItsRegisteredAddressUnlessOneComesInl
 // TestSystemSavingARecipientThroughADirectMessageRegistersItWithoutAnAuditRow
 // runs against the api and worker of the make up.
 func TestSystemSavingARecipientThroughADirectMessageRegistersItWithoutAnAuditRow(t *testing.T) {
-	project := newProjectWithEmailChannel(t)
+	project := newProjectWithEmailChannel(t, "admin")
 	from := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
 
 	got := deliveredTo(t, project, `{"external_id": "u-saved", "save": true, "addresses": {"sms": "+55"}, "attributes": {"account": 12345678901234567890}}`)
@@ -387,7 +354,7 @@ func TestSystemSavingARecipientThroughADirectMessageRegistersItWithoutAnAuditRow
 // TestIntegratedSystemFillsAGroupOf999AllOrNothingAndDeletingARecipientTakesItOut
 // runs against the api of the make up.
 func TestIntegratedSystemFillsAGroupOf999AllOrNothingAndDeletingARecipientTakesItOut(t *testing.T) {
-	project := newProjectWithEmailChannel(t)
+	project := newProjectWithEmailChannel(t, "admin")
 	ids := make([]string, 999)
 	for i := range ids {
 		ids[i] = fmt.Sprintf("u%03d", i)

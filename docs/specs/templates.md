@@ -91,7 +91,7 @@ Valem sempre, para todo campo:
 ### Comentários condicionais do Outlook
 
 O `html/template` remove todo comentário HTML, inclusive o `<!--[if mso]>…<![endif]-->` de que o e-mail depende no Outlook. Por isso, no `kind` `html`:
-- **Só as tampas saem literais**. Uma tampa de abertura é `<!--[if …]>`, opcionalmente seguida de `<!-->` (`<!--[if !mso]><!-->`). Uma tampa de fechamento é `<![endif]-->`, opcionalmente precedida de `<!--` (`<!--<![endif]-->`). Cada tampa é trocada por uma emissão `template.HTML` com o texto exato do autor.
+- **Só as tampas saem literais**. Uma tampa de abertura é `<!--[if …]>`, opcionalmente seguida de `<!-->` (`<!--[if !mso]><!-->`) ou do comentário vazio `<!-- -->`, com espaço em branco opcional dentro (`<!--[if !mso]><!-- -->`). Uma tampa de fechamento é `<![endif]-->`, opcionalmente precedida de `<!--` (`<!--<![endif]-->`). Cada tampa é trocada por uma emissão `template.HTML` com o texto exato do autor.
 - **O miolo é renderizado** como o resto do HTML, com o escape por contexto do `html/template`. Assim o `href` dinâmico do botão VML do Outlook funciona e é escapado como o de um `<a>`:
 
   ```html
@@ -173,6 +173,7 @@ Esta seção é entregue como funções de `internal/domain` e um cache em `inte
 - O Provider entra na chave porque o envio compila contra o Provider **atual** do Channel: um Channel repontado depois da expansão recompila, e a checagem declarativa roda de novo contra o Provider novo.
 - O cache recebe o registro de Providers e só o nome do Provider: os campos contra os quais compila vêm do registro, então a chave e a compilação nunca descasam. Um Provider fora do registro dá `unknown` no próprio Channel, como no cadastro.
 - Uma checagem que falha também fica no cache, para não recompilar a cada Delivery. `flows` a grava como `failed` com `invalid_content` naquele Channel.
+- Cada chave compila uma vez, mesmo sob envios concorrentes, e a compilação de uma chave não espera a de outra.
 - `// ponytail: cache sem teto; versões acumulam enquanto o processo vive. LRU se a memória do work crescer com o número de versões enviadas.`
 - O `serve` não usa o cache: ele compila uma vez por escrita.
 
@@ -338,7 +339,7 @@ Fora do v2: MJML, preview de Template, tipos ou JSON Schema no `required`, confe
   - 409 em `key` repetida no Project, a mesma `key` aceita em outro Project, e 404 ao ler um Template ou uma versão de outro Project;
   - 409 `in-use` ao repontar um Channel para um Provider de teste cujos campos a versão atual não atende, e 200 quando atende;
   - a renderização: `.data`, `.recipient.external_id`, `.recipient.attributes` e `.recipient.addresses`; `ErrRender` numa chave ausente e acima de 1 MiB de saída; CR/LF removidos de um campo `line`; `<b>` escapado e `javascript:` trocado por `#ZgotmplZ` num campo `html`; os números: `1234567` e `12345678901234567` saem iguais, `if` de `0` é falso, `eq .data.n 3` é verdadeiro, `gt` de 9 e 100 é falso, um decimal com `printf "%.2f"` sai com duas casas, e `range` sobre um número dos dados dá `ErrRender`;
-  - os comentários: as tampas de `<!--[if mso]>…<![endif]-->` e do par `<!--[if !mso]><!-->`…`<!--<![endif]-->` saem literais, o miolo é renderizado e escapado (`{{.data.link}}` com `javascript:alert(1)` dentro do `<!--[if mso]>` sai `#ZgotmplZ`), um `{{call .data.f}}` no miolo é recusado no cadastro, e um `<!-- nota -->` comum some;
+  - os comentários: as tampas de `<!--[if mso]>…<![endif]-->` e do par `<!--[if !mso]><!-->`…`<!--<![endif]-->`, inclusive na forma `<!--[if !mso]><!-- -->`, saem literais, o miolo é renderizado e escapado (`{{.data.link}}` com `javascript:alert(1)` dentro do `<!--[if mso]>` sai `#ZgotmplZ`), um `{{call .data.f}}` no miolo é recusado no cadastro, e um `<!-- nota -->` comum some;
   - o teto: `CheckItemLimit` aceita 1.000 elementos e 1.000 chaves e recusa 1.001 de cada, também aninhados, com o caminho da violação; 400 no `PATCH` cujo merge passa de 1.000 chaves num objeto; dead-letter `invalid` de uma Direct message com `attributes` acima do teto no `to`; e um `save` que estoura só depois do merge recusa a Publication sem gravar Delivery nem mudar o Recipient;
   - o `MissingPaths`: chave ausente, `null` e intermediário que não é objeto faltam, e string vazia não falta;
   - o cache: a mesma chave compila uma vez, e outro Provider para o mesmo Channel recompila e repete a checagem declarativa;

@@ -617,7 +617,7 @@ existe e é provada pelos testes unitários. Um template enxerga só:
   memória: um Channel repontado para outro Provider recompila e confere o conteúdo de novo.
 
 **Comentários condicionais do Outlook**: o `html/template` remove todo comentário HTML, mas no
-campo `html` as tampas `<!--[if …]>` (opcionalmente com `<!-->` logo depois) e `<![endif]-->`
+campo `html` as tampas `<!--[if …]>` (opcionalmente com `<!-->` ou `<!-- -->` logo depois) e `<![endif]-->`
 (opcionalmente com `<!--` logo antes) saem como foram escritas. O que fica entre elas é
 template como o resto, com o escape por contexto: no botão VML abaixo, um `link`
 `javascript:alert(1)` sai `#ZgotmplZ`. Os outros comentários continuam sendo removidos, e uma
@@ -861,7 +861,7 @@ falha com `PRECONDITION_FAILED`, como num volume de antes do delayed retry e do
 `delivery-limit` de `delivery-guarantees`, ou da dead-letter da Direct message):
 
 ```bash
-docker compose -f compose.yml -f compose.dev.yml down -v
+make down-v
 ```
 
 ### Telemetria
@@ -1081,6 +1081,7 @@ a query string; o valor do `Idempotency-Key` e a impressão digital; o texto do 
 |---|---|
 | `make up` | Sobe infra, `migrate`, `api` e `worker`, construídos do fonte |
 | `make down` | Derruba o ambiente (os volumes ficam) |
+| `make down-v` | Derruba o ambiente e apaga os volumes |
 | `make logs` | Acompanha os logs dos serviços |
 | `make migrate` | Roda o `migrate` |
 | `make instance-key ARGS=…` | Roda o `instance-key` (`ARGS=create`, `list` ou `"revoke <id>"`) pelos dois Compose |
