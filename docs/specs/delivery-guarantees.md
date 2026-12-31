@@ -94,7 +94,7 @@ O [ADR 0004](../adr/0004-application-owned-retry.md) mapeia o retry da aplicaç�
 - **O Provider pode impor um máximo menor**: a declaração `domain.ProviderFields` de [`channels`](channels.md#fields-o-que-o-provider-declara) ganha `MaxAttempts int`, com 0 significando o padrão. Não há interface nova: é um campo a mais na declaração que o `Notifier` já devolve.
 - **Validação no boot**: a função de registro de Providers de `cmd/main.go` recusa um `MaxAttempts` fora de 0 a 8, e o processo não sobe. O teto de 8 mantém a folga sobre o `delivery-limit` calculada [acima](#retryattempt-n-reject-ou-nack).
 - Vale o máximo do Provider **atual** do Channel, lido no cache a cada volta. Um Channel repontado para um Provider de máximo menor termina na volta seguinte as Deliveries que já passaram dele.
-- O Resend e o `fake` declaram 0. O campo não aparece em `GET /v1/providers`.
+- O Resend, o `discord` e o `fake` declaram 0. O campo não aparece em `GET /v1/providers`.
 
 ### Status e classificação
 

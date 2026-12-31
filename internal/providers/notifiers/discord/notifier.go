@@ -46,13 +46,16 @@ var snowflake = regexp.MustCompile(`^[0-9]{17,20}$`)
 // maxContent is what Discord takes in content, in characters.
 const maxContent = 2000
 
-// mentions is allowed_mentions. An empty parse suppresses every mention type,
-// so an @everyone a Template variable wrote never notifies the server; users
-// then holds the only id the message may mention, the Recipient's.
-type mentions struct {
-	Parse []string `json:"parse"`
-	Users []string `json:"users,omitempty"`
-}
+// mentions is allowed_mentions, in the two shapes Discord documents, for parse
+// "is mutually exclusive with the other fields": users alone, the only id the
+// message may mention, or an empty parse, which allows none. Either way an
+// @everyone, @here or role mention a Template variable wrote notifies nobody.
+type mentions map[string][]string
+
+// allowNone allows no mention at all; allowOnly, only the id it carries.
+var allowNone = mentions{"parse": {}}
+
+func allowOnly(id string) mentions { return mentions{"users": {id}} }
 
 // message is the Execute Webhook body.
 type message struct {
@@ -76,7 +79,10 @@ func (n *Notifier) Fields() domain.ProviderFields { return fields }
 func (n *Notifier) ValidateChannel(_, credentials map[string]any) error {
 	raw, _ := credentials["webhook_url"].(string)
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || !webhookHosts[u.Host] || !webhookPath.MatchString(u.Path) || u.RawQuery != "" || u.Fragment != "" {
+	// ForceQuery is a bare "?", which Send's own ?wait=true would turn into "??wait=true",
+	// and User is credentials that belong nowhere near a webhook.
+	if err != nil || u.Scheme != "https" || !webhookHosts[u.Host] || !webhookPath.MatchString(u.Path) ||
+		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.User != nil {
 		return errors.New("credentials.webhook_url must be https://discord.com/api/webhooks/<id>/<token>")
 	}
 	return nil
@@ -91,12 +97,12 @@ func (n *Notifier) ValidateChannel(_, credentials map[string]any) error {
 // snowflake and content over maxContent are permanent before the network: the
 // request would be refused, and 4xx counts against Discord's invalid-request ban.
 func (n *Notifier) Send(ctx context.Context, channel domain.ChannelConfig, delivery domain.OutboundDelivery) (string, error) {
-	m := message{AllowedMentions: mentions{Parse: []string{}}, Content: delivery.Content["content"]}
+	m := message{AllowedMentions: allowNone, Content: delivery.Content["content"]}
 	if delivery.Address != "" {
 		if !snowflake.MatchString(delivery.Address) {
 			return "", &domain.ProviderError{Class: domain.ClassPermanent, Message: "the Address is not a Discord user id"}
 		}
-		m.AllowedMentions.Users = []string{delivery.Address}
+		m.AllowedMentions = allowOnly(delivery.Address)
 		m.Content = "<@" + delivery.Address + "> " + m.Content
 	}
 	if utf8.RuneCountInString(m.Content) > maxContent {

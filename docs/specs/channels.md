@@ -59,7 +59,7 @@ type Notifier interface {
 - `Settings` e `Credentials`: campos com `name`, `kind` (`string`, `number` ou `boolean`) e `required`;
 - `Content`: campos com `name`, `kind` (`html`, `text` ou `line`) e `required`, como decidido em [Templates](https://github.com/felipemaejima/message-dispatcher/issues/15#issuecomment-8121902503);
 - `AddressOptional bool`: `true` quando o Provider alcança o Recipient sem Address, e então um Recipient sem o `address_label` do Channel recebe a Delivery em vez de terminar `skipped` com `missing_address` ([`discord`](discord.md#address-opcional)). O zero valor, `false`, é o Address obrigatório, que o Resend e o `fake` declaram. Sai em `GET /v1/providers` como `address_optional`. O `address_label` do Channel continua obrigatório em todo Provider;
-- `MaxAttempts int`: o máximo de Attempts por Delivery, de 0 a 8, com 0 significando o padrão de 8 ([Máximo de Attempts](delivery-guarantees.md#máximo-de-attempts)). O registro de `cmd/main.go` recusa outro valor, e o processo não sobe. O Resend e o `fake` declaram 0, e o campo não aparece em `GET /v1/providers`.
+- `MaxAttempts int`: o máximo de Attempts por Delivery, de 0 a 8, com 0 significando o padrão de 8 ([Máximo de Attempts](delivery-guarantees.md#máximo-de-attempts)). O registro de `cmd/main.go` recusa outro valor, e o processo não sobe. O Resend, o `discord` e o `fake` declaram 0, e o campo não aparece em `GET /v1/providers`.
 
 Os campos de conteúdo são declarados e expostos aqui. Quem os confere é `direct-message` (o `content` da Direct message, no worker) e `templates` (no cadastro e no envio).
 

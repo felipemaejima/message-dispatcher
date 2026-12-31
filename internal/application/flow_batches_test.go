@@ -28,6 +28,7 @@ type lot struct {
 	flows     *portstest.Flows
 	channels  *countedChannels
 	notifier  *recordingNotifier
+	room      *recordingNotifier // a Provider that declares the Address optional
 	flow      domain.FlowRef
 	at        time.Time // the occurred_at of its lots
 	logs      *bytes.Buffer
@@ -44,7 +45,9 @@ func newLot(t *testing.T) *lot {
 		channels: &countedChannels{Channels: &portstest.Channels{Stored: []domain.Channel{
 			{Project: "acme", Name: "email", Provider: "mail", AddressLabel: "email", Settings: map[string]any{}, Credentials: map[string]any{}},
 			{Project: "acme", Name: "orphan", Provider: "gone", AddressLabel: "email", Settings: map[string]any{}, Credentials: map[string]any{}},
+			{Project: "acme", Name: "room", Provider: "room", AddressLabel: "room_user_id", Settings: map[string]any{}, Credentials: map[string]any{}},
 		}}}}
+	l.room = &recordingNotifier{addressOptional: true}
 	l.flows = &portstest.Flows{Templates: l.templates, Groups: &portstest.Groups{}}
 	l.template(t, []string{}, map[string]map[string]string{"email": {"subject": "Pedido {{.data.order_id}}", "html": "<p>Oi {{.recipient.attributes.name}}</p>"}})
 	ctx := context.Background()
@@ -54,7 +57,7 @@ func newLot(t *testing.T) *lot {
 	triggered, _ := l.flows.EventFlows(ctx, "acme", "order.paid")
 	l.flow = triggered[0].FlowRef
 	logger := slog.New(slog.NewJSONHandler(l.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	notifiers := map[string]ports.Notifier{"mail": l.notifier}
+	notifiers := map[string]ports.Notifier{"mail": l.notifier, "room": l.room}
 	l.FlowBatches = NewFlowBatches(NewAdmission(l.history, &portstest.Projects{Stored: []domain.Project{{Slug: "acme"}}}, 30), l.registry, l.flows, l.templates,
 		NewChannelCache(l.channels, logger), NewTemplateCache(notifiers), notifiers, logger)
 	return l
@@ -376,5 +379,25 @@ func TestLotWhilePostgresFailsIsRetriedForPostgresOrDeadLetteredWhenTheDataIsRef
 				t.Errorf("%s, %v: log %s, want an error", step, tc.err, l.logs.String())
 			}
 		}
+	}
+}
+
+func TestLotRecipientWithoutTheChannelsLabelIsDeliveredWhenTheProviderDoesNotRequireAnAddress(t *testing.T) {
+	l := newLot(t)
+	l.template(t, []string{}, map[string]map[string]string{"room": {"subject": "Pedido", "html": "<p>Oi</p>"}})
+	l.recipient("u4", map[string]string{"sms": "+55"}, map[string]any{})
+
+	out := l.handle(t, l.body(func(b *domain.FlowBatch) { b.Template.Version = 2 }, member("u1"), member("u4"), member("u9")))
+
+	want := []string{
+		"room u1 sent ", // registered, but under another label
+		"room u4 sent ",
+		"room u9 skipped recipient_not_found",
+	}
+	if got := l.statuses(); out != domain.Ack || !slices.Equal(got, want) {
+		t.Errorf("outcome %+v, deliveries %q, want ack with %q", out, got, want)
+	}
+	if got := l.room.addresses(); !slices.Equal(got, []string{"", ""}) {
+		t.Errorf("sent to %q, want both without an Address", got)
 	}
 }

@@ -537,12 +537,13 @@ com `<@id> ` e menciona a pessoa; sem ele, a mensagem vai do mesmo jeito, sem me
 (`address_optional`). Um Address que não seja um id do Discord (17 a 20 dígitos) ou um
 conteúdo acima de 2000 caracteres falham a Delivery como erro permanente, sem chamar o
 Discord. Nenhum `@everyone`, `@here` ou menção de cargo escrito no conteúdo notifica
-ninguém: o envio manda `allowed_mentions` com `parse` vazio.
+ninguém: o envio manda `allowed_mentions` com só o id do Recipient em `users`, ou com `parse`
+vazio quando não há menção.
 
 Um Channel `discord` **não recebe Delivery reports** (o Discord não avisa nada depois de
-aceitar a mensagem): a rota de webhook responde 404 para ele. Um 404 do Discord (webhook
-apagado) e um 401/403 (token inválido) são permanentes e nunca são retentados — retentá-los
-faria o Discord restringir o IP.
+aceitar a mensagem): a rota de webhook responde 404 para ele. Todo 4xx do Discord fora o 429 é permanente e nunca é
+retentado: um 404 (webhook apagado) retentado faria o Discord restringir o IP. Um 429 e um
+5xx são transitórios, e o retry é o de sempre.
 
 #### Delivery reports do Resend
 
@@ -708,7 +709,7 @@ auditoria só (`add_members` com `after` `{"external_ids": [...]}` dos que entra
 Um **Template** é o conteúdo cadastrado que um [Flow](#flows) envia. Ele traz um conteúdo para cada Channel do Project que declara,
 e cada conteúdo tem os campos que o Provider do Channel lista em `content` no
 `GET /v1/providers` (no fake e no Resend, `subject` e `html` obrigatórios e `text`
-opcional). Cada campo é a fonte de um template Go. Com uma Project key `manage` ou `admin`
+opcional; no `discord`, só `content`). Cada campo é a fonte de um template Go. Com uma Project key `manage` ou `admin`
 (403 para a `publish`):
 
 ```bash
@@ -1057,7 +1058,7 @@ aparece depois que o worker consome a mensagem.
 | `failed` `invalid_content` | o conteúdo do Channel tem campo que o Provider não declara, obrigatório ausente ou vazio, ou valor que não é string |
 | `skipped` `recipient_not_found` | o `external_id` não está cadastrado e o Recipient não traz Address inline |
 | `skipped` `missing_address` | o Recipient não tem Address no rótulo do Channel (`address_label`): nem inline, nem no cadastro. Só em Provider que exige o Address: no `discord` a Delivery segue sem menção |
-| `failed` `provider_rejected` | erro permanente do Provider (no Resend, um 4xx fora o 409 e o 429, inclusive chave errada) |
+| `failed` `provider_rejected` | erro permanente do Provider (no Resend, um 4xx fora o 409 e o 429, inclusive chave errada; no `discord`, um 4xx fora o 429, um Address que não é id do Discord ou conteúdo acima de 2000 caracteres) |
 | `retrying` | erro transitório ou rate limit (no Resend, 409 de outra chamada em andamento com o mesmo `Idempotency-Key`, 429, 5xx, rede, timeout) com Attempts restantes: a Publication volta pela fila e a Delivery é tentada de novo |
 | `failed` `attempts_exhausted` | o mesmo erro na última Attempt, ou uma Delivery achada na volta com as Attempts já gastas |
 | `skipped` `flow_deleted` | só num Flow: o Flow foi apagado antes de o lote enviar a Delivery |
@@ -1065,7 +1066,7 @@ aparece depois que o worker consome a mensagem.
 | `failed` `render_failed` | só num Flow: o Template não renderiza com os dados do Recipient (chave ausente, mais de 1 MiB num campo); sem Attempt |
 
 **Retry.** Cada Delivery tem até 8 Attempts, ou menos se o Provider declarar um máximo menor
-(o Resend e o `fake` ficam nas 8). Uma Delivery que foi para `retrying` (log `info`
+(o Resend, o `discord` e o `fake` ficam nas 8). Uma Delivery que foi para `retrying` (log `info`
 `delivery retrying`) faz a Publication voltar à fila com atraso crescente: 2, 4, …, 14 min
 entre as Attempts, cerca de 1 h até o `failed` (log `warn` `delivery failed`). Na volta, as
 Deliveries finais não são tocadas e as `retrying` ganham uma Attempt nova. Vale o máximo do

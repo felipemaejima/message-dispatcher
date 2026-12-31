@@ -46,13 +46,13 @@ Corpo:
 
 ```json
 {
-  "content": "<@111222333444555666> o conteúdo renderizado",
-  "allowed_mentions": {"parse": [], "users": ["111222333444555666"]}
+  "allowed_mentions": {"users": ["111222333444555666"]},
+  "content": "<@111222333444555666> o conteúdo renderizado"
 }
 ```
 
 - **A menção é do adapter, não do Template.** Uma menção só resolve se o id também estiver em `allowed_mentions.users`, e um Template não alcança esse campo. Com Address, o adapter prefixa `<@id> ` ao `content` e põe o id em `users`. Sem Address, o corpo leva só `"allowed_mentions": {"parse": []}` e nenhum prefixo.
-- **`parse: []` sempre.** Ele impede que um `@everyone`, `@here` ou menção de cargo vindo de variável de Template dispare notificação para o servidor inteiro. É a lista vazia que suprime tudo; `parse` é mutuamente exclusivo com `roles`/`users` apenas para os tipos que ela nomeia, então `users` continua valendo.
+- **Nenhuma menção que o conteúdo escreva vale.** A doc diz que o `parse` "is **mutually exclusive** with the other fields", e documenta duas formas: `users` sozinho, que permite só aqueles ids, e `parse: []`, que não permite nenhuma menção. O adapter usa exatamente essas duas — `{"users": ["<id>"]}` com Address, `{"parse": []}` sem — e nunca as mistura. Nos dois casos, um `@everyone`, `@here` ou menção de cargo vindo de variável de Template não notifica ninguém.
 - **Address fora do formato**: um Address que não case com `^[0-9]{17,20}$` (snowflake) vira `*domain.ProviderError` de classe `permanent`, **sem chamar a rede**. O `ValidateChannel` não vê o Address, então esta é a única hora de conferi-lo.
 - **Teto de 2000 caracteres**: o `content` final, já com o prefixo da menção, acima de 2000 caracteres é `permanent` **antes** da rede, com erro legível, em vez de gastar um request para colher o 400 do Discord. Nunca é truncado: truncar entrega mensagem errada em silêncio.
 - **`?wait=true`**: sem ele, o Discord responde 204 sem corpo e, pela doc, "a message that is not saved does not return an error" — a Attempt gravaria `sent` sobre uma resposta que não garante gravação, e o `provider_message_id` seria sempre nulo. Com ele, a resposta é 200 com o objeto da mensagem, e o `id` dela vira o `providerMessageID` da Attempt. Um 2xx com corpo ilegível ou sem `id` é sucesso com `provider_message_id` nulo, como no Resend.
@@ -63,12 +63,11 @@ Corpo:
 | Resposta | Classe | Por quê |
 |---|---|---|
 | 2xx | sem erro | a Attempt é `succeeded` |
-| 404 (`10015 Unknown webhook`), 401, 403 (`50027 Invalid webhook token`) | `permanent` | a doc: "If a webhook returns a 404 status you should not attempt to use it again - repeated attempts to do so will result in a temporary restriction". Além disso, 401, 403 e 429 somam no **ban de IP** por pedido inválido (10.000 em 10 min, por IP) |
-| outros 4xx (400 de corpo recusado inclusive) | `permanent` | repetir o mesmo corpo dá o mesmo erro |
+| qualquer 4xx fora o 429: 404 (webhook apagado), 401 e 403 (token inválido), 400 (corpo recusado) | `permanent` | repetir o mesmo corpo dá o mesmo erro, e a doc: "If a webhook returns a 404 status you should not attempt to use it again - repeated attempts to do so will result in a temporary restriction". Além disso, 401, 403 e 429 somam no **ban de IP** por pedido inválido (10.000 em 10 min, por IP) |
 | 429 | `rate_limited` | — |
 | 5xx, timeout, erro de rede | `transient` | — |
 
-- O `http_status` da Attempt é o status, e o `code` é o `code` do corpo de erro do Discord (`{"message": "...", "code": N}`), como texto; sem corpo legível, `code` fica vazio.
+- O `http_status` da Attempt é o status, e o `code` é o `code` do corpo de erro do Discord (`{"message": "...", "code": N}`), como texto; sem corpo legível, `code` fica vazio. O `0` é um código de verdade ("General error"), diferente de ausente. Os códigos que esta spec cita (`10015 Unknown webhook`, `50027 Invalid webhook token`) vêm no corpo; a doc não casa cada um com um status, e a classificação não depende disso.
 - **O `retry_after` do 429 não adia nada.** Um 429 gasta uma Attempt como qualquer `transient` ([`delivery-guarantees`](delivery-guarantees.md#status-e-classificação)), e o backoff linear da reentrega (2, 4, … 14 min) já é muito maior que o `retry_after` do Discord, que vem em segundos. Ele entra só na mensagem do erro da Attempt. Quem quiser não chegar ao 429 usa o `rate_limit` do Channel.
 - **Rate limit do Discord**: o global é 50 requests/s por IP sem header de autorização, e há limite por webhook. O `rate_limit` do Channel (req/s por réplica, [`channels`](channels.md#channel)) é o que o operador ajusta; nada novo é implementado aqui.
 
@@ -95,7 +94,7 @@ Hoje um Recipient sem Address no rótulo do Channel termina `skipped` com `missi
 
 ## Testes
 
-- **Unidade**: `ValidateChannel` (URL fora da allowlist, host interno, `id` não numérico, token vazio, campo ausente; e a mensagem que não ecoa a URL); o corpo montado com e sem Address (prefixo, `users`, `parse: []`); Address fora do snowflake e `content` acima de 2000 caracteres como `permanent` sem rede; a classificação de cada status contra um `httptest.Server`; o `id` da resposta virando `providerMessageID` e o 2xx ilegível virando sucesso com nulo; `ParseReports` devolvendo `ErrNoReports`.
+- **Unidade**: `ValidateChannel` (URL fora da allowlist, host interno, `id` não numérico, token vazio, `?` sozinho — que viraria `??wait=true` —, credenciais na URL, campo ausente; e a mensagem que não ecoa a URL); o corpo montado com e sem Address (prefixo, `users`, `parse: []`); Address fora do snowflake e `content` acima de 2000 caracteres como `permanent` sem rede; a classificação de cada status contra um `httptest.Server`; o `id` da resposta virando `providerMessageID` e o 2xx ilegível virando sucesso com nulo; `ParseReports` devolvendo `ErrNoReports`.
 - **Primeiro toque**: um Recipient sem Address num Channel de Provider com `AddressOptional` é entregue com `address` nulo, e num Provider sem ele continua `skipped` com `missing_address`.
 - **Integração**: nenhum teste manda mensagem real para o Discord. O `httptest.Server` cobre o contrato HTTP.
 

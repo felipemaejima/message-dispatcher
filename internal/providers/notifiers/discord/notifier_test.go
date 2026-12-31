@@ -52,6 +52,8 @@ func TestProjectConfiguringADiscordChannelWithAWebhookURLElsewhereIsRefused(t *t
 		"an empty token":                       "https://discord.com/api/webhooks/1/",
 		"a token with a path after it":         "https://discord.com/api/webhooks/1/t/messages/2",
 		"a query string":                       "https://discord.com/api/webhooks/1/t?wait=false",
+		"a bare ?, which would eat the wait":   "https://discord.com/api/webhooks/1/t?",
+		"credentials in the URL":               "https://user:pass@discord.com/api/webhooks/1/t",
 		"not a URL":                            "://",
 		"empty":                                "",
 	} {
@@ -119,7 +121,7 @@ func TestRecipientWithADiscordAddressIsMentionedInTheChannelsMessage(t *testing.
 	if r.Method != http.MethodPost || r.URL.Path != "/api/webhooks/1/tok" || r.URL.Query().Get("wait") != "true" {
 		t.Errorf("%s %s, want POST on the webhook with wait=true", r.Method, r.URL)
 	}
-	want := `{"allowed_mentions":{"parse":[],"users":["111222333444555666"]},"content":"\u003c@111222333444555666\u003e o servidor caiu"}`
+	want := `{"allowed_mentions":{"users":["111222333444555666"]},"content":"\u003c@111222333444555666\u003e o servidor caiu"}`
 	if body := string((*bodies)[0]); body != want {
 		t.Errorf("body\n%s\nwant\n%s", body, want)
 	}
@@ -140,15 +142,25 @@ func TestRecipientWithoutADiscordAddressGetsTheMessageWithoutAMention(t *testing
 }
 
 func TestEveryoneWrittenByATemplateVariableNeverNotifiesTheWholeServer(t *testing.T) {
-	n, ch, _, bodies := serving(t, accepted)
+	// Discord documents two shapes, for parse "is mutually exclusive with the
+	// other fields": users alone allows only that id, an empty parse allows none.
+	for name, c := range map[string]struct {
+		address string
+		want    string
+	}{
+		"with a Recipient to mention": {"111222333444555666", `"allowed_mentions":{"users":["111222333444555666"]}`},
+		"without one":                 {"", `"allowed_mentions":{"parse":[]}`},
+	} {
+		n, ch, _, bodies := serving(t, accepted)
 
-	if _, err := n.Send(context.Background(), ch, domain.OutboundDelivery{ID: uuid.New(),
-		Content: map[string]string{"content": "@everyone @here <@&1> caiu"}}); err != nil {
-		t.Fatalf("refused: %v", err)
-	}
+		if _, err := n.Send(context.Background(), ch, domain.OutboundDelivery{ID: uuid.New(), Address: c.address,
+			Content: map[string]string{"content": "@everyone @here <@&1> caiu"}}); err != nil {
+			t.Fatalf("%s: refused: %v", name, err)
+		}
 
-	if body := string((*bodies)[0]); !strings.Contains(body, `"allowed_mentions":{"parse":[]}`) {
-		t.Errorf("body %s, want every mention type suppressed", body)
+		if body := string((*bodies)[0]); !strings.Contains(body, c.want) {
+			t.Errorf("%s: body %s, want %s", name, body, c.want)
+		}
 	}
 }
 
