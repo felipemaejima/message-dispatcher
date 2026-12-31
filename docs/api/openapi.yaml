@@ -1164,7 +1164,8 @@ paths:
         (groups[i], rule unique). 422 invalid-configuration, rule unknown, juntos: template
         que nao e a key de um Template nao apagado do Project (field template) e Group
         inexistente no Project (field groups[i]). key que o Project ja tem: 409
-        already-exists; a mesma key em outro Project e aceita. A key e imutavel.
+        already-exists, conferido depois do 422; a mesma key em outro Project e aceita. A key
+        e imutavel.
       security:
         - bearer: []
       requestBody:
@@ -1274,13 +1275,14 @@ paths:
     patch:
       summary: Altera um Flow do Project da chave
       description: |
-        So Project key manage ou admin. Um campo omitido mantem o atual, e groups enviado
+        So Project key manage ou admin. Um campo omitido, ou null, mantem o atual, e groups enviado
         substitui a lista inteira. key nao e campo: 400 validation com rule unknown. Se nada
         muda, responde 200 com o Flow, sem escrita e sem auditoria; senao, updated_at muda e a
         linha de auditoria (action update, before e after na forma de leitura) entra na mesma
-        transacao. Vale para as expansoes seguintes. Ordem das recusas: 400 validation (event
-        fora do pattern; groups[i] fora do pattern ou repetida); 404 para Flow inexistente no
-        Project da chave; 422 invalid-configuration como no POST.
+        transacao. Vale para as expansoes seguintes. Ordem das recusas: 400 validation da forma
+        do corpo (JSON, campo desconhecido); 404 para key do caminho fora do pattern; 400
+        validation das regras (event fora do pattern; groups[i] fora do pattern ou repetida);
+        404 para Flow inexistente no Project da chave; 422 invalid-configuration como no POST.
       security:
         - bearer: []
       requestBody:
@@ -1292,14 +1294,15 @@ paths:
               additionalProperties: false
               properties:
                 event:
-                  type: string
+                  type: [string, "null"]
                   pattern: "^[a-z0-9][a-z0-9._-]{0,127}$"
+                  description: null mantem o atual
                 template:
-                  type: string
-                  description: A key de um Template nao apagado do Project
+                  type: [string, "null"]
+                  description: A key de um Template nao apagado do Project; null mantem o atual
                 groups:
-                  type: array
-                  description: Substitui a lista inteira
+                  type: [array, "null"]
+                  description: Substitui a lista inteira; null mantem a atual
                   items:
                     type: string
                     pattern: "^[a-z0-9-]{1,64}$"

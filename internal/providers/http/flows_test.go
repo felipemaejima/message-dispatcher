@@ -53,7 +53,7 @@ func withFlows(t *testing.T) (*gin.Engine, flowStores) {
 
 const receipts = `{"key": "receipts", "event": "order.paid", "template": "receipt", "groups": ["vip", "staff"]}`
 
-func TestManagerCreatesAFlowAndReadsItBackAtItsLocation(t *testing.T) {
+func TestIntegratedSystemCreatesAFlowAndReadsItBackAtItsLocation(t *testing.T) {
 	r, st := withFlows(t)
 	before := time.Now().Truncate(time.Microsecond)
 
@@ -89,7 +89,7 @@ func TestManagerCreatesAFlowAndReadsItBackAtItsLocation(t *testing.T) {
 	}
 }
 
-func TestPublisherReachingTheFlowsGets403(t *testing.T) {
+func TestIntegratedSystemReachingTheFlowsWithAPublishKeyGets403(t *testing.T) {
 	r, st := withFlows(t)
 
 	for _, w := range []*httptest.ResponseRecorder{
@@ -108,7 +108,7 @@ func TestPublisherReachingTheFlowsGets403(t *testing.T) {
 	}
 }
 
-func TestManagerCreatingAFlowOutOfTheRulesGets400ListingEachFieldAndNothingStored(t *testing.T) {
+func TestIntegratedSystemCreatingAFlowOutOfTheRulesGets400ListingEachFieldAndNothingStored(t *testing.T) {
 	for body, want := range map[string][]string{
 		`{"key": "Receipts", "event": "order.paid", "template": "receipt"}`:                             {"key pattern"},
 		`{"event": "order.paid", "template": "receipt"}`:                                                {"key pattern"},
@@ -139,7 +139,7 @@ func TestManagerCreatingAFlowOutOfTheRulesGets400ListingEachFieldAndNothingStore
 	}
 }
 
-func TestManagerCreatingAFlowNamingADeletedTemplateOrAMissingGroupGets422WithTheFieldAndNothingStored(t *testing.T) {
+func TestIntegratedSystemCreatingAFlowNamingADeletedTemplateOrAMissingGroupGets422WithTheFieldAndNothingStored(t *testing.T) {
 	for body, want := range map[string][]string{
 		`{"key": "receipts", "event": "order.paid", "template": "gone"}`:                                   {"template unknown"},
 		`{"key": "receipts", "event": "order.paid", "template": "Not\u0000ASlug"}`:                         {"template unknown"},
@@ -169,7 +169,7 @@ func TestManagerCreatingAFlowNamingADeletedTemplateOrAMissingGroupGets422WithThe
 	}
 }
 
-func TestManagerCreatingAFlowKeyTakenInItsProjectGets409AndAnotherProjectMayUseIt(t *testing.T) {
+func TestIntegratedSystemCreatingAFlowKeyTakenInItsProjectGets409AndAnotherProjectMayUseIt(t *testing.T) {
 	r, st := withFlows(t)
 	if w := postAs(r, "/v1/templates", "Bearer "+globexKey, `{"key": "receipt", "content": {"email": {"subject": "x", "html": "<p>x</p>"}}}`); w.Code != http.StatusCreated {
 		t.Fatalf("Template: status %d, body %s", w.Code, w.Body.String())
@@ -192,7 +192,7 @@ func TestManagerCreatingAFlowKeyTakenInItsProjectGets409AndAnotherProjectMayUseI
 	}
 }
 
-func TestManagerReachingAFlowOfAnotherProjectOrOutOfTheRuleGets404(t *testing.T) {
+func TestIntegratedSystemReachingAFlowOfAnotherProjectOrOutOfTheRuleGets404(t *testing.T) {
 	r, st := withFlows(t)
 	if w := postAs(r, "/v1/flows", "Bearer "+manageKey, receipts); w.Code != http.StatusCreated {
 		t.Fatalf("status %d, body %s", w.Code, w.Body.String())
@@ -225,7 +225,7 @@ func flowBody(t *testing.T, w *httptest.ResponseRecorder) domain.Flow {
 	return f
 }
 
-func TestManagerListsTheFlowsOfItsProjectByKey(t *testing.T) {
+func TestIntegratedSystemListsTheFlowsOfItsProjectByKey(t *testing.T) {
 	r, _ := withFlows(t)
 	for _, key := range []string{"zeta", "alpha", "mid"} {
 		if w := postAs(r, "/v1/flows", "Bearer "+manageKey, `{"key": "`+key+`", "event": "order.paid", "template": "receipt"}`); w.Code != http.StatusCreated {
@@ -254,7 +254,7 @@ func TestManagerListsTheFlowsOfItsProjectByKey(t *testing.T) {
 	}
 }
 
-func TestManagerPatchingAFlowKeepsWhatItOmitsReplacesTheGroupsAndAuditsTheUpdate(t *testing.T) {
+func TestIntegratedSystemPatchingAFlowKeepsWhatItOmitsReplacesTheGroupsAndAuditsTheUpdate(t *testing.T) {
 	r, st := withFlows(t)
 	created := postAs(r, "/v1/flows", "Bearer "+manageKey, receipts)
 	if created.Code != http.StatusCreated {
@@ -285,11 +285,12 @@ func TestManagerPatchingAFlowKeepsWhatItOmitsReplacesTheGroupsAndAuditsTheUpdate
 	}
 }
 
-func TestManagerPatchingAFlowWithNothingNewGets200WithoutWritingOrAuditing(t *testing.T) {
+func TestIntegratedSystemPatchingAFlowWithNothingNewGets200WithoutWritingOrAuditing(t *testing.T) {
 	r, st := withFlows(t)
 	created := postAs(r, "/v1/flows", "Bearer "+manageKey, receipts)
 
-	for _, body := range []string{`{}`, `{"event": "order.paid", "template": "receipt", "groups": ["vip", "staff"]}`} {
+	for _, body := range []string{`{}`, `{"event": null, "template": null, "groups": null}`,
+		`{"event": "order.paid", "template": "receipt", "groups": ["vip", "staff"]}`} {
 		w := patchAs(r, "/v1/flows/receipts", "Bearer "+manageKey, body)
 
 		if w.Code != http.StatusOK || w.Body.String() != created.Body.String() {
@@ -301,7 +302,7 @@ func TestManagerPatchingAFlowWithNothingNewGets200WithoutWritingOrAuditing(t *te
 	}
 }
 
-func TestManagerPatchingAFlowOutOfTheRulesGetsTheErrorAndNothingWritten(t *testing.T) {
+func TestIntegratedSystemPatchingAFlowOutOfTheRulesGetsTheErrorAndNothingWritten(t *testing.T) {
 	for body, want := range map[string]string{
 		`{"key": "other"}`:              "400 <nil> unknown",
 		`{"event": "Bad"}`:              "400 event pattern",
@@ -327,7 +328,7 @@ func TestManagerPatchingAFlowOutOfTheRulesGetsTheErrorAndNothingWritten(t *testi
 	}
 }
 
-func TestManagerDeletingAFlowFreesItsKeyAndAuditsTheDeletion(t *testing.T) {
+func TestIntegratedSystemDeletingAFlowFreesItsKeyAndAuditsTheDeletion(t *testing.T) {
 	r, st := withFlows(t)
 	created := postAs(r, "/v1/flows", "Bearer "+manageKey, receipts)
 
@@ -348,7 +349,7 @@ func TestManagerDeletingAFlowFreesItsKeyAndAuditsTheDeletion(t *testing.T) {
 	}
 }
 
-func TestManagerDeletingATemplateOrAGroupAFlowCitesGets409ListingTheFlowsUntilTheFlowIsDeleted(t *testing.T) {
+func TestIntegratedSystemDeletingATemplateOrAGroupAFlowCitesGets409ListingTheFlowsUntilTheFlowIsDeleted(t *testing.T) {
 	r, st := withFlows(t)
 	for _, body := range []string{receipts, `{"key": "alerts", "event": "x", "template": "receipt", "groups": ["vip"]}`,
 		`{"key": "welcomes", "event": "y", "template": "welcome"}`} {

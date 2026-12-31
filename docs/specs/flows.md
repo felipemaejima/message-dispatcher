@@ -88,7 +88,7 @@ A tabela de status é a de `POST /v1/direct-messages`, com os casos de `Idempote
 
 ### `PATCH`
 
-`{event, template, groups}`, todos opcionais. Um campo omitido mantém o valor, e `groups` enviado substitui a lista inteira. A `key` não é campo do `PATCH`, e mandá-la responde 400 como campo desconhecido. Se nada muda, a resposta é 200 com o Flow, sem escrita e sem linha de auditoria.
+`{event, template, groups}`, todos opcionais. Um campo omitido, ou `null`, mantém o valor, e `groups` enviado substitui a lista inteira. A `key` não é campo do `PATCH`, e mandá-la responde 400 como campo desconhecido. Se nada muda, a resposta é 200 com o Flow, sem escrita e sem linha de auditoria.
 
 O `PATCH` vale para as expansões seguintes. Um lote já emitido segue com a versão do Template congelada nele.
 
@@ -117,6 +117,8 @@ Todas sob `/v1`, com as regras gerais de [`foundation`](foundation.md#api-regras
 | `GET /flows/{key}` | o Flow |
 | `PATCH /flows/{key}` | 200 com o Flow |
 | `DELETE /flows/{key}` | 204 |
+
+- **Ordem das recusas**: no `POST`, os 400, depois o 422, depois o 409 `already-exists`. No `PATCH`, o 400 de forma do corpo, o 404 da `key` do caminho fora da regra, os 400 de regra, o 404 do Flow inexistente, e por último o 422.
 
 | Caso | Status | `type` |
 |---|---|---|

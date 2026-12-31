@@ -95,7 +95,7 @@ Todas sob `/v1`, com as regras gerais de [`foundation`](foundation.md#api-regras
 | `POST /groups` | 201 com o Group e `Location: /v1/groups/{key}`; 409 se a `key` já existe no Project |
 | `GET /groups` | página de Groups do Project, por `key` asc |
 | `GET /groups/{key}` | o Group |
-| `DELETE /groups/{key}` | 204 |
+| `DELETE /groups/{key}` | 204; 409 `in-use` enquanto algum Flow o citar ([`flows`](flows.md#template-e-group-em-uso)) |
 | `POST /groups/{key}/members` | 204 |
 | `DELETE /groups/{key}/members` | 204 |
 | `GET /groups/{key}/members` | página de membros |
@@ -113,6 +113,7 @@ Todas sob `/v1`, com as regras gerais de [`foundation`](foundation.md#api-regras
 | chave `publish` | 403 | `forbidden` |
 | Recipient ou Group inexistente | 404 | `not-found` |
 | `external_id` ou `key` já existe no Project | 409 | `already-exists` |
+| Group citado por Flow, no `DELETE` ([`flows`](flows.md#template-e-group-em-uso)) | 409 | `in-use` |
 | membro sem Recipient cadastrado | 422 | `unknown-recipients` |
 
 ## Worker: a Direct message com o cadastro

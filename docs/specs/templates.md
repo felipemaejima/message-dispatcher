@@ -221,7 +221,7 @@ Todas sob `/v1`, com as regras gerais de [`foundation`](foundation.md#api-regras
 | `GET /templates` | página de Templates não apagados do Project, por `key` asc, com `{key, version, created_at}` da versão atual |
 | `GET /templates/{key}` | a versão atual |
 | `PUT /templates/{key}` | 200 com a versão nova, ou com a atual se nada mudou |
-| `DELETE /templates/{key}` | 204 |
+| `DELETE /templates/{key}` | 204; 409 `in-use` enquanto algum Flow o citar ([`flows`](flows.md#template-e-group-em-uso)) |
 | `GET /templates/{key}/versions` | página das versões do Template não apagado, por `version` asc, com `{key, version, created_at}` |
 | `GET /templates/{key}/versions/{n}` | a versão `n`, de qualquer encarnação |
 
@@ -239,7 +239,7 @@ Todas sob `/v1`, com as regras gerais de [`foundation`](foundation.md#api-regras
 | chave `publish` | 403 | `forbidden` |
 | Template ou versão inexistente | 404 | `not-found` |
 | `key` já existe num Template não apagado | 409 | `already-exists` |
-| Channel apagado ou repontado com Template que o declara ([Channel em uso](#channel-em-uso)) | 409 | `in-use` |
+| Channel apagado ou repontado com Template que o declara ([Channel em uso](#channel-em-uso)); Template citado por Flow, no `DELETE` ([`flows`](flows.md#template-e-group-em-uso)) | 409 | `in-use` |
 | body acima de 1 MiB | 413 | `payload-too-large` |
 | Channel inexistente ou com Provider fora do registro; campo não declarado ou obrigatório ausente; `too_large`, `syntax`, `forbidden`, `escape` | 422 | `invalid-configuration` |
 

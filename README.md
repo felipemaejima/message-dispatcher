@@ -671,7 +671,7 @@ curl -X DELETE -H "Authorization: Bearer $project_key" localhost:8080/v1/flows/r
   asc (`[]` sem Group). A criação responde 201 com `Location: /v1/flows/{key}`.
 - **`key`**: slug `^[a-z0-9-]{1,64}$`, único no Project e imutável. **`event`**: o nome do
   Event, `^[a-z0-9][a-z0-9._-]{0,127}$`.
-- **`PATCH`**: `{event, template, groups}`, todos opcionais; o omitido fica, e `groups`
+- **`PATCH`**: `{event, template, groups}`, todos opcionais; o omitido (ou `null`) fica, e `groups`
   substitui a lista inteira. Se nada muda, responde 200 com o Flow, sem escrita e sem
   auditoria. A `key` no corpo responde 400.
 - **Erros**: `key` ou `event` fora da regra, `template` ausente na criação, `key` de Group fora

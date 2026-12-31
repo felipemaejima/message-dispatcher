@@ -48,6 +48,7 @@ func (g *Groups) ListGroups(ctx context.Context, project, after string, limit in
 // runs before flow_groups' RESTRICT, in the common case. A Flow's write that
 // committed in between fails the RESTRICT, and the transaction starts over,
 // to see it.
+// ponytail: retry sem backoff nem teto; só repete se um Flow citou o Group no meio, e a volta seguinte o vê.
 func (g *Groups) DeleteGroup(ctx context.Context, project, key string, audit domain.AuditEntry) error {
 	for {
 		err := audited(ctx, g.pool, audit, func(q *db.Queries) error {
