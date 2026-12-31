@@ -1249,15 +1249,34 @@ func TestWorkerStoppingWhileDeliveriesWaitForTheirTokensStopsWaitingRequeuesThem
 		if took := time.Since(start); took != 0 {
 			t.Errorf("took %v, want 0s: the others do not wait out their tokens", took)
 		}
-		for _, who := range []string{"u-01", "u-02"} { // never sent: the Attempt keeps the hour it was recorded
-			id := domain.DeliveryID("acme", uuid.MustParse(publicationUUID), "", "e:"+who, "email")
-			if a := w.history.Attempts[portstest.AttemptKey{Delivery: id, Number: 1}]; a.Result != domain.ResultSending || !a.StartedAt.Equal(start) {
-				t.Errorf("%s's Attempt %+v, want sending, started at %v", who, a, start)
-			}
-		}
 		channels, _ := w.channels.Channels(context.Background(), "acme", []string{"email"})
 		if wait := channels["email"].Limiter.Reserve().Delay(); wait != time.Second {
 			t.Errorf("the next send waits %v, want 1s: only u-00's token stays spent", wait)
+		}
+	})
+}
+
+func TestProjectReadingTheAttemptsOfDeliveriesTheWorkerStoppedBeforeSendingSeesTheHourTheyWereRecorded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorker()
+		w.rateLimited(1)
+		ctx, stop := context.WithCancel(context.Background())
+		w.notifier.onSend = func(context.Context) { // SIGTERM arrives 300 ms into the first send
+			time.Sleep(300 * time.Millisecond)
+			stop()
+		}
+		recorded := time.Now()
+
+		w.Handle(ctx, manyRecipients(t, 3))
+
+		for i, want := range []domain.AttemptResult{domain.ResultSucceeded, domain.ResultSending, domain.ResultSending} {
+			id := domain.DeliveryID("acme", uuid.MustParse(publicationUUID), "", fmt.Sprintf("e:u-%02d", i), "email")
+			if a := w.history.Attempts[portstest.AttemptKey{Delivery: id, Number: 1}]; a.Result != want || !a.StartedAt.Equal(recorded) {
+				t.Errorf("u-%02d's Attempt %+v, want %s, started at %v", i, a, want, recorded)
+			}
+		}
+		if took := time.Since(recorded); took != 300*time.Millisecond {
+			t.Errorf("took %v, want the 300 ms of the send in flight", took)
 		}
 	})
 }
