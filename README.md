@@ -1066,7 +1066,9 @@ depois da meia-noite UTC) e apaga (`DROP TABLE`) as de dias anteriores a
 lock no máximo 5 s: uma consulta longa sobre o histórico faz o job desistir, com um log `warn`
 `partition job gave up`, e a hora seguinte tenta de novo, sem derrubar o `work` (no boot, só a
 desistência do `DROP` deixa o `work` subir). Outra falha da hora vira log `error`, e o `work` segue.
-Depois das partições, a mesma rodada apaga num `DELETE` só as `Idempotency-Key`s com mais de 24 h.
+Depois das partições, a rodada da hora (não a do boot) solta o lock e apaga as `Idempotency-Key`s
+com mais de 24 h, em lotes de 10.000 linhas, um commit por lote; uma falha no meio deixa o que já
+saiu, e a hora seguinte continua.
 A rodada que criou ou apagou algo loga `info` `partitions maintained`, com `created`, `dropped` e
 `idempotency_keys_deleted`.
 
