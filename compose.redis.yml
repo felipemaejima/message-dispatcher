@@ -1,0 +1,41 @@
+# Broker Redis Streams (BROKER=redis), sobre o compose.yml: o COMPOSE_FILE do .env o empilha.
+# Fixa o BROKER de api e worker e cobra a REDIS_PASSWORD, so quando lido.
+# AOF com fsync a cada escrita: o XADD so responde depois do disco, como o confirm do RabbitMQ.
+
+services:
+  redis:
+    image: redis:8.4 # 8.4+: XREADGROUP ... CLAIM; XACKDEL pede 8.2
+    command: redis-server --appendonly yes --appendfsync always --maxmemory-policy noeviction --requirepass ${REDIS_PASSWORD:?defina REDIS_PASSWORD}
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD} # a senha do healthcheck, fora da linha de comando
+    ports:
+      - "${BROKER_BIND:-127.0.0.1}:6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+    logging: # ancora YAML nao atravessa arquivos: o mesmo bloco do compose.yml
+      driver: local # o json-file padrao nao rotaciona
+
+  api:
+    environment:
+      BROKER: redis
+      REDIS_URL: ${REDIS_URL:-redis://:${REDIS_PASSWORD:?defina REDIS_PASSWORD}@redis:6379/0}
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  worker:
+    environment:
+      BROKER: redis
+      REDIS_URL: ${REDIS_URL:-redis://:${REDIS_PASSWORD:?defina REDIS_PASSWORD}@redis:6379/0}
+    depends_on:
+      redis:
+        condition: service_healthy
+
+volumes:
+  redis-data:

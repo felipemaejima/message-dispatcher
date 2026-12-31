@@ -5,7 +5,7 @@ Um **processador de filas extensível** escrito em Go para despachar mensagens p
 A ideia central do projeto é a **plugabilidade**: tanto o broker de filas quanto os serviços de disparo são implementações intercambiáveis. Novos brokers (Kafka, SQS, etc.) e novos serviços de disparo (WhatsApp, SMS, Slack, etc.) podem ser adicionados sem alterar o núcleo da aplicação.
 
 Atualmente implementados:
-- **Broker (Publisher e Consumer):** RabbitMQ
+- **Broker (Publisher e Consumer):** RabbitMQ; Redis Streams só com o Publisher por enquanto (o `work` ainda não sobe com ele, ver [Escolha do broker](#escolha-do-broker))
 - **Notifier (Provider de disparo):** Resend (e-mail) e `fake` (sem rede, para dev e benchmark)
 
 ---
@@ -37,8 +37,11 @@ O projeto segue a **Arquitetura Hexagonal (Ports & Adapters)**: o domínio e a l
 
 ```
 message-dispatcher/
-├── compose.yml                             # Prod: infra, migrate, api e worker pela imagem publicada
+├── compose.yml                             # Prod: Postgres, migrate, api e worker pela imagem publicada, sem broker
+├── compose.rabbitmq.yml                    # Broker RabbitMQ (BROKER=rabbitmq): o serviço e o BROKER e a URL de api e worker
+├── compose.redis.yml                       # Broker Redis (BROKER=redis): o serviço e o BROKER e a URL de api e worker
 ├── compose.dev.yml                         # Overlay de dev: build do fonte, portas no localhost, Provider fake
+├── compose.rabbitmq.dev.yml                # Overlay de dev do RabbitMQ: o management no localhost
 ├── Dockerfile                              # Imagem distroless do binário
 ├── .github/                                # CI (jobs check e integration), release e Dependabot
 ├── Makefile                                # Comandos de desenvolvimento
@@ -97,8 +100,11 @@ message-dispatcher/
 │       ├── http/                           # A API (Gin), subcomando serve
 │       ├── telemetry/                      # Porta interna de serve e work: /metrics e /health
 │       ├── brokers/
-│       │   └── rabbitmq/
-│       │       ├── broker.go               # Publisher e Consumer RabbitMQ, e a topologia (fila e .dead)
+│       │   ├── rabbitmq/
+│       │   │   ├── broker.go               # Publisher e Consumer RabbitMQ, e a topologia (fila e .dead)
+│       │   │   └── broker_integration_test.go
+│       │   └── redis/
+│       │       ├── broker.go               # Publisher Redis Streams, e a topologia (os dois streams e o grupo)
 │       │       └── broker_integration_test.go
 │       ├── notifiers/
 │       │   ├── fake/
@@ -145,6 +151,7 @@ message-dispatcher/
 |---|---|
 | [Go](https://golang.org) | Linguagem principal |
 | [RabbitMQ (amqp091-go)](https://github.com/rabbitmq/amqp091-go) | Broker (Publisher e Consumer) |
+| [Redis Streams (go-redis)](https://github.com/redis/go-redis) | Broker alternativo (por enquanto, só o Publisher) |
 | [Resend](https://resend.com/docs/api-reference/emails/send-email) | Provider de e-mail, pela API HTTP com `net/http` |
 | [pgx](https://github.com/jackc/pgx), [goose](https://github.com/pressly/goose) e [sqlc](https://sqlc.dev) | Driver e pool do Postgres, migrations e queries tipadas |
 | [Gin](https://github.com/gin-gonic/gin) | API HTTP |
@@ -187,9 +194,39 @@ Project a cadastra no seu Channel, pela API.
 make up
 ```
 
-O `make up` empilha `compose.yml` e `compose.dev.yml`, constrói a imagem do fonte e
-espera o Postgres, o RabbitMQ, a `api` e o `worker` `healthy` e o `migrate` concluído (ver [Telemetria](#telemetria)).
+O `make up` empilha `compose.yml`, `compose.<BROKER>.yml`, `compose.dev.yml` e, se existir,
+`compose.<BROKER>.dev.yml`, constrói a imagem do fonte e espera o Postgres, o broker, a `api`
+e o `worker` `healthy` e o `migrate` concluído (ver [Telemetria](#telemetria)).
 Mudou código, rode de novo: não há hot reload.
+
+#### Escolha do broker
+
+O broker é o `BROKER` do `.env`: `rabbitmq` (padrão) ou `redis`. É a única coisa a mexer.
+Cada broker mora num arquivo Compose próprio, e só o do escolhido é lido:
+
+| Arquivo | O quê |
+|---|---|
+| `compose.yml` | `postgres`, `migrate`, `api` e `worker`, sem broker |
+| `compose.rabbitmq.yml` | o serviço `rabbitmq` e, em `api` e `worker`, `BROKER: rabbitmq` e a `RABBITMQ_BROKER_URL` montada com a `RABBITMQ_PASSWORD` |
+| `compose.redis.yml` | o serviço `redis` (`redis:8.4`, AOF com `appendfsync always`, `noeviction`, volume `redis-data`) e, em `api` e `worker`, `BROKER: redis` e a `REDIS_URL` montada com a `REDIS_PASSWORD` |
+| `compose.rabbitmq.dev.yml` | só no `make up`: o management do RabbitMQ no localhost |
+
+- O `.env.example` traz pronta a linha `COMPOSE_FILE=compose.yml:compose.${BROKER}.yml`: o
+  `docker compose` a lê do `.env` e carrega o arquivo do broker escolhido. O `Makefile` passa
+  os arquivos com `-f`, que vence o `COMPOSE_FILE`, e `BROKER=redis make up` troca o broker
+  pelo shell.
+- Só a senha do broker escolhido é cobrada: com `redis`, a `REDIS_PASSWORD`, e nada do
+  RabbitMQ; com `rabbitmq`, o inverso. O `make up` usa `app` nas duas.
+- O arquivo do broker fixa o `BROKER` de `api` e `worker`: o binário nunca roda com um broker
+  diferente do serviço que subiu.
+- **Hoje, com `BROKER=redis`, só o `serve` funciona**: ele declara a topologia e publica no
+  Redis, mas o `work` recusa subir (`the Redis Consumer does not exist yet`), porque o
+  `Consumer` Redis ainda não existe ([spec](docs/specs/redis-broker.md)). Por isso o
+  `make up` com `BROKER=redis` não fica `healthy`.
+- No Redis, cada fila é um stream: `MESSAGES_QUEUE` e `<MESSAGES_QUEUE>.bulk`, cada um com o
+  consumer group `dispatcher`, que `serve` e `work` criam ao subir (a partir do ID `0`, então
+  o que foi publicado antes também é lido). O publish é um `XADD … NOMKSTREAM`: com
+  `appendfsync always`, o Redis só responde depois do fsync, e um stream que não existe é erro.
 
 O `serve` e o `work` declaram a topologia ao subir: a fila `MESSAGES_QUEUE`, a
 `<MESSAGES_QUEUE>.bulk`, com os mesmos argumentos, e a `<MESSAGES_QUEUE>.dead`, a dead-letter
@@ -830,7 +867,13 @@ curl -H "Authorization: Bearer $KEY" -H 'Idempotency-Key: "pedido-42"' -d '{…}
 
 **Direto na fila**: quem tem a credencial do broker publica o envelope do
 [`payload.json`](payload.json) em `MESSAGES_QUEUE` (troque `project`, o `id`, um UUID que não seja o nulo, e o `occurred_at`,
-que precisa estar na janela). Ninguém confere chave nem escopo ali.
+que precisa estar na janela). Ninguém confere chave nem escopo ali. No Redis, a entrada tem um
+campo só, `body`, com o JSON; os outros campos são ignorados. Com o `redis-cli` do container,
+a senha vai em `REDISCLI_AUTH`, fora da linha de comando:
+
+```bash
+docker compose exec -T redis redis-cli -x XADD messages '*' body < payload.json
+```
 
 O worker trata cada Publication assim:
 
@@ -1036,7 +1079,7 @@ não a abrem. Não é rota da API: na porta 8080, `/metrics` e `/health` respond
 | Processo | Checagem | Nome em `failing` |
 |---|---|---|
 | `serve` | ping no Postgres | `postgres` |
-| `serve` | conexão de publish com o broker; caída, o health tenta reabri-la | `broker` |
+| `serve` | conexão de publish com o broker; caída, o health tenta reabri-la (no Redis, um `PING`, e o pool do go-redis reabre sozinho) | `broker` |
 | `work` | ping no Postgres | `postgres` |
 | `work` | consumer ativo, com as duas filas (a normal e a `bulk`) consumindo: desligado no job de partições do boot, na pausa por pane de Postgres e depois do SIGTERM | `consumer` |
 
@@ -1123,26 +1166,29 @@ docker run --rm --network <projeto>_default curlimages/curl -s "rabbitmq:15692/m
 
 ### Em produção
 
-O prod usa só o `compose.yml`, com a imagem publicada no GHCR. Ele é seguro por
-padrão:
+O prod usa o `compose.yml` e o arquivo do broker (`compose.rabbitmq.yml` ou
+`compose.redis.yml`), pelo `COMPOSE_FILE` do `.env`, com a imagem publicada no GHCR. Ele é
+seguro por padrão:
 
-- não há senha padrão: o Compose recusa subir sem `POSTGRES_PASSWORD`,
-  `RABBITMQ_PASSWORD`, `CREDENTIALS_KEY` e `DISPATCHER_VERSION`, que fixa a versão e impede que um
-  `pull` traga uma migration nova sem querer;
+- não há senha padrão: o Compose recusa subir sem `POSTGRES_PASSWORD`, a senha do broker
+  escolhido (`RABBITMQ_PASSWORD` ou `REDIS_PASSWORD`), `CREDENTIALS_KEY` e `DISPATCHER_VERSION`,
+  que fixa a versão e impede que um `pull` traga uma migration nova sem querer;
 - Postgres, management e a porta de telemetria nunca são publicados no host;
 - cada serviço do dispatcher recebe só as variáveis que lê, declaradas no `compose.yml`:
-  as senhas da infra ficam no Postgres e no RabbitMQ, e a `CREDENTIALS_KEY` só na `api` e no
+  as senhas da infra ficam no Postgres e no broker, e a `CREDENTIALS_KEY` só na `api` e no
   `worker`;
 - a API é publicada só em `API_BIND`, `127.0.0.1` por padrão, para o proxy reverso
   com TLS no mesmo host. Com o proxy em outra máquina, use `API_BIND=0.0.0.0`, por
   decisão de quem opera: a API fica aberta sem TLS para a rede;
-- o AMQP (5672) é publicado só em `BROKER_BIND`, `127.0.0.1` por padrão. Com
-  `0.0.0.0`, a fila direta fica aberta para a rede, por decisão de quem opera.
+- o broker, AMQP (5672) ou Redis (6379), é publicado só em `BROKER_BIND`, `127.0.0.1` por
+  padrão. Com `0.0.0.0`, a fila direta fica aberta para a rede, por decisão de quem opera.
 
 ```bash
-curl -O https://raw.githubusercontent.com/felipemaejima/message-dispatcher/main/compose.yml
+for f in compose.yml compose.rabbitmq.yml compose.redis.yml; do
+  curl -O https://raw.githubusercontent.com/felipemaejima/message-dispatcher/main/$f
+done
 curl -o .env https://raw.githubusercontent.com/felipemaejima/message-dispatcher/main/.env.example
-# preencha DISPATCHER_VERSION, as senhas (openssl rand -hex 32) e a CREDENTIALS_KEY (openssl rand -base64 32)
+# escolha o BROKER e preencha DISPATCHER_VERSION, as senhas (openssl rand -hex 32) e a CREDENTIALS_KEY (openssl rand -base64 32)
 docker compose pull && docker compose up -d
 ```
 
@@ -1151,10 +1197,12 @@ roda antes da `api` e do `worker` novos subirem, e a API fica alguns segundos fo
 o container troca. As senhas entram nas URLs que o `compose.yml` monta,
 sem escape: use as hexadecimais. O Postgres é sempre o serviço `postgres` do
 `compose.yml`: Postgres gerenciado não é suportado. A imagem dele precisa ser **Postgres 18**
-ou mais novo (as métricas do histórico usam o `RETURNING old.…, new.…` do 18). Para um RabbitMQ gerenciado, defina
-`RABBITMQ_BROKER_URL` no `.env`, o que sobrescreve a URL montada, e não suba o serviço
-local: `docker compose up -d --scale rabbitmq=0`. O `RABBITMQ_PASSWORD` continua
-obrigatório no `.env`, mas não é usado.
+ou mais novo (as métricas do histórico usam o `RETURNING old.…, new.…` do 18).
+
+**Broker gerenciado**: para um RabbitMQ ou um Redis de fora, troque a linha do `.env` para
+`COMPOSE_FILE=compose.yml` e defina nele o `BROKER` e a URL (`RABBITMQ_BROKER_URL`, ou
+`REDIS_URL` em `redis://` ou `rediss://`). Nenhum arquivo de broker é lido, então nenhum
+serviço de broker sobe e nenhuma senha de broker é cobrada.
 
 O TLS fica fora do Compose: ponha um proxy reverso (Caddy, nginx, Traefik) na frente
 da API, apontando para `127.0.0.1:8080` (o `API_PORT`). Um proxy em outra máquina
@@ -1252,8 +1300,9 @@ a query string; o valor do `Idempotency-Key` e a impressão digital; o texto do 
 | `make shell` | Shell no container Go |
 
 O Go do `Makefile` roda em container `golang:1.27`, fora da rede do host. Só o
-`make test-integration` entra na rede do Compose, com o `.env` (se existir) e as
-URLs que o `compose.yml` monta (ou as do `.env`, se definidas). Ele não usa as
+`make test-integration` entra na rede do Compose, com o `.env` (se existir), a `DATABASE_URL` e
+a URL do broker escolhido como o Compose as monta (ou as do `.env`, se definidas): os testes
+do adapter do outro broker pulam. Ele não usa as
 portas publicadas: dois `make up` ao mesmo tempo (worktrees paralelos) só precisam de
 `API_PORT`, `BROKER_PORT`, `POSTGRES_PORT`, `RABBITMQ_MANAGEMENT_PORT` e `TELEMETRY_PORT`
 diferentes em cada um.
@@ -1288,7 +1337,8 @@ make bench S=s9                                  # as contagens de GET /v1/publi
 | `WARMUP` / `PLATEAU` | 120 / 600 (480 / 600 no S6, 120 / 3.900 no S8) | segundos de aquecimento e de patamar do S2, do S6 e do S8; no S7, `PLATEAU` é a duração da chegada, sem aquecimento. Outros valores só encurtam um smoke, e o `summary.txt` avisa |
 | `INDEXES` | `all` | `pk` apaga os três índices secundários de `deliveries` depois do `migrate`, para medir o custo deles na inserção (no S1) |
 
-- **Projeto à parte**: o bench sobe `compose.yml`, `compose.dev.yml` e `bench/compose.bench.yml` com `-p dispatcher-bench`, com rede e volumes próprios, e não publica nenhuma porta. Ele roda com ou sem o `make up` no ar e nunca toca os dados dele; ao sair, derruba o próprio projeto com `down -v`. O build regrava a imagem `ghcr.io/felipemaejima/message-dispatcher:dev`, a mesma do `make up`. Exige **Docker Compose 2.24** ou mais novo (o `!reset` do overlay).
+- **Projeto à parte**: o bench sobe `compose.yml`, `compose.rabbitmq.yml`, `compose.dev.yml`, `compose.rabbitmq.dev.yml` e `bench/compose.bench.yml` com `-p dispatcher-bench`, com rede e volumes próprios, e não publica nenhuma porta. Ele roda com ou sem o `make up` no ar e nunca toca os dados dele; ao sair, derruba o próprio projeto com `down -v`. O build regrava a imagem `ghcr.io/felipemaejima/message-dispatcher:dev`, a mesma do `make up`. Exige **Docker Compose 2.24** ou mais novo (o `!reset` do overlay).
+- **Só RabbitMQ**: com `BROKER=redis`, o `make bench` sai com 2 antes de subir o projeto; o S1 no Redis chega com o [ticket dele](docs/specs/benchmark.md#s1-no-redis-ticket-8).
 - **Carga no host**: o bench ocupa a máquina por dezenas de minutos, e outra carga no host distorce a medida.
 - **Uma rodada**: sobe o projeto do zero com o `worker` em 0, cria a Instance key, monta o Project `bench` pela API, pré-carrega a fila pelo k6 (`grafana/k6:2.4.0`, pelo endpoint de publish do management), sobe as réplicas, confere os limites delas (um `cpus` ou `mem_limit` diferente do pedido aborta) e amostra `docker stats` e a fila a cada 10 s até ela esvaziar. A espera pela fila vazia, e a do `DELETE` do S8, têm teto de 2 h: no teto, o script aborta com a mensagem e derruba o projeto. No S2, as réplicas sobem junto com o projeto, o k6 publica Direct messages em `POST /v1/direct-messages` a `RATE`/s (aquecimento e patamar, `constant-arrival-rate`) e o script espera a fila esvaziar; um threshold do k6 violado não interrompe a rodada. O S6 é o S2 com o Channel `fake` em `error_rate` 0,1, e espera só 30 s depois da chegada, sem esperar a cauda do retry: as medidas dele são do patamar. O S7 publica Publications de 100 Recipients num Channel com `rate_limit` 100 e espera a fila esvaziar, contando as mensagens em espera do `nack`. No S8, depois do boot do `worker`, o `bench/sql/s8-seed.sql` semeia `RATE` × 86.400 chaves de idempotência vencidas (um Project `bench-seed` próprio), e o k6 faz o S2 com um `Idempotency-Key` novo em cada `POST` até o primeiro tick do job horário (uma hora depois do boot) cair no patamar; o script espera o `DELETE` das chaves terminar antes do relatório, e aborta se a semente empurrar o patamar para depois do tick. No S9, o `bench/sql/s9-seed.sql` semeia uma Publication do Project `bench` com 2M Deliveries, o script liga o `auto_explain` e o k6 faz 20 `GET /v1/publications/{id}` em sequência. Um `worker` com OOM ou restart marca a rodada como inválida. O `bench/sql/report.sql` calcula a vazão pelo histórico.
 - **Brutos** em `bench/results/<aaaammddThhmmssZ>-<cenário>/` (fora do git): o `summary.txt`, com a tabela por rodada e a mediana, e por rodada `params.txt`, `k6-summary.json` (no S2, no S6, no S7, no S8 e no S9, também o `k6.txt`; no S7, o `minutes.txt`), `stats.csv`, `queue.csv`, `limits.txt` e `report.txt` (no S8, com as medidas do `bench/sql/s8-report.sql`). O S8 e o S9 gravam também `seed.txt` (a duração da semente), e o S8 o `worker.log`, o S9 o `postgres.log`, de onde sai o plano. O S1 e o S5 avisam quando a drenagem dura menos de 2 min: aumente o `PRELOAD`.
@@ -1380,12 +1430,15 @@ Crie uma pasta em `internal/providers/brokers/<nome>/` implementando as interfac
 | `DISPATCHER_VERSION` | Tag da imagem no `compose.yml`, obrigatória. Vazia até a `v2.0.0`, sem imagem publicada: o `make up` usa `dev` |
 | `API_PORT` | Porta da API no host (padrão `8080`) |
 | `API_BIND` | Interface em que a API é publicada (padrão `127.0.0.1`; `0.0.0.0` abre para a rede, sem TLS) |
-| `BROKER_BIND` | Interface em que o AMQP é publicado (padrão `127.0.0.1`) |
-| `BROKER_PORT` | Porta do AMQP no host (padrão `5672`) |
+| `BROKER` | `rabbitmq` (padrão) ou `redis`, lida por `serve` e `work`; outro valor faz os dois não subirem. No Compose, vem do arquivo do broker (ver [Escolha do broker](#escolha-do-broker)) |
+| `COMPOSE_FILE` | `compose.yml:compose.${BROKER}.yml`, pronta no `.env.example`: o Compose carrega só o arquivo do broker escolhido. Não mexa, salvo com broker gerenciado (`compose.yml`) |
+| `BROKER_BIND` | Interface em que o broker é publicado, AMQP (5672) ou Redis (6379) (padrão `127.0.0.1`) |
+| `BROKER_PORT` | Porta do AMQP no host (padrão `5672`); o Redis sai sempre na 6379 |
 | `POSTGRES_PORT`, `RABBITMQ_MANAGEMENT_PORT`, `TELEMETRY_PORT` | Só no `make up`: portas do Postgres, do management e da telemetria do `api` no localhost (padrão `5432`, `15672` e `9090`) |
-| `POSTGRES_PASSWORD`, `RABBITMQ_PASSWORD` | Senhas da infra, obrigatórias no `compose.yml`; o `make up` usa `app` |
+| `POSTGRES_PASSWORD`, `RABBITMQ_PASSWORD`, `REDIS_PASSWORD` | Senhas da infra: a do Postgres sempre, a do broker só com ele escolhido (`compose.rabbitmq.yml` ou `compose.redis.yml`); o `make up` usa `app` |
 | `DATABASE_URL` | Montada pelo `compose.yml` (`postgres://app:<senha>@postgres:5432/app`), sem sobrescrita: o Postgres é sempre o interno. Não vai no `.env`. Obrigatória no `migrate`, no `serve`, no `work`, no `instance-key` e no `rotate-credentials` fora do Compose |
-| `RABBITMQ_BROKER_URL` | Opcional: sobrescreve a URL do RabbitMQ que o `compose.yml` monta (`amqp://app:<senha>@rabbitmq:5672/`). Obrigatória no `serve` e no `work` fora do Compose |
+| `RABBITMQ_BROKER_URL` | Opcional: sobrescreve a URL do RabbitMQ que o `compose.rabbitmq.yml` monta (`amqp://app:<senha>@rabbitmq:5672/`). Obrigatória no `serve` e no `work` com `BROKER=rabbitmq` fora do Compose |
+| `REDIS_URL` | Opcional: sobrescreve a URL do Redis que o `compose.redis.yml` monta (`redis://:<senha>@redis:6379/0`), em `redis://` ou `rediss://`. Obrigatória no `serve` e no `work` com `BROKER=redis` fora do Compose |
 | `MESSAGES_QUEUE` | Nome da fila em que o `serve` publica e que o `work` consome (padrão `messages`); dele derivam a `<MESSAGES_QUEUE>.bulk`, que o `work` também consome, e a dead-letter das duas, `<MESSAGES_QUEUE>.dead` |
 | `HISTORY_RETENTION_DAYS` | Dias de histórico, só no `work`: inteiro ≥ 1, padrão `30`; vazia vale o padrão, e um valor inválido faz o `work` não subir. O `work` apaga a cada hora o que passou dela; disco em [Direct messages](#direct-messages) |
 | `TELEMETRY_ADDR` | Endereço da porta interna de `/metrics` e `/health` no `serve` e no `work` (padrão `127.0.0.1:9090` no binário, `:9090` no `compose.yml`). O `compose.yml` nunca a publica; o `healthcheck` lê só ela |

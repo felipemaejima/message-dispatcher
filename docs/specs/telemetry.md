@@ -41,12 +41,12 @@ Um endpoint só, com semântica de readiness. O Compose tem um estado de health 
 | Processo | Checagem | Nome em `failing` |
 |---|---|---|
 | `serve` | `pool.Ping` no Postgres | `postgres` |
-| `serve` | conexão de publish com o broker | `broker` |
+| `serve` | conexão de publish com o broker (RabbitMQ, ou o `PING` do Redis) | `broker` |
 | `work` | `pool.Ping` no Postgres | `postgres` |
 | `work` | consumer ativo nas duas filas | `consumer` |
 
 - **Timeout de 1 s por checagem**, em sequência. Responde `200 {"status":"ok"}` ou `503 {"status":"unavailable","failing":["postgres"]}`, com os nomes da tabela, nessa ordem.
-- **Broker no `serve`**: o `Publisher` RabbitMQ ganha `Ping(ctx) error` no tipo concreto, fora do port. Com a conexão aberta, devolve nil. Com ela fechada, tenta reabri-la pelo mesmo caminho do publish ([`direct-message`](direct-message.md#topologia)) e devolve o erro se não conseguir. Assim o health também cura a conexão, sem esperar o próximo publish.
+- **Broker no `serve`**: o `Publisher` RabbitMQ ganha `Ping(ctx) error` no tipo concreto, fora do port. Com a conexão aberta, devolve nil. Com ela fechada, tenta reabri-la pelo mesmo caminho do publish ([`direct-message`](direct-message.md#topologia)) e devolve o erro se não conseguir. Assim o health também cura a conexão, sem esperar o próximo publish. O `Publisher` Redis de [`redis-broker`](redis-broker.md#port-publisher), com `BROKER=redis`, ganha o mesmo `Ping`, que é um `PING`: o pool do go-redis reabre a conexão sozinho, e o `Ping` respeita o contexto.
 - **Consumer ativo no `work`**: o `Consumer` RabbitMQ ganha `Consuming() bool` no tipo concreto, fora do port, como o `Ping` do `serve`. É verdadeiro só dentro do `Consume` e com as duas filas, a normal e a [`bulk`](flows.md#fila-bulk), consumindo: com uma só, o `consumer` aparece em `failing`. Quem sabe quantas filas consomem é o adapter, e não o `cmd/`, que só sabe que chamou o `Consume`. Até o `Dial` do broker, a checagem falha por `errNotReady`. Fica desligado durante o job de partições do boot, durante a pausa por pane de Postgres de [`delivery-guarantees`](delivery-guarantees.md#pausa-por-pane-de-postgres) e depois do SIGTERM. Uma conexão de broker perdida faz o `work` sair ([`direct-message`](direct-message.md#topologia)), então não há checagem de broker à parte.
 - **Sem interface nova**: as checagens são funções montadas no `cmd/main.go` e passadas ao listener como uma lista de (nome, função). O core não sabe do health.
 - O corpo do 503 não traz o texto do erro. A causa vai no log `error` da própria falha. A falha do `consumer` vem da pausa, que já tem o seu (`consumer paused`); a de `postgres` e `broker`, com o processo ocioso, não teria nenhum, então a checagem a loga ela mesma:

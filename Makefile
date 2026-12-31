@@ -1,11 +1,14 @@
-COMPOSE := docker compose -f compose.yml -f compose.dev.yml
-
 # Valor do shell, senao o do .env (ultima linha, sem CR), senao o padrao: vazio conta como ausente.
 env = $(or $($(1)),$(shell sed -n 's/^$(1)=//p' .env 2>/dev/null | tail -n1 | tr -d '\r'),$(2))
+
+# O broker escolhe os arquivos: o -f vence o COMPOSE_FILE do .env. BROKER=redis make up troca pelo shell.
+export BROKER := $(call env,BROKER,rabbitmq)
+COMPOSE := docker compose -f compose.yml -f compose.$(BROKER).yml -f compose.dev.yml $(addprefix -f ,$(wildcard compose.$(BROKER).dev.yml))
 
 # O ${...:?} do compose.yml e avaliado antes do overlay: o dev precisa dos padroes.
 export POSTGRES_PASSWORD  := $(call env,POSTGRES_PASSWORD,app)
 export RABBITMQ_PASSWORD  := $(call env,RABBITMQ_PASSWORD,app)
+export REDIS_PASSWORD     := $(call env,REDIS_PASSWORD,app)
 export DISPATCHER_VERSION := $(call env,DISPATCHER_VERSION,dev)
 # Chave de cifragem das credenciais de Channel SO DE DEV: publica no repositorio, nunca use em prod.
 export CREDENTIALS_KEY    := $(call env,CREDENTIALS_KEY,mKKgJBdWQEVTgaxax8L3dbVy58qXgcFk4xNuN6s1zYc=)
@@ -63,13 +66,14 @@ test: ## Testes unitarios com o race detector e os dos scripts do bench (sem red
 	@for t in bench/*_test.sh; do echo "$$t"; bash "$$t" || exit 1; done
 	$(GO) test -short -race ./...
 
-# Na rede do Compose, com as URLs que o compose.yml monta, salvo se o .env as define.
+# Na rede do Compose, com as URLs que o compose.<BROKER>.yml monta, salvo se o .env as define.
+# So a URL do broker escolhido: os testes do adapter do outro pulam.
 # API_URL leva o teste ponta a ponta a api do make up.
 # Sem .env (o CI), sem --env-file: o docker run recusaria o arquivo ausente.
 test-integration: ## Testes de integracao (exige 'make up'; com RESEND_API_KEY, envia e-mail real)
 	$(DOCKER_GO) --network $$($(COMPOSE) config | sed -n 's/^name: //p')_default $(addprefix --env-file ,$(wildcard .env)) \
 		-e DATABASE_URL='postgres://app:$(POSTGRES_PASSWORD)@postgres:5432/app' \
-		-e RABBITMQ_BROKER_URL='$(call env,RABBITMQ_BROKER_URL,amqp://app:$(RABBITMQ_PASSWORD)@rabbitmq:5672/)' \
+		$(if $(filter redis,$(BROKER)),-e REDIS_URL='$(call env,REDIS_URL,redis://:$(REDIS_PASSWORD)@redis:6379/0)',-e RABBITMQ_BROKER_URL='$(call env,RABBITMQ_BROKER_URL,amqp://app:$(RABBITMQ_PASSWORD)@rabbitmq:5672/)') \
 		-e API_URL=http://api:8080 \
 		golang:1.27 go test -count=1 ./...
 

@@ -1,0 +1,41 @@
+# Broker RabbitMQ (BROKER=rabbitmq), sobre o compose.yml: o COMPOSE_FILE do .env o empilha.
+# Fixa o BROKER de api e worker e cobra a RABBITMQ_PASSWORD, so quando lido.
+
+services:
+  rabbitmq:
+    image: rabbitmq:4.3-management
+    hostname: rabbitmq # o diretorio de dados leva o nome do no
+    environment:
+      RABBITMQ_DEFAULT_USER: app
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?defina RABBITMQ_PASSWORD}
+    ports:
+      - "${BROKER_BIND:-127.0.0.1}:${BROKER_PORT:-5672}:5672"
+    volumes:
+      - rabbitmq:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+    logging: # ancora YAML nao atravessa arquivos: o mesmo bloco do compose.yml
+      driver: local # o json-file padrao nao rotaciona
+
+  api:
+    environment:
+      BROKER: rabbitmq
+      RABBITMQ_BROKER_URL: ${RABBITMQ_BROKER_URL:-amqp://app:${RABBITMQ_PASSWORD:?defina RABBITMQ_PASSWORD}@rabbitmq:5672/}
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+
+  worker:
+    environment:
+      BROKER: rabbitmq
+      RABBITMQ_BROKER_URL: ${RABBITMQ_BROKER_URL:-amqp://app:${RABBITMQ_PASSWORD:?defina RABBITMQ_PASSWORD}@rabbitmq:5672/}
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+
+volumes:
+  rabbitmq:

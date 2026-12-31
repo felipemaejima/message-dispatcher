@@ -72,6 +72,55 @@ func TestOperatorBootingWithBadEnvSeesEveryProblemAtOnce(t *testing.T) {
 	}
 }
 
+func TestOperatorChoosingABrokerIsAskedOnlyForThatBrokersURL(t *testing.T) {
+	for broker, want := range map[string]struct{ asked, notAsked string }{
+		"":         {"RABBITMQ_BROKER_URL is required", "REDIS_URL"},
+		"rabbitmq": {"RABBITMQ_BROKER_URL is required", "REDIS_URL"},
+		"redis":    {"REDIS_URL is required", "RABBITMQ_BROKER_URL"},
+	} {
+		var stdout, stderr bytes.Buffer
+
+		code := run(context.Background(), []string{"serve"}, env(map[string]string{"BROKER": broker}), &stdout, &stderr)
+
+		if code != 1 || !strings.Contains(stderr.String(), want.asked) || strings.Contains(stderr.String(), want.notAsked) {
+			t.Errorf("BROKER=%q: exit %d, stderr %q, want %s and no %s", broker, code, stderr.String(), want.asked, want.notAsked)
+		}
+	}
+}
+
+func TestOperatorChoosingAnUnknownBrokerSeesServeAndWorkNotStart(t *testing.T) {
+	vars := maps.Clone(workEnv)
+	vars["BROKER"] = "kafka"
+	for _, cmd := range []string{"serve", "work"} {
+		var stdout, stderr bytes.Buffer
+
+		code := run(context.Background(), []string{cmd}, env(vars), &stdout, &stderr)
+
+		if code != 1 || !strings.Contains(stderr.String(), `BROKER "kafka" must be rabbitmq or redis`) {
+			t.Errorf("%s: exit %d, stderr %q, want the BROKER refused", cmd, code, stderr.String())
+		}
+	}
+}
+
+func TestOperatorBootingServeOnRedisGetsTheRedisURL(t *testing.T) {
+	cfg, err := loadServeConfig(env(map[string]string{"BROKER": "redis", "REDIS_URL": "redis://x", "DATABASE_URL": "postgres://x", "CREDENTIALS_KEY": devKey}))
+
+	if err != nil || cfg.broker != "redis" || cfg.brokerURL != "redis://x" {
+		t.Errorf("got %+v (%v), want broker redis on redis://x", cfg, err)
+	}
+}
+
+func TestOperatorBootingWorkOnRedisIsToldTheRedisConsumerComesLater(t *testing.T) {
+	vars := map[string]string{"BROKER": "redis", "REDIS_URL": "redis://x", "DATABASE_URL": "postgres://x", "CREDENTIALS_KEY": devKey}
+	var stdout, stderr bytes.Buffer
+
+	code := run(context.Background(), []string{"work"}, env(vars), &stdout, &stderr)
+
+	if code != 1 || !strings.Contains(stderr.String(), "the Redis Consumer does not exist yet") {
+		t.Errorf("exit %d, stderr %q, want work refused on redis", code, stderr.String())
+	}
+}
+
 func TestOperatorRotatingCredentialsNeedsNoBroker(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 

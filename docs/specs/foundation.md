@@ -29,7 +29,7 @@ Termos em [`GLOSSARY.md`](../../GLOSSARY.md). Decisões de origem, no mapa [Mapa
   - `work`: o worker, que nesta spec rodava o fluxo v1, trocado pela Direct message em [`direct-message`](direct-message.md);
   - `migrate`: aplica as migrations pendentes e sai.
 - **Subcomandos de outras specs**: `instance-key` (`tenancy`), `healthcheck` (`telemetry`) e `rotate-credentials` (`channels`) entram no mesmo `switch`.
-- **Config**: `os.Getenv` numa função do `main`, por subcomando, que falha no boot listando **todas** as variáveis obrigatórias que faltam, não só a primeira. Sai o `godotenv`. O `.env` chega aos containers pela interpolação do Compose, sem `env_file:`: cada serviço declara em `environment:` só o que o seu subcomando lê (`migrate`: `DATABASE_URL` e `LOG_LEVEL`; `api`: `DATABASE_URL` e `LOG_LEVEL`, e, desde [`channels`](channels.md), `CREDENTIALS_KEY` e `CREDENTIALS_KEY_PREVIOUS`; `worker`: `RABBITMQ_BROKER_URL`, `MESSAGES_QUEUE` e `LOG_LEVEL`, e, desde [`direct-message`](direct-message.md#compose-e-ci), `DATABASE_URL`, `CREDENTIALS_KEY`, `CREDENTIALS_KEY_PREVIOUS` e `HISTORY_RETENTION_DAYS`, que também dá ao `api` `RABBITMQ_BROKER_URL` e `MESSAGES_QUEUE`), e as senhas da infra não entram nos containers do dispatcher. Variável nova lida pelo Go entra também no `environment:` do serviço. Ao Go do `Makefile`, o `.env` chega por `--env-file`, quando existe (no CI não existe).
+- **Config**: `os.Getenv` numa função do `main`, por subcomando, que falha no boot listando **todas** as variáveis obrigatórias que faltam, não só a primeira. Sai o `godotenv`. O `.env` chega aos containers pela interpolação do Compose, sem `env_file:`: cada serviço declara em `environment:` só o que o seu subcomando lê (`migrate`: `DATABASE_URL` e `LOG_LEVEL`; `api`: `DATABASE_URL` e `LOG_LEVEL`, e, desde [`channels`](channels.md), `CREDENTIALS_KEY` e `CREDENTIALS_KEY_PREVIOUS`; `worker`: `RABBITMQ_BROKER_URL`, `MESSAGES_QUEUE` e `LOG_LEVEL`, e, desde [`direct-message`](direct-message.md#compose-e-ci), `DATABASE_URL`, `CREDENTIALS_KEY`, `CREDENTIALS_KEY_PREVIOUS` e `HISTORY_RETENTION_DAYS`, que também dá ao `api` `RABBITMQ_BROKER_URL` e `MESSAGES_QUEUE`; desde [`redis-broker`](redis-broker.md#escolha-do-broker), `api` e `worker` leem também `BROKER` e `REDIS_URL`), e as senhas da infra não entram nos containers do dispatcher. Variável nova lida pelo Go entra também no `environment:` do serviço. Ao Go do `Makefile`, o `.env` chega por `--env-file`, quando existe (no CI não existe).
 - **Versão**: `main.version`, preenchida no build por `-ldflags "-X main.version=…"`, com `dev` como padrão fora da release.
 - **Desligamento**:
   - `serve`: recebe SIGTERM, para de aceitar conexões e termina os requests em andamento dentro dos 10 s padrão do Compose (`http.Server.Shutdown`).
@@ -143,36 +143,38 @@ Valem para toda rota pública que as specs seguintes criarem. Nesta spec, a úni
 
 O `docker-compose.yml` vira dois arquivos. O projeto é open-source: o `compose.yml` precisa funcionar para quem não conhece o projeto, só com o `.env.example` e o README.
 
+Desde [`redis-broker`](redis-broker.md#compose), o `compose.yml` fica sem broker, e cada broker mora num arquivo próprio, carregado pelo `COMPOSE_FILE=compose.yml:compose.${BROKER}.yml` do `.env`: o `rabbitmq` no `compose.rabbitmq.yml`, com a `RABBITMQ_BROKER_URL` montada, e o `redis` no `compose.redis.yml`. O que segue sobre o `rabbitmq` vale para o `compose.rabbitmq.yml`.
+
 ### `compose.yml` (prod, seguro por padrão)
 
-- **Serviços**: `postgres`, `rabbitmq`, `migrate`, `api` e `worker`. Os três últimos usam a mesma imagem `ghcr.io/felipemaejima/message-dispatcher:${DISPATCHER_VERSION:?}`, com `command:` `migrate`, `serve` e `work`. O `DISPATCHER_VERSION` é obrigatório, para que ninguém pegue uma migration nova sem querer num `pull`.
-- **Sem senha padrão**: `${POSTGRES_PASSWORD:?}` e `${RABBITMQ_PASSWORD:?}`, e o Compose recusa subir sem elas. Não há suporte a `_FILE` nem a Docker secrets.
+- **Serviços**: `postgres`, `migrate`, `api` e `worker`, e o broker no arquivo dele (`rabbitmq` ou `redis`). Os três do dispatcher usam a mesma imagem `ghcr.io/felipemaejima/message-dispatcher:${DISPATCHER_VERSION:?}`, com `command:` `migrate`, `serve` e `work`. O `DISPATCHER_VERSION` é obrigatório, para que ninguém pegue uma migration nova sem querer num `pull`.
+- **Sem senha padrão**: `${POSTGRES_PASSWORD:?}` e a do broker escolhido, `${RABBITMQ_PASSWORD:?}` no `compose.rabbitmq.yml` ou `${REDIS_PASSWORD:?}` no `compose.redis.yml`, e o Compose recusa subir sem elas. A do outro broker não é cobrada, porque o arquivo dele não é lido. Não há suporte a `_FILE` nem a Docker secrets.
 - **Postgres sempre interno**: a instância usa só o serviço `postgres` do próprio `compose.yml`. Postgres gerenciado não é suportado ([#83](https://github.com/felipemaejima/message-dispatcher/issues/83) guarda a discussão).
-- **URLs**: o `compose.yml` monta `DATABASE_URL` e `RABBITMQ_BROKER_URL` a partir das senhas e dos hostnames da rede (`postgres`, `rabbitmq`). A `DATABASE_URL` é fixa, sem sobrescrita pelo `.env`. Quem usa um RabbitMQ gerenciado define a `RABBITMQ_BROKER_URL` no `.env`, o que sobrescreve a montada, e não sobe o serviço local.
+- **URLs**: o `compose.yml` monta a `DATABASE_URL`, e o arquivo do broker a `RABBITMQ_BROKER_URL` ou a `REDIS_URL`, a partir das senhas e dos hostnames da rede (`postgres`, `rabbitmq`, `redis`). A `DATABASE_URL` é fixa, sem sobrescrita pelo `.env`. Quem usa um broker gerenciado troca a linha para `COMPOSE_FILE=compose.yml` e define no `.env` o `BROKER` e a URL, que o `compose.yml` repassa a `api` e `worker` ([broker gerenciado](redis-broker.md#compose)).
 - **Imagens de infra**:
   - `postgres:<major>`: fixado por major, o estável mais recente quando esta spec for implementada, nunca `latest`, e sem tuning;
   - `rabbitmq:4.3-management` ou mais nova, porque o delayed retry das quorum queues de `delivery-guarantees` depende da 4.3 ([ADR 0004](../adr/0004-application-owned-retry.md)).
-- **Volumes nomeados** para Postgres e RabbitMQ: a instância é autocontida.
+- **Volumes nomeados** para Postgres e o broker (`rabbitmq`, `redis-data`): a instância é autocontida.
 - **Portas**:
   - a API em `${API_BIND:-127.0.0.1}:${API_PORT:-8080}`. O padrão atende um proxy reverso com TLS no mesmo host. Um proxy em outra máquina usa `API_BIND=0.0.0.0`, que abre a API sem TLS para a rede, por decisão explícita de quem opera;
-  - o AMQP 5672 em `${BROKER_BIND:-127.0.0.1}`. Com os dois padrões, nada do dispatcher fica exposto fora do host, e quem está fora chega à API pelo proxy reverso. Com `0.0.0.0`, a fila direta fica aberta para a rede, por decisão explícita de quem opera;
+  - o broker, AMQP 5672 ou Redis 6379, em `${BROKER_BIND:-127.0.0.1}`. Com os dois padrões, nada do dispatcher fica exposto fora do host, e quem está fora chega à API pelo proxy reverso. Com `0.0.0.0`, a fila direta fica aberta para a rede, por decisão explícita de quem opera;
   - Postgres e management (15672) nunca são publicados no prod.
 - **Ordem de subida**:
   - só o `migrate` faz `depends_on` do `postgres` com `condition: service_healthy`;
   - `api` e `worker` dependem do `migrate` com `condition: service_completed_successfully`;
-  - `api` e `worker` não dependem do broker: falham no boot se ele não responder, e o `restart: unless-stopped` tenta de novo;
+  - `api` e `worker` esperam o broker `healthy` pelo `depends_on` que o arquivo do broker declara; sem arquivo de broker (broker gerenciado), não dependem dele: falham no boot se ele não responder, e o `restart: unless-stopped` tenta de novo;
   - o `migrate` é one-shot (`restart: "no"`).
-- **Healthchecks**: `postgres` (`pg_isready`) e `rabbitmq` (`rabbitmq-diagnostics -q ping`), e os de `api` e `worker`, pelo subcomando `healthcheck` de [`telemetry`](telemetry.md#compose). `up --wait` espera a infra, `api` e `worker` `healthy` e o `migrate` concluído.
+- **Healthchecks**: `postgres` (`pg_isready`), `rabbitmq` (`rabbitmq-diagnostics -q ping`) e `redis` (`redis-cli ping`, com a senha em `REDISCLI_AUTH`), e os de `api` e `worker`, pelo subcomando `healthcheck` de [`telemetry`](telemetry.md#compose). `up --wait` espera a infra, `api` e `worker` `healthy` e o `migrate` concluído.
 - **Worker**: sem `container_name`, para escalar com `--scale worker=N` (e para o overlay de `benchmark`), e com `stop_grace_period: 30s`.
-- **Logs**: todos os serviços usam `logging: {driver: local}`, por âncora YAML. O `json-file` padrão não rotaciona, e o `slog` a 1k/s enche o disco.
+- **Logs**: todos os serviços usam `logging: {driver: local}`, por âncora YAML, que os arquivos de broker repetem (âncora não atravessa arquivos). O `json-file` padrão não rotaciona, e o `slog` a 1k/s enche o disco.
 - **TLS** fica fora do Compose: o README indica um proxy reverso na frente da API. O TLS do broker é do operador.
 
 ### `compose.dev.yml` (overlay explícito)
 
-O `Makefile` sempre usa `-f compose.yml -f compose.dev.yml`. O overlay:
+O `Makefile` lê o `BROKER` do `.env` (padrão `rabbitmq`; o do shell vence, `BROKER=redis make up`) e sempre usa `-f compose.yml -f compose.<BROKER>.yml -f compose.dev.yml` e, se existir, `-f compose.<BROKER>.dev.yml`. O `-f` vence o `COMPOSE_FILE` do `.env`. O overlay:
 - troca a imagem por `build: .` em `migrate`, `api` e `worker`;
-- publica no localhost o Postgres (`${POSTGRES_PORT:-5432}`) e o management (`${RABBITMQ_MANAGEMENT_PORT:-15672}`). Com elas e `API_PORT`/`BROKER_PORT`, dois `make up` (worktrees paralelos) sobem lado a lado;
-- usa as credenciais `app`/`app`. O `Makefile` exporta `POSTGRES_PASSWORD` e `RABBITMQ_PASSWORD` com padrão `app`, `DISPATCHER_VERSION` com padrão `dev` (a tag da imagem construída localmente) e, desde [`channels`](channels.md), `CREDENTIALS_KEY` com um valor fixo de dev, público no repositório e marcado num comentário como só de dev, quando o `.env` não as define, porque o `${…:?}` do `compose.yml` é avaliado antes do overlay. Um `docker compose up` sem o `Makefile` continua recusando subir sem elas.
+- publica no localhost o Postgres (`${POSTGRES_PORT:-5432}`). O management (`${RABBITMQ_MANAGEMENT_PORT:-15672}`) sai no localhost pelo `compose.rabbitmq.dev.yml`; o Redis não tem arquivo de dev, porque o 6379 já sai no `BROKER_BIND`. Com elas e `API_PORT`/`BROKER_PORT`, dois `make up` (worktrees paralelos) sobem lado a lado (com `BROKER=redis`, o 6379 é fixo);
+- usa as credenciais `app`/`app`. O `Makefile` exporta `POSTGRES_PASSWORD`, `RABBITMQ_PASSWORD` e `REDIS_PASSWORD` com padrão `app`, `DISPATCHER_VERSION` com padrão `dev` (a tag da imagem construída localmente) e, desde [`channels`](channels.md), `CREDENTIALS_KEY` com um valor fixo de dev, público no repositório e marcado num comentário como só de dev, quando o `.env` não as define, porque o `${…:?}` do `compose.yml` é avaliado antes do overlay. Um `docker compose up` sem o `Makefile` continua recusando subir sem elas.
 
 O overlay de bench (`bench/compose.bench.yml`) é de [`benchmark`](benchmark.md#benchcomposebenchyml), e o `FAKE_PROVIDER_ENABLED` de `channels`.
 
@@ -188,13 +190,13 @@ O Go continua em container `golang:1.27`, sem nada além de Docker no host.
 
 | Alvo | O que faz |
 |---|---|
-| `make up` | `docker compose -f compose.yml -f compose.dev.yml up -d --build --wait`: infra, `migrate`, `api` e `worker`, do fonte. Mudou código, roda de novo, sem hot reload. |
+| `make up` | `docker compose -f compose.yml -f compose.<BROKER>.yml -f compose.dev.yml [-f compose.<BROKER>.dev.yml] up -d --build --wait`: infra, `migrate`, `api` e `worker`, do fonte. Mudou código, roda de novo, sem hot reload. |
 | `make down` | derruba o ambiente |
 | `make down-v` | derruba o ambiente e apaga os volumes |
 | `make logs` | acompanha os logs dos serviços |
 | `make migrate` | roda o serviço `migrate` (`run --rm`) |
 | `make test` | testes unitários (`-short -race`, sem rede), e os testes dos scripts do bench (`bench/*_test.sh`, bash e awk no host) desde [`benchmark`](benchmark.md) |
-| `make test-integration` | testes de integração dos adapters, rodados na rede do Compose, com o `.env`, se existir, e as URLs que o `compose.yml` monta (as do `.env`, se definidas), para que nenhum teste pule por URL vazia |
+| `make test-integration` | testes de integração dos adapters, rodados na rede do Compose, com o `.env`, se existir, a `DATABASE_URL` e a URL do broker escolhido como o Compose as monta (as do `.env`, se definidas): `RABBITMQ_BROKER_URL` com `BROKER=rabbitmq`, `REDIS_URL` com `BROKER=redis`. Os testes do adapter do outro broker pulam |
 | `make vet`, `make tidy`, `make build`, `make shell`, `make clean` | como hoje |
 | `make ci` | tudo o que o job `check` roda, na mesma ordem (ver [CI](#ci)) |
 
@@ -265,15 +267,18 @@ Depois desta spec:
 | `DISPATCHER_VERSION` | tag da imagem no `compose.yml`, obrigatória. O exemplo traz a versão atual a partir da `v2.0.0`; antes dela não há imagem publicada, o exemplo fica vazio e o `make up` usa `dev` |
 | `API_PORT` | porta da API no host (padrão `8080`) |
 | `API_BIND` | interface em que a API é publicada (padrão `127.0.0.1`) |
-| `BROKER_BIND` | interface em que o AMQP é publicado (padrão `127.0.0.1`) |
+| `BROKER` | `rabbitmq` (padrão) ou `redis`, a única escolha de quem opera ([`redis-broker`](redis-broker.md#envexample)) |
+| `COMPOSE_FILE` | `compose.yml:compose.${BROKER}.yml`, pronta: o Compose carrega só o arquivo do broker escolhido. O comentário diz para não mexer, salvo com broker gerenciado |
+| `BROKER_BIND` | interface em que o broker, AMQP (5672) ou Redis (6379), é publicado (padrão `127.0.0.1`) |
 | `BROKER_PORT` | porta do AMQP no host (padrão `5672`) |
 | `POSTGRES_PORT`, `RABBITMQ_MANAGEMENT_PORT` | só no `make up`: portas do Postgres e do management no localhost (padrão `5432` e `15672`) |
-| `POSTGRES_PASSWORD`, `RABBITMQ_PASSWORD` | senhas da infra, vazias no exemplo: o prod recusa subir sem elas, e o `make up` usa `app` |
-| `RABBITMQ_BROKER_URL` | opcional: sobrescreve a URL que o `compose.yml` monta, para um RabbitMQ gerenciado. A `DATABASE_URL` não vai no `.env`: o `compose.yml` a monta, porque o Postgres é sempre o interno |
-| `MESSAGES_QUEUE` | nome da fila (padrão `messages`); a `bulk` e a dead-letter derivam dele, `.bulk` e `.dead` |
+| `POSTGRES_PASSWORD`, `RABBITMQ_PASSWORD`, `REDIS_PASSWORD` | senhas da infra, vazias no exemplo: o prod recusa subir sem a do Postgres e a do broker escolhido, e o `make up` usa `app` |
+| `RABBITMQ_BROKER_URL` | opcional: sobrescreve a URL que o `compose.rabbitmq.yml` monta, para um RabbitMQ gerenciado. A `DATABASE_URL` não vai no `.env`: o `compose.yml` a monta, porque o Postgres é sempre o interno |
+| `REDIS_URL` | opcional: sobrescreve a URL que o `compose.redis.yml` monta, para um Redis gerenciado |
+| `MESSAGES_QUEUE` | nome da fila (padrão `messages`); a `bulk` e a dead-letter derivam dele, `.bulk` e `.dead`, e no Redis os sorted sets `.delayed` |
 | `LOG_LEVEL` | nível do `slog` (padrão `info`) |
 
-As specs seguintes acrescentam as suas: `HISTORY_RETENTION_DAYS` (`direct-message`), `CREDENTIALS_KEY`/`CREDENTIALS_KEY_PREVIOUS` e `FAKE_PROVIDER_ENABLED` (`channels`), e `BROKER`, `COMPOSE_FILE`, `REDIS_PASSWORD` e `REDIS_URL` (`redis-broker`, que também tira o `rabbitmq` do `compose.yml` e põe cada broker num arquivo Compose próprio).
+As specs seguintes acrescentam as suas: `HISTORY_RETENTION_DAYS` (`direct-message`), `CREDENTIALS_KEY`/`CREDENTIALS_KEY_PREVIOUS` e `FAKE_PROVIDER_ENABLED` (`channels`), e `BROKER`, `COMPOSE_FILE`, `REDIS_PASSWORD` e `REDIS_URL` (`redis-broker`), já na tabela acima.
 
 ## Docs que mudam junto
 
@@ -295,14 +300,14 @@ As specs seguintes acrescentam as suas: `HISTORY_RETENTION_DAYS` (`direct-messag
 | `instance-key`, Projects, Project keys, middleware de auth, `audit_log`, a primeira migration e a configuração do sqlc | `tenancy` |
 | Channels, `GET /providers`, cifragem de credenciais, Provider `fake` e `FAKE_PROVIDER_ENABLED` | `channels` |
 | Envelope v2, `Publisher` com confirms, topologia completa do broker, pasta `brokers/`, histórico e partições, `HISTORY_RETENTION_DAYS` e a remoção do v1 | `direct-message` |
-| Redis Streams, `BROKER`, `COMPOSE_FILE`, `REDIS_PASSWORD`, `REDIS_URL` e um arquivo Compose por broker | `redis-broker` |
+| O `Consumer` Redis Streams e o Redis no job `integration` | `redis-broker` |
 
 Fora do v2: Kubernetes, AWS Lambda, rate limit da API (fica com o proxy do operador) e CORS (chega com a UI).
 
 ## Critérios de aceite
 
 - `make up` num clone limpo, só com `cp .env.example .env` e Docker no host, sobe tudo, e o `migrate` sai com 0.
-- `docker compose up` só com o `compose.yml` e sem `POSTGRES_PASSWORD` (ou sem `DISPATCHER_VERSION`) recusa subir. `docker compose -f compose.yml config` com as variáveis definidas não publica Postgres nem management, e publica a API e o AMQP só em `127.0.0.1`.
+- `docker compose up` só com o `compose.yml` e sem `POSTGRES_PASSWORD` (ou sem `DISPATCHER_VERSION`) recusa subir. `docker compose config` com o `.env.example` (que lê também o arquivo do broker pelo `COMPOSE_FILE`) e as variáveis definidas não publica Postgres nem management, e publica a API e o broker (AMQP ou 6379) só em `127.0.0.1`.
 - Uma mensagem v1 publicada pelo management é entregue pelo Resend, e a fila `messages` aparece como quorum.
 - `GET /v1/openapi.yaml` responde o arquivo. Rota inexistente responde 404 em `application/problem+json`, com `request_id` igual ao `X-Request-Id`.
 - Os testes unitários provam, com rota registrada no teste:

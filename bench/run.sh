@@ -44,7 +44,10 @@ export PRELOAD=${PRELOAD:-$((preload * WORKERS))}
 queue=${MESSAGES_QUEUE:-$(sed -n 's/^MESSAGES_QUEUE=//p' .env 2>/dev/null | tail -n1 | tr -d '\r' || true)} # sem .env, vazia
 export QUEUE=${queue:-messages}
 
-compose=(docker compose -p dispatcher-bench -f compose.yml -f compose.dev.yml -f bench/compose.bench.yml)
+# Os arquivos do broker como os do make up, que exporta o BROKER. A pre-carga e as amostras leem o RabbitMQ.
+broker=${BROKER:-rabbitmq}
+[ "$broker" = rabbitmq ] || { echo "BROKER=$broker: o bench roda so no RabbitMQ; o S1 no Redis chega com o ticket 8 da spec benchmark" >&2; exit 2; }
+compose=(docker compose -p dispatcher-bench -f compose.yml -f compose.rabbitmq.yml -f compose.dev.yml -f compose.rabbitmq.dev.yml -f bench/compose.bench.yml)
 spid=
 trap '[ -z "$spid" ] || kill "$spid" 2>/dev/null; "${compose[@]}" --profile bench down -v --remove-orphans >/dev/null 2>&1' EXIT
 

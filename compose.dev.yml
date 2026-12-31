@@ -1,12 +1,10 @@
-# Overlay de dev: imagem do fonte, Postgres, management e telemetria no localhost, Provider fake ligado.
+# Overlay de dev: imagem do fonte, Postgres e telemetria no localhost, Provider fake ligado.
+# O management do RabbitMQ fica no compose.rabbitmq.dev.yml.
 # As senhas app/app e o DISPATCHER_VERSION dev vem do Makefile.
 services:
   postgres:
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
-  rabbitmq:
-    ports:
-      - "127.0.0.1:${RABBITMQ_MANAGEMENT_PORT:-15672}:15672" # management -> http://localhost:15672
   migrate:
     build: .
   api:
