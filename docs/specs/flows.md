@@ -32,7 +32,7 @@ O épico começa depois dos épicos de `recipients-groups` e `templates`. São q
 3. **Event e expansão**, bloqueado pelo 1 e pelo 2: o envelope `event`, `POST /v1/events` com `Idempotency-Key`, o teto no `data`, o handler da expansão, a tabela de Flow runs, a métrica `dispatcher_flow_runs_total` e os Flow runs na consulta.
 4. **`flow_batch`**, bloqueado pelo 3: o handler do lote, as colunas de Flow e Template em `deliveries`, o filtro `flow` e o teste ponta a ponta.
 
-O 1 e o 2 eram independentes entre si. Entre o 3 e o 4, o `flow_batch` emitido ia para a dead-letter com `unknown_type`. Isso só aconteceu na branch de integração `spec/flows`, que entrou na `main` inteira. Cada ticket atualiza as docs que muda (ver [Docs que mudam junto](#docs-que-mudam-junto)).
+O 1 e o 2 eram independentes entre si. Entre o 3 e o 4, o `flow_batch` emitido ia para a dead-letter com `unknown_type`. Isso só aconteceu na branch de integração `spec/flows`, que entra na `main` inteira. Cada ticket atualiza as docs que muda (ver [Docs que mudam junto](#docs-que-mudam-junto)).
 
 ## Event
 

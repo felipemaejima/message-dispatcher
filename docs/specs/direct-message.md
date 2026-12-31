@@ -169,7 +169,7 @@ O `work` ganha nesta spec o `pgxpool` e o cache de Channels de [`channels`](chan
 ### Ordem
 
 1. **Validação** com a função de `internal/domain`. Falhou: `dead_letter`.
-2. **Project**: a existência é conferida por Publication. Um Project encontrado fica num conjunto em memória sem expiração, porque no v2 Project não é apagado. Não encontrado: `dead_letter(unknown_project)`, sem cache negativo.
+2. **Project**: a existência é conferida por Publication. Um Project encontrado fica num conjunto em memória sem expiração, um só para os handlers da Direct message, do Event e do `flow_batch`, porque no v2 Project não é apagado. Não encontrado: `dead_letter(unknown_project)`, sem cache negativo.
 3. **Janela** de `occurred_at`. Fora: `dead_letter(out_of_window)`.
 
 Toda rejeição dos passos 1 a 3 passa antes pelo registro em `rejected_publications`: o handler lê o `project` do corpo, se ele é uma string, e confere se o Project existe. Se existe, grava a rejeição pelo `Reject`. Em `malformed` e `too_large`, o envelope não é lido, e não há registro. Um `Reject` que falha devolve `retry(postgres)`. Uma reentrega depois de um `Reject` gravado pode gravar uma segunda linha, porque a tabela não deduplica. `// ponytail: rejeição repetida na reentrega; chave de deduplicação se incomodar.`
