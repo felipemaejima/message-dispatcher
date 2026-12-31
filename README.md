@@ -557,11 +557,13 @@ curl -X DELETE -H "Authorization: Bearer $project_key" localhost:8080/v1/templat
   apagado.
 - **`required`**: lista opcional de caminhos que a versão exige nos dados (`data.<k>`,
   `data.a.b`, `recipient.external_id`, `recipient.attributes.<k>`,
-  `recipient.addresses.<rótulo>`). A API só confere a forma, não os dados (ver
+  `recipient.addresses.<rótulo>`), até 1.000. A API só confere a forma, não os dados (ver
   [Dados e envio](#dados-e-envio)).
 - **Erros**: `key` fora de `^[a-z0-9-]{1,64}$`, `content` vazio, nome de Channel fora da regra,
-  fonte que não é string ou com NUL, caminho do `required` fora da forma ou repetido, ou a
-  `key` no corpo do `PUT`: 400 `validation`. `key` de um Template não apagado do Project: 409
+  fonte que não é string (`null` no lugar de uma fonte ou do conteúdo de um Channel vem com a
+  regra `type` no caminho dele) ou com NUL, caminho do `required` fora da forma ou repetido,
+  `required` acima de 1.000 caminhos (regra `max`), ou a `key` no corpo do `PUT`: 400
+  `validation`. `key` de um Template não apagado do Project: 409
   `already-exists` (outro Project pode usá-la). Template de outro Project, apagado ou que nunca
   existiu: 404, também no `PUT` (criar é sempre `POST`).
 
@@ -575,7 +577,7 @@ o caminho (`content.email.html`) e a regra:
 | `required` | campo obrigatório ausente ou vazio |
 | `too_large` | fonte acima de 64 KiB |
 | `syntax` | não compila: `html/template` no campo `html`, `text/template` nos `text` e `line`; uma função fora dos builtins do Go também cai aqui |
-| `forbidden` | `define`, `template`, `block` ou `call`; `range` sobre algo que não é uma cadeia de campos (`{{range 10}}`, `{{range $n}}`, `{{range (index .data "x")}}`); mais de 2 `range` aninhados |
+| `forbidden` | `define`, `template`, `block` ou `call`; `range` sobre algo que não é uma cadeia de campos (`{{range 10}}`, `{{range $n}}`, `{{range (index .data "x")}}`); `range` além do orçamento: cada `range` itera até 1.000 elementos, e o campo não roda mais que 1.000 × 1.000 corpos (um par aninhado, ou 1.000 `range` lado a lado, cabe; três pares, não) |
 | `escape` | no campo `html`, um erro de escape do `html/template`, como `<a href="{{.data.u}}` sem fechar as aspas |
 
 As mensagens do compilador dos erros `syntax` e `escape` vêm no `detail`, uma por linha, com o

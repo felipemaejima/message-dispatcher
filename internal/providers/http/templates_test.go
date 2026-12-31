@@ -186,6 +186,9 @@ func TestIntegratedSystemSendingATemplateOutOfShapeGets400ListingEachFieldAndNot
 		`{"key": "welcome", "content": {"email": {"subject": "s", "html": "a\u0000b"}}}`:      {"content.email.html control"},
 		`{"key": "welcome", "content": {"email": {"subject": 1}}}`:                            {"<nil> json"},
 		`{"key": "welcome", "content": ["email"]}`:                                            {"<nil> json"},
+		`{"key": "welcome", "content": {"email": null}}`:                                      {"content.email type"},
+		`{"key": "welcome", "content": {"email": {"subject": null, "html": "h", "text": null}}}`: {
+			"content.email.subject type", "content.email.text type"},
 		`{"key": "welcome", "content": {"email": {"subject": "s", "html": "h"}}, "extra": 1}`: {"<nil> unknown"},
 		`{"key": "welcome", "content": {"email": {"subject": "s", "html": "h"}}, "required": ["order_id", "data.", "recipient.addresses.E-mail", "data.a", "data.a"]}`: {
 			"required[0] pattern", "required[1] pattern", "required[2] pattern", "required[4] unique"},
@@ -234,6 +237,7 @@ func TestIntegratedSystemSendingContentTheConfigurationRefusesGets422WithEachFie
 		html(`{{range 10}}x{{end}}`):                                            {"content.email.html forbidden"},
 		html(`{{$n := 5}}{{range $n}}x{{end}}`):                                 {"content.email.html forbidden"},
 		html(`{{range .data.a}}{{range .b}}{{range .c}}x{{end}}{{end}}{{end}}`): {"content.email.html forbidden"},
+		html(strings.Repeat(`{{range .data.a}}{{range .b}}x{{end}}{{end}}`, 3)): {"content.email.html forbidden"},
 		html(`{{lower .data.name}}`):                                            {"content.email.html syntax"},
 		html(`<a href=\"{{.data.u}}`):                                           {"content.email.html escape"},
 	} {

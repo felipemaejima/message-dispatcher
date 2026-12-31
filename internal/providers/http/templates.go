@@ -1,7 +1,9 @@
 package http
 
 import (
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -12,8 +14,33 @@ import (
 
 // templateBody is the body of PUT /v1/templates/{key}; POST adds the key.
 type templateBody struct {
-	Content  map[string]map[string]string `json:"content"`
-	Required []string                     `json:"required"`
+	Content  map[string]map[string]*string `json:"content"` // pointers, so a null is seen
+	Required []string                      `json:"required"`
+}
+
+// template is the body as t's content and required, or the 400 of each null in
+// place of a Channel's content or of a source, which is no string.
+func (b templateBody) template(t domain.Template) (domain.Template, error) {
+	var nulls []domain.FieldError
+	t.Content, t.Required = make(map[string]map[string]string, len(b.Content)), b.Required
+	for _, name := range slices.Sorted(maps.Keys(b.Content)) {
+		if b.Content[name] == nil {
+			nulls = append(nulls, domain.FieldError{Field: "content." + name, Rule: "type"})
+			continue
+		}
+		t.Content[name] = make(map[string]string, len(b.Content[name]))
+		for _, field := range slices.Sorted(maps.Keys(b.Content[name])) {
+			if source := b.Content[name][field]; source != nil {
+				t.Content[name][field] = *source
+			} else {
+				nulls = append(nulls, domain.FieldError{Field: "content." + name + "." + field, Rule: "type"})
+			}
+		}
+	}
+	if nulls != nil {
+		return t, invalid(nulls...)
+	}
+	return t, nil
 }
 
 // templateItem is a Template version as a listing shows it, without content.
@@ -42,8 +69,11 @@ func createTemplate(templates *application.Templates) gin.HandlerFunc {
 			return err
 		}
 		actor, _ := principal(c)
-		v, err := templates.Create(c.Request.Context(), actor, domain.Template{Project: actor.Project, Key: body.Key,
-			Content: body.Content, Required: body.Required})
+		t, err := body.template(domain.Template{Project: actor.Project, Key: body.Key})
+		if err != nil {
+			return err
+		}
+		v, err := templates.Create(c.Request.Context(), actor, t)
 		if err != nil {
 			return err
 		}
@@ -102,8 +132,11 @@ func putTemplate(templates *application.Templates) gin.HandlerFunc {
 			return err
 		}
 		actor, _ := principal(c)
-		v, err := templates.Update(c.Request.Context(), actor, domain.Template{Project: actor.Project, Key: c.Param("key"),
-			Content: body.Content, Required: body.Required})
+		t, err := body.template(domain.Template{Project: actor.Project, Key: c.Param("key")})
+		if err != nil {
+			return err
+		}
+		v, err := templates.Update(c.Request.Context(), actor, t)
 		if err != nil {
 			return err
 		}
