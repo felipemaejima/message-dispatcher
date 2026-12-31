@@ -319,6 +319,7 @@ func TestResendSendingASignedBodyItsAdapterDoesNotUnderstandGetsAnErrorThatQuote
 		`{"type": "email.delivered", "data": {"tags": {}}}`,
 		`{"type": "email.delivered", "created_at": "yesterday a@b.com", "data": {}}`,
 		`{"type": "email.delivered", "created_at": "2026-12-27T14:03:05Z", "data": "a@b.com"}`,
+		`{"type": "email.delivered", "created_at": "0000-01-01T00:00:00+01:00", "data": {}}`, // year -1 in UTC: no RFC 3339 for the queue
 	} {
 		reports, err := at(signedAt).ParseReports(webhookChannel, signed(body), []byte(body))
 

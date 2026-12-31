@@ -191,6 +191,10 @@ func translate(body []byte) ([]domain.DeliveryReport, error) {
 		return nil, nil
 	}
 	reportedAt, err := time.Parse(time.RFC3339Nano, event.CreatedAt)
+	reportedAt = reportedAt.UTC()
+	if reportedAt.Year() < 0 { // an offset pushed 0000 back a year: RFC 3339 cannot write it on the queue
+		err = errUnreadable
+	}
 	var data struct {
 		Tags map[string]any `json:"tags"`
 	}
@@ -198,5 +202,5 @@ func translate(body []byte) ([]domain.DeliveryReport, error) {
 		return nil, errUnreadable
 	}
 	ref, _ := data.Tags["dispatcher_ref"].(string)
-	return []domain.DeliveryReport{{Ref: ref, Type: typ, ReportedAt: reportedAt.UTC()}}, nil
+	return []domain.DeliveryReport{{Ref: ref, Type: typ, ReportedAt: reportedAt}}, nil
 }
