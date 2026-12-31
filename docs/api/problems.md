@@ -90,7 +90,7 @@ Na rota de webhook (`POST /v1/webhooks/{project}/{channel}`), que não aceita Be
 **422.** O JSON está bem formado, mas a configuração atual o recusa. Nada é gravado. Em `POST /v1/channels`, e em `PATCH /v1/channels/{name}` que mexe em `provider`, `settings` ou `credentials` (sobre o Channel resultante):
 
 - o `provider` fora do registro do processo (ou ausente), a mesma resposta de um nome que nunca existiu: `errors` com `{"field": "provider", "rule": "unknown"}`;
-- `settings` ou `credentials` contra a declaração do Provider: `errors` com o caminho JSON no `field` (`settings.from`, `credentials.api_key`) e a regra, `unknown` (campo não declarado), `required` (obrigatório ausente, ou `string` vazia) ou `kind` (outro tipo JSON);
+- `settings` ou `credentials` contra a declaração do Provider: `errors` com o caminho JSON no `field` (`settings.from`, `credentials.api_key`) e a regra, `unknown` (campo não declarado), `required` (obrigatório ausente, ou `string` vazia), `kind` (outro tipo JSON) ou `nul` (`string` com o caractere NUL, que o jsonb não guarda);
 - só no `PATCH`, as credenciais atuais, que o pedido não traz, ilegíveis com as chaves do processo: `errors` com `{"field": "credentials", "rule": "unreadable"}`. Mandar `credentials` novas resolve. No `PATCH`, o `provider` fora do registro também vale para o Provider atual do Channel;
 - a validação do próprio Provider (um `from` que não é e-mail): a mensagem no `detail`, sem `errors`. Ela nunca ecoa o valor de uma credencial.
 

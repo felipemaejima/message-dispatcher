@@ -69,6 +69,9 @@ Uma função de `internal/domain` confere `settings` e `credentials` contra a de
 - campo `required` ausente, ou `string` vazia: `required`;
 - valor de outro tipo JSON que o `kind` declarado: `kind`. Como todo `kind` é escalar, um objeto ou uma lista aninhados caem aqui.
 - `null` num campo declarado, ou `string` vazia num campo que não é `string`, é outro tipo JSON: `kind`, mesmo num campo opcional. Para não definir um campo opcional, omita-o.
+- `string` com o caractere NUL (`\u0000`) num campo declarado: `nul`, porque o jsonb do Postgres não guarda NUL. Vem depois de `required` e `kind`, então um NUL num campo que não é `string` continua `kind`. Uma chave com NUL não é declarada e continua `unknown`.
+
+Os números de `settings` e `credentials` são `float64`, como o `encoding/json` os decodifica, sem regra própria de teto: o `float64` já tem o seu (~1,8e308), e um número além dele não decodifica e responde 400 `json`.
 
 Cada campo gera no máximo um erro. Os erros saem na ordem da declaração, e os `unknown` depois, por nome.
 
@@ -166,7 +169,7 @@ Todas sob `/v1`, com as regras gerais de [`foundation`](foundation.md#api-regras
 | `DELETE`, ou `PATCH` que troca o `provider`, de um Channel declarado pela versão atual de um Template não apagado ([Channel em uso](templates.md#channel-em-uso)) | 409 | `in-use` |
 | `provider` fora do registro; checagem declarativa; `ValidateChannel`; credenciais ilegíveis no `PATCH` | 422 | `invalid-configuration` |
 
-O 422 usa o mesmo `errors[]` de `foundation`, com o caminho JSON no `field` (`settings.from`, `credentials.api_key`, `provider`) e a regra (`unknown`, `required`, `kind`, `unreadable`). O erro do `ValidateChannel` leva a mensagem no `detail`, sem `errors[]`.
+O 422 usa o mesmo `errors[]` de `foundation`, com o caminho JSON no `field` (`settings.from`, `credentials.api_key`, `provider`) e a regra (`unknown`, `required`, `kind`, `nul`, `unreadable`). O erro do `ValidateChannel` leva a mensagem no `detail`, sem `errors[]`.
 
 - O 400 lista todos os campos fora da regra de uma vez (no `PATCH`, menos o `required` da troca de `provider`, que vem depois da leitura): `name` e `address_label` com a regra `pattern`, e `rate_limit` ≤ 0 com a regra `gt`. Ele vem antes de qualquer 422: o registro e a declaração do Provider só são conferidos num pedido sem 400.
 - `provider` ausente ou vazio é um nome fora do registro: 422 com a regra `unknown` no campo `provider`.

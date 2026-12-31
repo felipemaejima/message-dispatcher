@@ -74,12 +74,18 @@ const MaxNumberDigits = 100
 // number over MaxNumberDigits digits written in full).
 func AttributesRule(attributes map[string]any) string {
 	switch {
-	case some(attributes, func(v any) bool { s, ok := v.(string); return ok && strings.ContainsRune(s, 0) }):
+	case some(attributes, hasNul):
 		return "nul"
 	case some(attributes, func(v any) bool { n, ok := v.(json.Number); return ok && tooLong(n) }):
 		return "range"
 	}
 	return ""
+}
+
+// hasNul reports whether v is a string with a NUL, which jsonb does not store.
+func hasNul(v any) bool {
+	s, ok := v.(string)
+	return ok && strings.ContainsRune(s, 0)
 }
 
 // MaxItems is the most elements an array, and keys an object, may have at any
