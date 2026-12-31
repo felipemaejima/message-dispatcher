@@ -7,7 +7,6 @@ import (
 	"maps"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 	"uuid"
 
@@ -118,12 +117,7 @@ func (h *FlowBatches) handle(ctx context.Context, b domain.FlowBatch, err error)
 			return failed(log, err)
 		}
 	}
-	var required []string // the data.* were met in the expansion
-	for _, path := range version.Required {
-		if strings.HasPrefix(path, "recipient.") {
-			required = append(required, path)
-		}
-	}
+	required := withPrefix(version.Required, "recipient.") // the data.* were met in the expansion
 	shared := domain.TemplateData(b.Data, domain.TemplateRecipient{})["data"] // converted once per lot, read only by the templates
 	for i, r := range b.Recipients {
 		reg, found := registered[r.ExternalID]
