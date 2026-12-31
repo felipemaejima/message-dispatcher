@@ -162,6 +162,23 @@ func (q *Queries) Flow(ctx context.Context, arg FlowParams) (FlowRow, error) {
 	return i, err
 }
 
+const flowExists = `-- name: FlowExists :one
+SELECT EXISTS (SELECT 1 FROM flows WHERE project = $1 AND id = $2)
+`
+
+type FlowExistsParams struct {
+	Project string
+	ID      int64
+}
+
+// By the primary key: a lot checks its Flow's incarnation.
+func (q *Queries) FlowExists(ctx context.Context, arg FlowExistsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, flowExists, arg.Project, arg.ID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const flowsCitingGroup = `-- name: FlowsCitingGroup :many
 SELECT f.key
 FROM flow_groups g

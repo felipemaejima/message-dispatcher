@@ -358,17 +358,35 @@ func TestSystemPublishingAnEventWhilePostgresFailsHasItRetriedForPostgres(t *tes
 func TestWorkerHandsEachMessageToTheHandlerOfItsType(t *testing.T) {
 	x := newExpansion(t)
 	w := newWorker()
-	handle := Handler(w.DirectMessages, x.Events)
+	l := newLot(t)
+	handle := Handler(w.DirectMessages, x.Events, l.FlowBatches)
 
 	event := handle(context.Background(), orderPaid(t, nil))
 	direct := handle(context.Background(), publish(t, nil))
-	batch := handle(context.Background(), orderPaid(t, func(m map[string]any) { m["type"] = "flow_batch" }))
+	batch := handle(context.Background(), l.body(nil, member("u1")))
 
 	if event != domain.Ack || len(x.history.Publications) != 1 || len(w.history.Publications) != 1 {
 		t.Errorf("outcomes %+v %+v, %d and %d publications, want each recorded by its own handler", event, direct, len(x.history.Publications), len(w.history.Publications))
 	}
-	if batch != domain.DeadLetter(domain.ReasonUnknownType) {
-		t.Errorf("flow_batch outcome %+v, want dead_letter(unknown_type) until its handler", batch)
+	if batch != domain.Ack || len(l.history.Stored) != 1 {
+		t.Errorf("flow_batch outcome %+v with %d deliveries, want ack with the lot's", batch, len(l.history.Stored))
+	}
+}
+
+func TestWorkerTakesAFlowBatchOver1MiBAndDeadLettersAnEventOver1MiB(t *testing.T) {
+	x := newExpansion(t)
+	l := newLot(t)
+	handle := Handler(newWorker().DirectMessages, x.Events, l.FlowBatches)
+	pad := strings.Repeat("x", domain.MaxPublicationSize)
+
+	batch := handle(context.Background(), l.body(func(b *domain.FlowBatch) { b.Data["pad"] = pad }, member("u1")))
+	event := handle(context.Background(), orderPaid(t, func(m map[string]any) { m["data"] = map[string]any{"pad": pad} }))
+
+	if batch != domain.Ack || l.sent()["a@x.com"] == nil {
+		t.Errorf("flow_batch over 1 MiB: outcome %+v, sent %v, want it sent", batch, l.sent())
+	}
+	if event != domain.DeadLetter(domain.ReasonTooLarge) || len(x.history.Rejected) != 0 {
+		t.Errorf("event over 1 MiB: outcome %+v, %d rejections, want dead_letter(too_large) without a row", event, len(x.history.Rejected))
 	}
 }
 

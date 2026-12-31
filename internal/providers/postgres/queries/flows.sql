@@ -85,3 +85,7 @@ JOIN templates t ON t.id = f.template_id
 JOIN template_versions v ON v.project = t.project AND v.key = t.key AND v.version = t.current_version
 WHERE f.project = $1 AND f.event = $2
 ORDER BY f.key;
+
+-- name: FlowExists :one
+-- By the primary key: a lot checks its Flow's incarnation.
+SELECT EXISTS (SELECT 1 FROM flows WHERE project = $1 AND id = $2);

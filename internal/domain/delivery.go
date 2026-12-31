@@ -65,6 +65,9 @@ const (
 	MissingAddress       DeliveryReason = "missing_address"
 	AttemptsExhausted    DeliveryReason = "attempts_exhausted"
 	ProviderRejected     DeliveryReason = "provider_rejected"
+	FlowDeleted          DeliveryReason = "flow_deleted"  // skipped: the lot's Flow was deleted before it went out
+	MissingData          DeliveryReason = "missing_data"  // skipped: the template data lacks a recipient.* path required
+	RenderFailed         DeliveryReason = "render_failed" // failed: the content does not render on the data
 )
 
 // ErrorClass is how a Provider's error is retried: permanent never is.
@@ -208,7 +211,9 @@ type DeliveryRecord struct {
 	Status              DeliveryStatus
 	Reason              DeliveryReason
 	AttemptCount        int
-	At                  time.Time // created_at on insert, updated_at always
+	Flow                FlowRef     // a flow_batch's; zero in a Direct message
+	Template            TemplateRef // the version a flow_batch froze; zero in a Direct message
+	At                  time.Time   // created_at on insert, updated_at always
 }
 
 // AttemptRecord is an Attempt as written; zero values are NULL.

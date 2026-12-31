@@ -188,18 +188,17 @@ func (r *Recipients) SaveRecipients(ctx context.Context, project string, patches
 
 var errDeletedDuringSave = errors.New("a recipient was deleted during the save")
 
-func (r *Recipients) RecipientAddresses(ctx context.Context, project string, externalIDs []string) (map[string]map[string]string, error) {
-	rows, err := db.New(r.pool).RecipientAddresses(ctx, db.RecipientAddressesParams{Project: project, ExternalIds: externalIDs})
+func (r *Recipients) RegisteredRecipients(ctx context.Context, project string, externalIDs []string) (map[string]domain.RegisteredRecipient, error) {
+	rows, err := db.New(r.pool).RegisteredRecipients(ctx, db.RegisteredRecipientsParams{Project: project, ExternalIds: externalIDs})
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[string]map[string]string, len(rows))
+	out := make(map[string]domain.RegisteredRecipient, len(rows))
 	for _, row := range rows {
-		var addresses map[string]string
-		if err := json.Unmarshal(row.Addresses, &addresses); err != nil {
+		if out[row.ExternalID], err = recipientOf(db.Recipient{Project: project, ExternalID: row.ExternalID,
+			Addresses: row.Addresses, Attributes: row.Attributes}, nil); err != nil {
 			return nil, err
 		}
-		out[row.ExternalID] = addresses
 	}
 	return out, nil
 }

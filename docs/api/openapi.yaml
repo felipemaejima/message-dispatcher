@@ -1720,6 +1720,11 @@ paths:
           schema:
             type: string
             format: uuid
+        - name: flow
+          in: query
+          description: A key do Flow que enviou a Delivery
+          schema:
+            type: string
         - $ref: "#/components/parameters/limit"
         - $ref: "#/components/parameters/cursor"
       responses:
@@ -2342,7 +2347,7 @@ components:
       description: sent, failed e skipped sao finais
     Delivery:
       type: object
-      required: [id, publication_id, occurred_at, channel, recipient, address, status, reason, created_at, updated_at]
+      required: [id, publication_id, occurred_at, channel, recipient, address, status, reason, flow, template, created_at, updated_at]
       properties:
         id:
           type: string
@@ -2373,7 +2378,21 @@ components:
           $ref: "#/components/schemas/DeliveryStatus"
         reason:
           type: [string, "null"]
-          description: Por que ficou failed ou skipped (channel_not_configured, invalid_content, recipient_not_found, missing_address, attempts_exhausted, provider_rejected)
+          description: |
+            Por que ficou failed ou skipped (channel_not_configured, invalid_content, recipient_not_found, missing_address,
+            attempts_exhausted, provider_rejected; e, nas Deliveries de um Flow, flow_deleted, missing_data e render_failed)
+        flow:
+          type: [string, "null"]
+          description: A key do Flow que enviou a Delivery; null na Direct message
+        template:
+          type: [object, "null"]
+          description: A versao do Template congelada na expansao do Event; null na Direct message
+          required: [key, version]
+          properties:
+            key:
+              type: string
+            version:
+              type: integer
         created_at:
           type: string
           format: date-time

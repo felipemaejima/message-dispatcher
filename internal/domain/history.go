@@ -30,6 +30,8 @@ type Delivery struct {
 	Address             string
 	Status              DeliveryStatus
 	Reason              DeliveryReason
+	Flow                string      // the key of a flow_batch's Flow; "" in a Direct message
+	Template            TemplateRef // the version a flow_batch froze; zero in a Direct message
 	CreatedAt           time.Time
 	UpdatedAt           time.Time
 	Attempts            []AttemptRecord // by number; read only with the Delivery by id

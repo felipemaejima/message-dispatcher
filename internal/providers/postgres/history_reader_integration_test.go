@@ -173,6 +173,7 @@ func TestWhoManagesTheProjectScansTheDeliveriesOfThePeriodFilteredAndPageByPage(
 	tie := published("acme", now, "email", domain.StatusSkipped, domain.MissingAddress, "u1", "u2") // same occurred_at
 	tie.Deliveries[0].Status, tie.Deliveries[0].Reason = domain.StatusSent, ""
 	later := published("acme", now.Add(time.Second), "sms", domain.StatusFailed, "provider_rejected", "u1")
+	later.Deliveries[0].Flow, later.Deliveries[0].Template = domain.FlowRef{ID: 42, Key: "receipts"}, domain.TemplateRef{Key: "receipt", Version: 3}
 	recorded(t, history, tie, later,
 		published("acme", now.Add(-time.Hour), "email", domain.StatusSent, "", "u1"),  // before the period
 		published("acme", now.Add(time.Minute), "email", domain.StatusSent, "", "u1"), // at to: excluded
@@ -215,6 +216,7 @@ func TestWhoManagesTheProjectScansTheDeliveriesOfThePeriodFilteredAndPageByPage(
 		"recipient":      {func(f *ports.DeliveryFilter) { f.Recipient = "u1" }, []uuid.UUID{failed, sent}},
 		"publication":    {func(f *ports.DeliveryFilter) { f.Publication = &pub }, both},
 		"status+channel": {func(f *ports.DeliveryFilter) { f.Status, f.Channel = domain.StatusSent, "email" }, []uuid.UUID{sent}},
+		"flow":           {func(f *ports.DeliveryFilter) { f.Flow = "receipts" }, []uuid.UUID{failed}},
 		"nada guardado":  {func(f *ports.DeliveryFilter) { f.Channel = "push" }, []uuid.UUID{}},
 	} {
 		f := period
@@ -222,5 +224,11 @@ func TestWhoManagesTheProjectScansTheDeliveriesOfThePeriodFilteredAndPageByPage(
 		if got := list(f, 10); !slices.Equal(got, c.want) {
 			t.Errorf("%s: %v, quer %v", name, got, c.want)
 		}
+	}
+	if d, err := history.Delivery(ctx, "acme", failed, nil); err != nil || d.Flow != "receipts" || d.Template != (domain.TemplateRef{Key: "receipt", Version: 3}) {
+		t.Errorf("Delivery do Flow %+v (%v), quer receipts e receipt v3", d, err)
+	}
+	if d, err := history.Delivery(ctx, "acme", sent, nil); err != nil || d.Flow != "" || d.Template != (domain.TemplateRef{}) {
+		t.Errorf("Delivery da Direct message %+v (%v), quer sem Flow nem Template", d, err)
 	}
 }

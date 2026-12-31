@@ -232,33 +232,35 @@ func (q *Queries) Recipient(ctx context.Context, arg RecipientParams) (Recipient
 	return i, err
 }
 
-const recipientAddresses = `-- name: RecipientAddresses :many
-SELECT external_id, addresses
+const registeredRecipients = `-- name: RegisteredRecipients :many
+SELECT external_id, addresses, attributes
 FROM recipients
 WHERE project = $1 AND external_id = ANY ($2::text[])
 `
 
-type RecipientAddressesParams struct {
+type RegisteredRecipientsParams struct {
 	Project     string
 	ExternalIds []string
 }
 
-type RecipientAddressesRow struct {
+type RegisteredRecipientsRow struct {
 	ExternalID string
 	Addresses  []byte
+	Attributes []byte
 }
 
-// The Addresses of a Direct message's external_ids, in one query.
-func (q *Queries) RecipientAddresses(ctx context.Context, arg RecipientAddressesParams) ([]RecipientAddressesRow, error) {
-	rows, err := q.db.Query(ctx, recipientAddresses, arg.Project, arg.ExternalIds)
+// The Addresses and attributes of the external_ids of a Direct message or a
+// flow_batch, in one query.
+func (q *Queries) RegisteredRecipients(ctx context.Context, arg RegisteredRecipientsParams) ([]RegisteredRecipientsRow, error) {
+	rows, err := q.db.Query(ctx, registeredRecipients, arg.Project, arg.ExternalIds)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []RecipientAddressesRow
+	var items []RegisteredRecipientsRow
 	for rows.Next() {
-		var i RecipientAddressesRow
-		if err := rows.Scan(&i.ExternalID, &i.Addresses); err != nil {
+		var i RegisteredRecipientsRow
+		if err := rows.Scan(&i.ExternalID, &i.Addresses, &i.Attributes); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

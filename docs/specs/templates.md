@@ -10,7 +10,7 @@ Nona das 12 specs do v2, depois de [`benchmark`](benchmark.md). Ela entrega o co
 - a recusa (409) de apagar ou repontar um Channel que a versão atual de um Template declara;
 - o teto de 1.000 elementos por array e chaves por objeto em `attributes`, que limita o custo de um `range` sobre dados de quem publica.
 
-Quem usa: o sistema integrado, que cadastra Templates com uma Project key `manage` ou `admin`, e a UI futura, pela mesma API. A `publish` não alcança as rotas. Quem envia por um Template é o Flow, que chega com [`flows`](#fora-desta-spec): esta spec não envia nada, e tudo o que ela entrega se prova sem Flow.
+Quem usa: o sistema integrado, que cadastra Templates com uma Project key `manage` ou `admin`, e a UI futura, pela mesma API. A `publish` não alcança as rotas. Quem envia por um Template é o [Flow de `flows`](flows.md#flow): esta spec não envia nada, e tudo o que ela entrega se prova sem Flow.
 
 Termos em [`GLOSSARY.md`](../../GLOSSARY.md) (**Template**, **Channel**, **Provider**, **Recipient**, **Address**, **Flow**, **Delivery**). Nenhum termo novo. Decisões de origem, no mapa [Mapa: message-dispatcher v2 multicanal self-hosted](https://github.com/felipemaejima/message-dispatcher/issues/1):
 - [Templates: renderização, variáveis e variantes por Channel](https://github.com/felipemaejima/message-dispatcher/issues/15#issuecomment-8121902503), com a emenda de [numeração](https://github.com/felipemaejima/message-dispatcher/issues/15#issuecomment-8126023081) e a [pesquisa do motor de templates](https://github.com/felipemaejima/message-dispatcher/blob/research/motor-templates/docs/research/motor-templates.md);
@@ -120,7 +120,7 @@ Lista opcional de caminhos que a versão exige nos dados, sem tipos e sem JSON S
 
 ## Renderização
 
-Esta seção é entregue como funções de `internal/domain` e um cache em `internal/application`, provados por testes unitários. Quem as chama é o handler do `flow_batch` de `flows`, por Recipient × Channel, logo antes de gravar a Attempt `sending`. Uma renderização que falha não cria Attempt.
+Esta seção é entregue como funções de `internal/domain` e um cache em `internal/application`, provados por testes unitários. Quem as chama é o handler do [`flow_batch`](flows.md#worker-o-flow_batch) de `flows`, por Recipient × Channel, depois da reserva do bucket e antes da primeira transação, só nas Deliveries que não foram adiadas. Uma renderização que falha não cria Attempt.
 
 ### Dados do template
 
@@ -169,7 +169,7 @@ Esta seção é entregue como funções de `internal/domain` e um cache em `inte
 
 ### Cache de versões compiladas
 
-- Um cache em memória por réplica do `work`, com a chave (`project`, `key`, `version`, nome do Channel, Provider) e o `CompiledContent` como valor. A versão é imutável, então o cache não expira nem invalida.
+- Um cache em memória por réplica do `work`, ligado no handler do [`flow_batch`](flows.md#renderização), com a chave (`project`, `key`, `version`, nome do Channel, Provider) e o `CompiledContent` como valor. A versão é imutável, então o cache não expira nem invalida.
 - O Provider entra na chave porque o envio compila contra o Provider **atual** do Channel: um Channel repontado depois da expansão recompila, e a checagem declarativa roda de novo contra o Provider novo.
 - O cache recebe o registro de Providers e só o nome do Provider: os campos contra os quais compila vêm do registro, então a chave e a compilação nunca descasam. Um Provider fora do registro dá `unknown` no próprio Channel, como no cadastro.
 - Uma checagem que falha também fica no cache, para não recompilar a cada Delivery. `flows` a grava como `failed` com `invalid_content` naquele Channel.
@@ -316,10 +316,6 @@ Nenhuma variável nova.
 
 | O quê | Spec dona |
 |---|---|
-| Chamar a renderização no `flow_batch`, revalidar no envio contra o Provider atual e ligar o cache no `work` | `flows` |
-| Os `reason` `invalid_content` (Template), `render_failed` e `missing_data` nas Deliveries de Flow | `flows` |
-| A versão do Template em `deliveries` | `flows` |
-| Decodificar o `data` do lote e os `attributes` lidos no lote com `UseNumber`, antes do `TemplateData` | `flows` |
 | Template e Flow no `setup()` do k6 dos cenários de Event → Flow | `benchmark` |
 
 Fora do v2: MJML, preview de Template, tipos ou JSON Schema no `required`, conferência cruzada entre a árvore e o `required`, funções próprias e templates reutilizáveis (`define`/`template`/`block`).

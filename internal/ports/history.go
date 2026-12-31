@@ -55,6 +55,7 @@ type DeliveryFilter struct {
 	Channel     string
 	Recipient   string           // the external_id
 	Publication *uuid.UUID       // the publication_id
+	Flow        string           // the key of the Flow
 	After       DeliveryPosition // (To, uuid.Max) on the first page
 }
 
