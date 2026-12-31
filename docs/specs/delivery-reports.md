@@ -176,7 +176,7 @@ Objeto interno da fila, fora do contrato público, como o `flow_batch`. Não é 
 
 ### Ordem
 
-1. **Validação** com a função de `internal/domain`, inclusive o `DecodeDeliveryRef` com o intervalo do `occurred_at`. Falhou: `dead_letter(invalid)`, ou `unsupported_version`, com os motivos de [`direct-message`](direct-message.md#motivos-de-dead-letter). Não há linha em `rejected_publications`: não é Publication, e quem o publicou foi a própria API. Como a API já valida, só um `delivery_report` publicado direto na fila chega aqui inválido.
+1. **Validação** com a função de `internal/domain`, inclusive o `DecodeDeliveryRef` com o intervalo do `occurred_at`. Falhou: `dead_letter(invalid)`, ou `unsupported_version`, com os motivos de [`direct-message`](direct-message.md#motivos-de-dead-letter). Não há linha em `rejected_publications`: não é Publication, e quem o publicou foi a própria API. O log `warn` é `delivery report dead-lettered`, com o `reason`, e não o da Publication. Como a API já valida, só um `delivery_report` publicado direto na fila chega aqui inválido.
 2. **Gravação**: `RecordReport` do port `History`.
 3. **Desfecho**: `ack`. Uma falha de Postgres devolve `retry(postgres)`, que pausa o consumo como em [`delivery-guarantees`](delivery-guarantees.md#pausa-por-pane-de-postgres).
 

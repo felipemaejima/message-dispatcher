@@ -34,7 +34,8 @@ func (h *DeliveryReports) handle(ctx context.Context, r domain.ReportRecord, err
 	}
 	log := h.logger.With(attrs...)
 	if rejection := (*domain.Rejection)(nil); errors.As(err, &rejection) {
-		return deadLetter(log, rejection.Reason)
+		log.Warn("delivery report dead-lettered", "reason", rejection.Reason) // not a Publication: not deadLetter's line
+		return domain.DeadLetter(rejection.Reason)
 	}
 	recorded, err := h.history.RecordReport(context.WithoutCancel(ctx), r)
 	if err != nil {
