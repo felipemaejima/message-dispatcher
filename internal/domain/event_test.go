@@ -115,10 +115,34 @@ func TestWorkerReadsEachPublicationByItsTypeAndKeepsTheEnvelopeOfOneItRefuses(t 
 	if p, err := ParsePublication(directMessage(t, nil)); err != nil || len(p.(DirectMessage).To) != 1 {
 		t.Errorf("direct_message: got %+v, %v", p, err)
 	}
-	p, err := ParsePublication(event(t, func(m map[string]any) { m["type"] = "flow_batch" }))
+	p, err := ParsePublication(event(t, func(m map[string]any) { m["type"] = "notice" }))
 	var r *Rejection
 	if !errors.As(err, &r) || r.Reason != ReasonUnknownType || p.(Envelope).Project != "acme" {
-		t.Errorf("flow_batch: got %+v, %v, want unknown_type with the envelope", p, err)
+		t.Errorf("notice: got %+v, %v, want unknown_type with the envelope", p, err)
+	}
+}
+
+func TestWorkerCapsAt1MiBOnlyThePublicationsOfTheContractAndTakesALargerFlowBatch(t *testing.T) {
+	b := FlowBatch{Envelope: Envelope{Project: "acme", ID: uuid.New(), OccurredAt: time.Now().UTC().Truncate(time.Microsecond)},
+		Name: "order.paid", Data: map[string]any{"pad": strings.Repeat("x", MaxPublicationSize)},
+		Flow: FlowRef{ID: 1, Key: "f"}, Template: TemplateRef{Key: "t", Version: 1}, Page: 1, Recipients: []Recipient{{ExternalID: "u7"}}}
+	if p, err := ParsePublication(b.Encode()); err != nil || p.(FlowBatch).Recipients[0].ExternalID != "u7" {
+		t.Errorf("flow_batch over 1 MiB: got %T, %v, want it read", p, err)
+	}
+	pad := strings.Repeat("x", MaxPublicationSize)
+	for name, c := range map[string]struct {
+		body []byte
+		want Reason
+	}{
+		"event":          {event(t, func(m map[string]any) { m["data"] = map[string]any{"pad": pad} }), ReasonTooLarge},
+		"direct_message": {directMessage(t, func(m map[string]any) { m["pad"] = pad }), ReasonTooLarge},
+		"not an object":  {[]byte(`"` + pad + `"`), ReasonMalformed},
+	} {
+		p, err := ParsePublication(c.body)
+		var r *Rejection
+		if !errors.As(err, &r) || r.Reason != c.want || p.(Envelope).Project != "" {
+			t.Errorf("%s over 1 MiB: got %+v, %v, want %s without the envelope", name, p, err, c.want)
+		}
 	}
 }
 

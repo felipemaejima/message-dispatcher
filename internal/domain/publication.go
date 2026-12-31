@@ -126,7 +126,7 @@ func (r *Rejection) Error() string {
 // API, and validates its structure. On a *Rejection it still returns the
 // project and id it could read, for the log. Unknown fields are ignored.
 func ParseDirectMessage(body []byte) (DirectMessage, error) {
-	p, err := parseSized(body, TypeDirectMessage)
+	p, err := parseBody(body, TypeDirectMessage)
 	switch p := p.(type) {
 	case DirectMessage:
 		return p, err
@@ -138,7 +138,7 @@ func ParseDirectMessage(body []byte) (DirectMessage, error) {
 
 // ParseEvent is ParseDirectMessage for an Event.
 func ParseEvent(body []byte) (Event, error) {
-	p, err := parseSized(body, TypeEvent)
+	p, err := parseBody(body, TypeEvent)
 	switch p := p.(type) {
 	case Event:
 		return p, err
@@ -148,28 +148,26 @@ func ParseEvent(body []byte) (Event, error) {
 	return Event{}, err
 }
 
-// ParsePublication reads a body off the queue by its type: a DirectMessage or
-// an Event, or, refused before its type was known, the Envelope it could read.
+// ParsePublication reads a body off the queue by its type: a DirectMessage, an
+// Event or a FlowBatch, or, refused before its type was known, the Envelope it
+// could read.
 func ParsePublication(body []byte) (any, error) {
-	return parseSized(body, TypeDirectMessage, TypeEvent)
-}
-
-// parseSized is parseBody of a body of at most MaxPublicationSize.
-func parseSized(body []byte, types ...string) (any, error) {
-	if len(body) > MaxPublicationSize {
-		return Envelope{}, &Rejection{Reason: ReasonTooLarge}
-	}
-	return parseBody(body, types...)
+	return parseBody(body, TypeDirectMessage, TypeEvent, TypeFlowBatch)
 }
 
 // parseBody reads body as a Publication of one of types and validates its
-// structure: the envelope, then the fields of its type.
+// structure: the envelope, then the fields of its type. A Direct message or an
+// Event over MaxPublicationSize is too_large, read without its envelope; a
+// flow_batch has no cap (docs/specs/flows.md#too_large-por-tipo).
 func parseBody(body []byte, types ...string) (any, error) {
 	var raw map[string]any
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()                                                                          // attributes go to the registry with every digit
 	if err := dec.Decode(&raw); err != nil || raw == nil || dec.Decode(new(any)) != io.EOF { // EOF: nothing after the object
 		return Envelope{}, &Rejection{Reason: ReasonMalformed}
+	}
+	if typ := raw["type"]; len(body) > MaxPublicationSize && (typ == TypeDirectMessage || typ == TypeEvent) {
+		return Envelope{}, &Rejection{Reason: ReasonTooLarge}
 	}
 	var e Envelope
 	var errs FieldErrors
