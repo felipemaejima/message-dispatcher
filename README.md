@@ -258,7 +258,7 @@ mostra o `worker` consumindo.
 **Duas filas, sem prioridade** ([ADR 0004](docs/adr/0004-application-owned-retry.md)): o
 volumoso anda na `bulk`, para que uma Direct message urgente não espere atrás dos
 lotes de um Group grande. Vão para a `bulk` os lotes de páginas de Group de um Flow (ver
-[Events](#events)); o Event, o lote do `to` dele, a Direct message e quem publica direto no
+[Events](#events)) e os `delivery_report` da [rota de webhook](#delivery-reports-do-resend); o Event, o lote do `to` dele, a Direct message e quem publica direto no
 broker ficam na normal. Ninguém escolhe a fila: não há campo na API nem no payload. O `work` consome as duas
 em paralelo, cada uma com o seu `prefetch` (400), então uma réplica segura até 800 mensagens;
 com uma fila vazia, a outra fica com toda a capacidade. Retry e adiamento valem por fila: a
@@ -876,7 +876,8 @@ O worker **expande** o Event, sem chamar Provider:
 - **Head-of-line**: um Group de 1M gera cerca de 1.000 lotes, uns 16 min na `bulk` a 1.000
   Deliveries/s por réplica. A normal não espera por eles; dois volumosos seguem em FIFO entre si.
 - **Disco do broker**: o `data` vai repetido em cada lote. Um `data` de 1 MiB com um Group de 1M dá
-  cerca de 1 GB na `bulk`; mantenha o `data` pequeno e dimensione o disco do RabbitMQ.
+  cerca de 1 GB na `bulk`; mantenha o `data` pequeno e dimensione o disco do RabbitMQ (no Redis,
+  a memória: ver [O que muda entre os brokers](#o-que-muda-entre-os-brokers)).
 - **Falha ao publicar um lote** (broker recusa, sem rota, sem confirm em 5 s): o Event volta à
   fila, espera pelo menos 2 min sem gastar `delivery-limit` e é expandido de novo, inteiro. Um
   crash entre os lotes e o `ack` reemite os lotes; a Delivery tem o mesmo id, e o Provider
