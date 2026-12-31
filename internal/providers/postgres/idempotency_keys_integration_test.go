@@ -133,19 +133,94 @@ func TestIntegratedSystemReusingAKeyAfter24HoursPublishesANewPublication(t *test
 	}
 }
 
-func TestPartitionJobDeletesOnlyTheKeysOlderThan24Hours(t *testing.T) {
+func TestPartitionJobTickDeletesOnlyTheKeysOlderThan24HoursAndTheBootNone(t *testing.T) {
 	keys, pool := idempotencyKeysOn(t)
 	ctx := context.Background()
 	now := time.Now()
 	keys.Take(ctx, request("old", "body"), now.Add(-25*time.Hour))
 	keys.Take(ctx, request("young", "body"), now.Add(-23*time.Hour))
 
-	_, _, deleted, err := RunPartitionJob(ctx, pool, 2, now, true)
+	_, _, atBoot, err := RunPartitionJob(ctx, pool, 2, now, true)
+	if err != nil || atBoot != 0 {
+		t.Errorf("o boot apagou %d (%v), quer 0", atBoot, err)
+	}
+	_, _, deleted, err := RunPartitionJob(ctx, pool, 2, now, false)
 
 	if err != nil || deleted != 1 {
-		t.Errorf("apagou %d (%v), quer 1", deleted, err)
+		t.Errorf("o tick apagou %d (%v), quer 1", deleted, err)
 	}
 	if _, _, _, err := keys.Take(ctx, request("young", "other body"), now); !errors.Is(err, domain.ErrIdempotencyKeyReused) {
 		t.Errorf("a chave de 23 h: %v, quer viva", err)
+	}
+}
+
+// insertKeys inserts n keys of acme named prefix-1 to prefix-n, the i-th
+// created i milliseconds before createdAt.
+func insertKeys(t *testing.T, pool *pgxpool.Pool, prefix string, n int, createdAt time.Time) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(), `INSERT INTO idempotency_keys (project, key, fingerprint, publication_id, occurred_at, created_at)
+		SELECT 'acme', $1 || '-' || i, '\x00', gen_random_uuid(), $2::timestamptz, $2::timestamptz - i * interval '1 millisecond'
+		FROM generate_series(1, $3) AS i`, prefix, createdAt, n); err != nil {
+		t.Fatalf("erro inserindo as chaves %s: %v", prefix, err)
+	}
+}
+
+// keysLeft counts the keys of acme whose name starts with prefix.
+func keysLeft(t *testing.T, pool *pgxpool.Pool, prefix string) int {
+	t.Helper()
+	var n int
+	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM idempotency_keys WHERE key LIKE $1 || '-%'`, prefix).Scan(&n); err != nil {
+		t.Fatalf("erro contando as chaves %s: %v", prefix, err)
+	}
+	return n
+}
+
+func TestPartitionJobTickDeletesADayOfStaleKeysLargerThanABatchAndKeepsTheLiveOnes(t *testing.T) {
+	_, pool := idempotencyKeysOn(t)
+	ctx := context.Background()
+	now := time.Now()
+	insertKeys(t, pool, "stale", 25_000, now.Add(-25*time.Hour))
+	insertKeys(t, pool, "live", 500, now.Add(-23*time.Hour))
+
+	_, _, deleted, err := RunPartitionJob(ctx, pool, 2, now, false)
+
+	if err != nil || deleted != 25_000 {
+		t.Errorf("o tick apagou %d (%v), quer 25000", deleted, err)
+	}
+	if stale, live := keysLeft(t, pool, "stale"), keysLeft(t, pool, "live"); stale != 0 || live != 500 {
+		t.Errorf("sobraram %d vencidas e %d vivas, quer 0 e 500", stale, live)
+	}
+}
+
+func TestPartitionJobTickFailingMidBatchesKeepsWhatItDeletedAndTheNextTickFinishes(t *testing.T) {
+	_, pool := idempotencyKeysOn(t)
+	ctx := context.Background()
+	now := time.Now()
+	insertKeys(t, pool, "stale", 25_000, now.Add(-25*time.Hour))
+	insertKeys(t, pool, "live", 500, now.Add(-23*time.Hour))
+	// The 12,501st oldest key, in the second batch, refuses to go.
+	insertKeys(t, pool, "poison", 1, now.Add(-25*time.Hour-12_499*time.Millisecond))
+	if _, err := pool.Exec(ctx, `CREATE FUNCTION refuse_poison() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN IF OLD.key LIKE 'poison-%' THEN RAISE EXCEPTION 'poison'; END IF; RETURN OLD; END $$;
+		CREATE TRIGGER refuse_poison BEFORE DELETE ON idempotency_keys FOR EACH ROW EXECUTE FUNCTION refuse_poison()`); err != nil {
+		t.Fatalf("erro criando o trigger: %v", err)
+	}
+
+	if _, _, _, err := RunPartitionJob(ctx, pool, 2, now, false); err == nil {
+		t.Fatal("o tick com o lote recusado não falhou")
+	}
+	if stale := keysLeft(t, pool, "stale"); stale != 15_000 {
+		t.Errorf("depois da falha sobraram %d vencidas, quer 15000: o primeiro lote fica apagado", stale)
+	}
+	if _, err := pool.Exec(ctx, `DROP TRIGGER refuse_poison ON idempotency_keys`); err != nil {
+		t.Fatalf("erro apagando o trigger: %v", err)
+	}
+	_, _, deleted, err := RunPartitionJob(ctx, pool, 2, now, false)
+
+	if err != nil || deleted != 15_001 {
+		t.Errorf("o tick seguinte apagou %d (%v), quer 15001", deleted, err)
+	}
+	if live := keysLeft(t, pool, "live"); live != 500 {
+		t.Errorf("sobraram %d vivas, quer 500", live)
 	}
 }
