@@ -124,9 +124,10 @@ func (h *FlowBatches) handle(ctx context.Context, b domain.FlowBatch, err error)
 			required = append(required, path)
 		}
 	}
+	shared := domain.TemplateData(b.Data, domain.TemplateRecipient{})["data"] // converted once per lot, read only by the templates
 	for i, r := range b.Recipients {
 		reg, found := registered[r.ExternalID]
-		data := templateData(b.Data, r, reg)
+		data := templateData(shared, r, reg)
 		missing := domain.MissingPaths(required, data) != nil
 		for j := range names {
 			t := &targets[i*len(names)+j]
@@ -140,13 +141,14 @@ func (h *FlowBatches) handle(ctx context.Context, b domain.FlowBatch, err error)
 	return deliver(ctx, db, log, h.history, routes, states, domain.HistoryBatch{}, targets)
 }
 
-// templateData is what the template sees of r, inline in the lot, and reg, its
-// registry entry (zero when not registered): its Addresses by the rule of
+// templateData is what the template sees of the lot's data, as TemplateData
+// converted it, and of r, inline in the lot, and reg, its registry entry
+// (zero when not registered): its Addresses by the rule of
 // Address, the inline winning in the labels it carries, and its attributes,
 // the inline merged over the registry's for this send only. Built once per
 // Recipient, for all its Channels.
 // ponytail: a mescla chega a 2.000 chaves por objeto, e o range aninhado a ~4× o pior caso de templates (~64 ms por campo). Conferir no lote se o S4 acusar.
-func templateData(data map[string]any, r domain.Recipient, reg domain.RegisteredRecipient) map[string]any {
+func templateData(data any, r domain.Recipient, reg domain.RegisteredRecipient) map[string]any {
 	addresses := maps.Clone(reg.Addresses)
 	if addresses == nil {
 		addresses = map[string]string{}
@@ -156,7 +158,9 @@ func templateData(data map[string]any, r domain.Recipient, reg domain.Registered
 	if r.Attributes != nil {
 		attributes = domain.MergePatch(reg.Attributes, r.Attributes).(map[string]any)
 	}
-	return domain.TemplateData(data, domain.TemplateRecipient{ExternalID: r.ExternalID, Addresses: addresses, Attributes: attributes})
+	out := domain.TemplateData(nil, domain.TemplateRecipient{ExternalID: r.ExternalID, Addresses: addresses, Attributes: attributes})
+	out["data"] = data
+	return out
 }
 
 // routes resolves each Channel of version by the cache, and its content

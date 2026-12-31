@@ -543,8 +543,7 @@ auditoria só (`add_members` com `after` `{"external_ids": [...]}` dos que entra
 
 ### Templates
 
-Um **Template** é o conteúdo cadastrado que um [Flow](#flows) envia (o cadastro de Flows já
-existe; o envio por eles chega com o resto da spec `flows`). Ele traz um conteúdo para cada Channel do Project que declara,
+Um **Template** é o conteúdo cadastrado que um [Flow](#flows) envia. Ele traz um conteúdo para cada Channel do Project que declara,
 e cada conteúdo tem os campos que o Provider do Channel lista em `content` no
 `GET /v1/providers` (no fake e no Resend, `subject` e `html` obrigatórios e `text`
 opcional). Cada campo é a fonte de um template Go. Com uma Project key `manage` ou `admin`

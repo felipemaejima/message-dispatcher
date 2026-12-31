@@ -230,6 +230,9 @@ func TestFlowCreatedAgainWithTheSameKeyDoesNotRevivetheLotsOfTheOldOne(t *testin
 	if got := l.statuses(); !slices.Equal(got, []string{"email u1 skipped flow_deleted"}) {
 		t.Errorf("deliveries %q, want the old incarnation's lot skipped", got)
 	}
+	if len(l.channels.queries) != 0 || l.registry.AddressReads.Load() != 0 {
+		t.Errorf("%d channel queries and %d recipient reads, want none for a deleted Flow", len(l.channels.queries), l.registry.AddressReads.Load())
+	}
 }
 
 func TestForgedLotWithAVersionThatNeverExistedIsDeadLetteredAsInvalid(t *testing.T) {
