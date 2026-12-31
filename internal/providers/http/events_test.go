@@ -3,6 +3,7 @@ package http
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -114,6 +115,17 @@ func TestIntegratedSystemWhoseEventPassesTheCapOnceStampedGets413(t *testing.T) 
 
 	if len(body) > 1<<20 || w.Code != http.StatusRequestEntityTooLarge {
 		t.Errorf("body %d bytes: status %d, want 413", len(body), w.Code)
+	}
+}
+
+func TestIntegratedSystemPublishingAnEventWhileTheBrokerFailsGets503UnavailableToRepeatLater(t *testing.T) {
+	s := testServices()
+	s.Publisher = &portstest.Publisher{Err: errors.New("amqp: no route")}
+
+	w := postEvent(s, publishKey, nil, orderPaid)
+
+	if w.Code != http.StatusServiceUnavailable || problemBody(t, w)["type"] != problemsURL+"unavailable" || strings.Contains(w.Body.String(), "amqp") {
+		t.Errorf("status %d, body %s, want 503 unavailable without the broker's error", w.Code, w.Body.String())
 	}
 }
 

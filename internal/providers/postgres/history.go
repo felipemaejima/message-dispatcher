@@ -12,6 +12,7 @@ import (
 
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
 	"github.com/felipemaejima/message-dispatcher/internal/ports"
+	"github.com/felipemaejima/message-dispatcher/internal/providers/postgres/db"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -21,7 +22,8 @@ import (
 )
 
 // History implements ports.History in pgx by hand: sqlc does not express the
-// INSERT … SELECT FROM unnest(…) of a batch.
+// INSERT … SELECT FROM unnest(…) of a batch. RecordReport, one plain UPDATE
+// per report type, goes through sqlc.
 type History struct{ pool *pgxpool.Pool }
 
 var (
@@ -143,7 +145,8 @@ func recordFlowRuns(ctx context.Context, tx pgx.Tx, rs []domain.FlowRun) ([]chan
 }
 
 // The history's metrics (docs/specs/telemetry.md#histórico), counted after the
-// commit of a Record and only for what it changed.
+// commit of a Record and only for what it changed, and the reports after
+// their RecordReport.
 var (
 	deliveriesTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "dispatcher_deliveries_total",
@@ -176,6 +179,10 @@ var (
 		Name: "dispatcher_flow_runs_total",
 		Help: "Flow runs that were created or moved from blocked to expanded, by status.",
 	}, []string{"project", "status"})
+	deliveryReportsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "dispatcher_delivery_reports_total",
+		Help: "Delivery reports the worker recorded or ignored, by type.",
+	}, []string{"project", "channel", "provider", "type", "result"})
 )
 
 // changedDelivery is a Delivery a Record created or moved to another status.
@@ -345,6 +352,41 @@ func (h *History) Reject(ctx context.Context, r domain.RejectedPublication) erro
 	_, err := h.pool.Exec(ctx, `INSERT INTO rejected_publications (project, received_at, publication_id, reason, detail)
 		VALUES ($1, $2, $3, $4, $5)`, r.Project, r.ReceivedAt, id, string(r.Reason), detail)
 	return err
+}
+
+// RecordReport is one UPDATE, without an explicit transaction, by the query
+// of the report's type; it never goes through Record, so it counts in
+// dispatcher_delivery_reports_total and not in dispatcher_deliveries_total.
+// ponytail: um UPDATE por report; juntar reports em UPDATE … FROM unnest se o S10 acusar o Postgres.
+func (h *History) RecordReport(ctx context.Context, r domain.ReportRecord) (bool, error) {
+	q := db.New(h.pool)
+	// The four queries take the same params: one struct converts to each.
+	p := db.RecordDeliveredParams{ReportedAt: pgtype.Timestamptz{Time: r.ReportedAt, Valid: true}, Project: r.Project, Channel: r.Channel,
+		ID: pgUUID(r.DeliveryID), OccurredAt: pgtype.Timestamptz{Time: r.OccurredAt, Valid: true}}
+	var n int64
+	var err error
+	switch r.Type {
+	case domain.ReportDelivered:
+		n, err = q.RecordDelivered(ctx, p)
+	case domain.ReportBounced:
+		n, err = q.RecordBounced(ctx, db.RecordBouncedParams(p))
+	case domain.ReportComplained:
+		n, err = q.RecordComplained(ctx, db.RecordComplainedParams(p))
+	case domain.ReportRejected:
+		n, err = q.RecordRejected(ctx, db.RecordRejectedParams(p))
+	default:
+		return false, fmt.Errorf("unknown report type %q", r.Type)
+	}
+	if err != nil {
+		return false, err
+	}
+	countReport(r, n == 1)
+	return n == 1, nil
+}
+
+// countReport counts a RecordReport that did not fail.
+func countReport(r domain.ReportRecord, recorded bool) {
+	deliveryReportsTotal.WithLabelValues(r.Project, r.Channel, r.Provider, string(r.Type), string(domain.ReportResultOf(recorded))).Inc()
 }
 
 func (h *History) RejectedPublications(ctx context.Context, f ports.RejectedFilter, limit int) ([]domain.RejectedPublication, error) {

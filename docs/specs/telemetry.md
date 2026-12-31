@@ -100,13 +100,12 @@ Um endpoint só, com semântica de readiness. O Compose tem um estado de health 
 | `dispatcher_history_batch_size` | histogram | (nenhum) | histórico |
 | `dispatcher_history_write_seconds` | histogram | (nenhum) | histórico |
 | `dispatcher_flow_runs_total` | counter | `project`, `status` | histórico |
+| `dispatcher_delivery_reports_total` | counter | `project`, `channel`, `provider`, `type`, `result` | histórico |
 | `dispatcher_consumer_outcomes_total` | counter | `outcome`, `queue` | `Consumer` |
 | `dispatcher_rejected_publications_total` | counter | `reason`, `queue` | `Consumer` |
 | `dispatcher_http_requests_total` | counter | `route`, `method`, `code` | Gin |
 | `dispatcher_http_request_duration_seconds` | histogram | `route`, `method` | Gin |
 | `dispatcher_build_info` | gauge = 1 | `version` | `serve` e `work` |
-
-`dispatcher_delivery_reports_total` chega com `delivery-reports` (ver [Fora desta spec](#fora-desta-spec)).
 
 ### Histórico
 
@@ -122,6 +121,7 @@ Medidas no adapter Postgres do port `History` de [`direct-message`](direct-messa
 - **`delivery_latency_seconds`**: na transição para `sent`, `started_at` + `duration_ms` da Attempt `succeeded` − `occurred_at` da Publication. Os três valores são os gravados, devolvidos pelo `RETURNING` das duas instruções (o `duration_ms` em milissegundos inteiros). É a definição do p99 ponta a ponta do gate do [benchmark](https://github.com/felipemaejima/message-dispatcher/issues/17#issuecomment-8123390791).
   - **Latência negativa não é observada**: o `occurred_at` pode estar até `domain.DaysAhead` (7) dias à frente e os relógios do integrador e do worker divergem, então o fim da Attempt pode cair antes dele. A amostra sai do histogram (sem levar a 0, que distorceria os buckets baixos), para não puxar o `_sum` nem o p99 do gate. O `deliveries_total` conta o `sent` mesmo assim.
 - **`flow_runs_total`**: uma unidade por linha de `flow_runs` que nasceu ou passou de `blocked` a `expanded`, com o `status` novo, pelo `RETURNING` da instrução dos Flow runs ([`flows`](flows.md#flow-runs)). A reexpansão que não muda a linha não conta.
+- **`delivery_reports_total`**: uma unidade por `RecordReport` que não falhou, depois da sua instrução e fora do `Record`, com o `report_type` em `type` e `recorded` (preencheu a coluna) ou `ignored` (tocou 0 linhas) em `result` ([`delivery-reports`](delivery-reports.md#telemetria)). O report não conta em `deliveries_total`.
 - **`history_batch_size`**: o número de Deliveries no `Record`. **`history_write_seconds`**: a duração da transação do `Record`.
 - Se o plano B do gravador separado vier, as métricas vão com o adapter.
 
@@ -141,7 +141,7 @@ Medidas no adapter RabbitMQ, **depois que o desfecho é aplicado** ao broker.
   | `dead_letter(reason)` | `dead_letter` |
 
   Conta o que foi aplicado: um `dead_letter` cujo publish na `.dead` falhou e voltou por `nack` conta `requeued`. O `ack`, `nack` ou `reject` que o amqp091-go recusa (canal já fechado) não conta nada: o broker devolve a mensagem sozinho.
-- **`rejected_publications_total`**: uma unidade por `dead_letter` aplicado (publish na `.dead` confirmado e `ack` na original), com o `reason` do enum de [`direct-message`](direct-message.md#motivos-de-dead-letter) (`malformed`, `too_large`, `unsupported_version`, `unknown_type`, `invalid`, `unknown_project`, `out_of_window`). Conta também `malformed` e `too_large`, que não ganham linha em `rejected_publications`. Sem `project`: a Publication inválida pode não ter.
+- **`rejected_publications_total`**: uma unidade por `dead_letter` aplicado (publish na `.dead` confirmado e `ack` na original), com o `reason` do enum de [`direct-message`](direct-message.md#motivos-de-dead-letter) (`malformed`, `too_large`, `unsupported_version`, `unknown_type`, `invalid`, `unknown_project`, `out_of_window`). Conta também `malformed` e `too_large`, que não ganham linha em `rejected_publications`, e a dead-letter de um `flow_batch` ou de um [`delivery_report`](delivery-reports.md#worker-o-delivery_report), que não são Publications: a métrica conta toda dead-letter que o worker decide, para que a profundidade da `.dead` menos a soma dela continue sendo o poison (ver abaixo). O log separa o caso: `delivery report dead-lettered`. Sem `project`: a Publication inválida pode não ter.
 - **Rótulo `queue`** nas duas: a fila de onde a mensagem veio, `default` ou `bulk` ([Fila `bulk`](flows.md#fila-bulk)), com os valores do `domain.Queue`.
 - O adiamento por rate limit não gera linha no histórico. Ele só aparece como `deferred`, sem `project` nem `channel`, e o log `warn` leva os dois.
 
@@ -178,8 +178,8 @@ Histogramas clássicos, com buckets fixos no código:
 
 ### Cardinalidade
 
-- **Rótulos fechados**: só `project`, `channel`, `provider`, `status`, `reason`, `result`, `outcome`, `queue`, `version` e, no HTTP, `route`/`method`/`code`.
-- Os valores de `status`, `reason`, `result` e `queue` vêm de enums de `internal/domain`, e os de `outcome` derivam do `Outcome` do domínio, do seu `Kind` e da sua `Cause` (a [tabela do `Consumer`](#consumer)): `deferred` e `requeued` não têm constante própria. Nunca do texto do Provider.
+- **Rótulos fechados**: só `project`, `channel`, `provider`, `status`, `reason`, `result`, `type`, `outcome`, `queue`, `version` e, no HTTP, `route`/`method`/`code`.
+- Os valores de `status`, `reason`, `result`, `type` (o tipo do Delivery report) e `queue` vêm de enums de `internal/domain`, e os de `outcome` derivam do `Outcome` do domínio, do seu `Kind` e da sua `Cause` (a [tabela do `Consumer`](#consumer)): `deferred` e `requeued` não têm constante própria. Nunca do texto do Provider.
 - **Nunca são rótulo**: nome de Event, Flow, Template ou Group, `external_id`, Address e qualquer id.
 - O custo aceito é dezenas de Projects × poucos Channels por instância.
 
@@ -198,7 +198,7 @@ A profundidade das filas fica fora do app: o plugin `rabbitmq_prometheus` (porta
 - **De contexto, quando existem**: `project`, `publication_id`, `delivery_id`, `channel`, `provider`, `attempt` (o número), `reason`, `http_status` e `provider_code` (do erro do Provider), `error` e `flow_run_id` (na expansão do Event, por Flow, com a `key` do Flow em `flow`). O handler da Publication monta um `slog.With("project", …, "publication_id", …)` no começo e o estende por Delivery. O `publication_id` é a chave de correlação entre a API e o worker. Um Flow `blocked` loga `warn` com `project`, `publication_id`, `flow_run_id` e os caminhos que faltaram (`missing`).
   - O `slog.With` sai do logger que o `cmd/main.go` injeta no handler, o mesmo do `slog.Default()`: o core não lê estado global.
   - Cada Delivery gravada ganha uma linha pelo seu `status` (`delivery sent`, `delivery skipped`, `delivery retrying`, `delivery failed`, nos níveis da tabela), e cada Attempt que saiu de `sending`, uma linha `attempt`, em `debug`, com o `result`. As duas levam `delivery_id`, `channel` e, quando há, `provider`, `attempt` (de 1 em diante), `reason`, `http_status` e `provider_code`.
-- **Request da API**: uma linha por request, emitida pelo middleware de log de [`foundation`](foundation.md#api-regras-gerais) depois do handler, com `request_id` (o `X-Request-Id` de `foundation`), `method`, `route` (o mesmo template das métricas), `status`, `duration_ms` e, quando a chave autentica, `project` e `key_id` ([`tenancy`](tenancy.md#middleware-de-autenticação)). Nunca o caminho cru nem a query string: o `external_id` e os filtros de `GET /v1/deliveries` viajam neles.
+- **Request da API**: uma linha por request, emitida pelo middleware de log de [`foundation`](foundation.md#api-regras-gerais) depois do handler, com `request_id` (o `X-Request-Id` de `foundation`), `method`, `route` (o mesmo template das métricas), `status`, `duration_ms` e, quando a chave autentica, `project` e `key_id` ([`tenancy`](tenancy.md#middleware-de-autenticação)). Na [rota de webhook](delivery-reports.md#telemetria), que não tem chave, `project` e `channel` da URL só depois que o Channel foi achado: um segmento fora da regra ou inexistente não entra no log. Nunca o caminho cru nem a query string: o `external_id` e os filtros de `GET /v1/deliveries` viajam neles.
 - **5xx**: o adaptador de erro de `foundation` guarda o erro interno no contexto do Gin (`c.Error`), e a linha do request o leva em `error`.
 - **Panic**: o recovery de `foundation` escreve uma linha `panic`, nível `error`, com `request_id`, o valor em `panic` e a `stack`. A linha do request desse request sai com status 500 (ou o já enviado), sem `error`: o `request_id` liga as duas.
 
@@ -216,15 +216,16 @@ Em nenhum nível:
 - `credentials` e `settings` de Channel, `CREDENTIALS_KEY` e `CREDENTIALS_KEY_PREVIOUS`;
 - bodies de request e response, o caminho cru e a query string;
 - o valor do `Idempotency-Key` e a impressão digital;
-- o texto do erro do Provider.
+- o texto do erro do Provider;
+- o corpo do webhook, os headers de assinatura, o `webhook_secret` e o Address que o corpo do Provider traz.
 
 ### Níveis
 
 | Nível | O quê |
 |---|---|
-| `debug` | request 2xx; Delivery `sent` ou `skipped`; cada Attempt |
+| `debug` | request 2xx; Delivery `sent` ou `skipped`; cada Attempt; Delivery report descartado na rota de webhook (`delivery report discarded`, com `project`, `channel` e `provider`) |
 | `info` | boot (com as portas: `api started` com `addr` e `telemetry_addr`, `worker started` com `queue` e `telemetry_addr`), topologia declarada (`topology declared`, com `queue`, depois do `Dial` do broker em `serve` e `work`), desligamento; tick do job de partições que criou ou apagou algo, com as contagens; `rotate-credentials` com as contagens; retomada do consumo depois da pausa; request 4xx; Delivery que vai para `retrying` |
-| `warn` | Delivery `failed`; dead-letter, com `reason` e, quando existem, `project` e `publication_id`; adiamento por rate limit, com `project` e `channel`; Flow `blocked`, com `flow_run_id` e `missing`; lote que o broker não aceitou, com `flow_run_id` |
+| `warn` | Delivery `failed`; dead-letter, com `reason` e, quando existem, `project` e `publication_id` (a de um `delivery_report` é `delivery report dead-lettered`, com `reason` e, quando existem, `project` e `channel`); adiamento por rate limit, com `project` e `channel`; Flow `blocked`, com `flow_run_id` e `missing`; lote que o broker não aceitou, com `flow_run_id`; corpo de webhook assinado que o adapter não entende (`webhook body not understood`, com `project`, `channel` e `provider`) |
 | `error` | Postgres ou broker fora, inclusive a checagem do `/health` que passa a falhar (`health check failed`, uma vez por entrada em falha, ver [`/health`](#health)), a pausa por pane de Postgres (uma vez por pausa) e a conexão do broker perdida; credencial que nenhuma chave decifra, com `project` e `channel`; request 5xx |
 
 - Sucesso por unidade só em `debug`. No padrão (`info`), o volume se vê pelas métricas.
@@ -268,7 +269,6 @@ Sem mudança no `GLOSSARY.md`, nos ADRs, no `payload.json` nem no OpenAPI: não 
 
 | O quê | Spec dona |
 |---|---|
-| `dispatcher_delivery_reports_total` (`project`, `channel`, `provider`, `type`, `result`) e o log da rota de webhook | `delivery-reports` |
 | Métricas do adapter Redis Streams (a dead-letter que ele mesmo faz conta direto em `rejected_publications_total`, inclusive o poison) e o `redis_exporter` | `redis-broker` |
 | Cenários, coleta e relatório do benchmark | [`benchmark`](benchmark.md) |
 

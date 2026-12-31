@@ -10,7 +10,9 @@ info:
     Toda rota com security bearer exige Authorization: Bearer <chave>, a Instance key
     (mdi_...) ou uma Project key (mdk_...). Sem chave, ou com chave desconhecida ou
     revogada: 401 unauthorized, com WWW-Authenticate: Bearer e o mesmo corpo. Com o
-    tipo de chave errado para a rota ou escopo insuficiente: 403 forbidden.
+    tipo de chave errado para a rota ou escopo insuficiente: 403 forbidden. A rota de
+    webhook (POST /webhooks/{project}/{channel}) nao leva Bearer: a assinatura do Provider
+    e a unica autenticacao, e o 401 dela vem sem WWW-Authenticate.
   license:
     name: MIT
     identifier: MIT
@@ -326,7 +328,9 @@ paths:
                 credentials:
                   type: [object, "null"]
                   writeOnly: true
-                  description: Os segredos, como o Provider declara (Resend api_key); omitido ou null vale {}. Nunca volta
+                  description: Os segredos, como o Provider declara (Resend api_key e o webhook_secret opcional); omitido ou null vale {}. Nunca volta
+                  examples:
+                    - {api_key: re_123, webhook_secret: whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw}
                 rate_limit:
                   type: [number, "null"]
                   exclusiveMinimum: 0
@@ -454,7 +458,9 @@ paths:
                 credentials:
                   type: [object, "null"]
                   writeOnly: true
-                  description: Substitui as credentials inteiras; null vale {}. Nunca volta
+                  description: Substitui as credentials inteiras; null vale {}. Nunca volta. Gravar o webhook_secret do Resend leva tambem a api_key
+                  examples:
+                    - {api_key: re_123, webhook_secret: whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw}
                 rate_limit:
                   type: [number, "null"]
                   exclusiveMinimum: 0
@@ -1367,9 +1373,9 @@ paths:
         violacao: to[i].attributes.tags), required num
         Address vazio, external_id em save true sem external_id, e required no Recipient
         sem external_id nem addresses. 413 payload-too-large para um body acima de 1 MiB ou um
-        objeto carimbado acima de 1 MiB. 500 internal se o broker nao confirma em 5 s, recusa
-        ou nao tem rota, ou se o Postgres das Idempotency-Keys esta fora: repetir e seguro para
-        o broker, mas, sem Idempotency-Key, pode duplicar a Publication.
+        objeto carimbado acima de 1 MiB. 503 unavailable se o broker nao confirma em 5 s, recusa
+        ou nao tem rota, e 500 internal se o Postgres das Idempotency-Keys esta fora: repetir e
+        seguro para o broker, mas, sem Idempotency-Key, pode duplicar a Publication.
 
         Idempotency-Key (draft IETF httpapi-idempotency-key-header), opcional: a chave vale
         24 h a partir da primeira requisicao, no Project da chave. Depois da validacao (400) e
@@ -1458,6 +1464,8 @@ paths:
           $ref: "#/components/responses/Problem"
         "500":
           $ref: "#/components/responses/Problem"
+        "503":
+          $ref: "#/components/responses/Problem"
   /events:
     post:
       summary: Publica um Event no Project da chave
@@ -1476,8 +1484,8 @@ paths:
         e objeto (type), data com array ou objeto acima de 1000 elementos ou chaves
         (too_many_items, com o caminho da primeira violacao: data.items), to acima de 1000
         Recipients (max), e as regras de Recipient de POST /v1/direct-messages. 413
-        payload-too-large para um body ou um objeto carimbado acima de 1 MiB. 500 internal como
-        em POST /v1/direct-messages.
+        payload-too-large para um body ou um objeto carimbado acima de 1 MiB. 503 unavailable e 500
+        internal como em POST /v1/direct-messages.
 
         Idempotency-Key: o mecanismo de POST /v1/direct-messages, com a impressao digital sobre
         event, um NUL e os bytes crus do body. O replay republica o mesmo objeto, e o worker
@@ -1554,6 +1562,8 @@ paths:
         "422":
           $ref: "#/components/responses/Problem"
         "500":
+          $ref: "#/components/responses/Problem"
+        "503":
           $ref: "#/components/responses/Problem"
   /rejected-publications:
     get:
@@ -1783,6 +1793,58 @@ paths:
         "404":
           $ref: "#/components/responses/Problem"
         "409":
+          $ref: "#/components/responses/Problem"
+  /webhooks/{project}/{channel}:
+    post:
+      summary: Recebe os Delivery reports de um Provider para um Channel
+      description: |
+        Sem Bearer: o header Authorization e ignorado, e a unica autenticacao e a assinatura
+        do Provider, verificada com o segredo de webhook do Channel (Resend: o webhook_secret
+        de credentials, assinatura Svix com os headers svix-id, svix-timestamp a ate 5 min do
+        relogio e svix-signature). O corpo vai cru ao Provider, sem binding: qualquer JSON, sem
+        a recusa de campo desconhecido. Ordem: {project} e {channel} fora do pattern, 404 sem
+        consultar o banco; o Channel, lido do banco a cada pedido (Project ou Channel
+        inexistente, credentials que nenhuma chave decifra, Provider fora do registro: 404); o
+        corpo ate 1 MiB (413); a assinatura (401 unauthorized, sem WWW-Authenticate; Channel
+        cujo Provider nao emite reports, como o fake, ou sem segredo: 404); cada report com a
+        referencia da Delivery vira uma mensagem na fila bulk, com publisher confirms, e o 204
+        sai depois do ultimo confirm. O que nunca sera aceito responde 204 sem publicar: evento
+        que nao vira report (Resend: os que nao sao email.delivered, email.bounced,
+        email.complained, email.failed ou email.suppressed), referencia ausente ou ilegivel e
+        corpo assinado que o Provider nao entende. 503 unavailable se o broker nao confirma em
+        5 s, recusa ou nao tem rota: o Provider refaz, e o primeiro report de cada tipo vence.
+        500 internal numa falha do Postgres.
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/project"
+        - name: channel
+          in: path
+          required: true
+          description: O name do Channel
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              description: O evento como o Provider o manda, assinado
+      responses:
+        "204":
+          description: Aceito, inclusive o report descartado
+        "401":
+          description: Assinatura ausente ou invalida, ou timestamp fora de 5 min; sem WWW-Authenticate
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "413":
+          $ref: "#/components/responses/Problem"
+        "500":
+          $ref: "#/components/responses/Problem"
+        "503":
           $ref: "#/components/responses/Problem"
 components:
   securitySchemes:
@@ -2347,7 +2409,7 @@ components:
       description: sent, failed e skipped sao finais
     Delivery:
       type: object
-      required: [id, publication_id, occurred_at, channel, recipient, address, status, reason, flow, template, created_at, updated_at]
+      required: [id, publication_id, occurred_at, channel, recipient, address, status, reason, flow, template, created_at, updated_at, reports]
       properties:
         id:
           type: string
@@ -2399,6 +2461,30 @@ components:
         updated_at:
           type: string
           format: date-time
+        reports:
+          type: object
+          description: |
+            Quando o Provider informou cada Delivery report (docs/specs/delivery-reports.md), null enquanto nao informou.
+            Vale o primeiro de cada tipo: uma repeticao nao muda o valor. O status nunca muda por um report: sent e
+            "aceito pelo Provider", e um bounced_at pode vir numa Delivery sent.
+          required: [delivered_at, bounced_at, complained_at, rejected_at]
+          properties:
+            delivered_at:
+              type: [string, "null"]
+              format: date-time
+              description: O Provider entregou ao servidor do destinatario
+            bounced_at:
+              type: [string, "null"]
+              format: date-time
+              description: O servidor do destinatario recusou (qualquer bounce)
+            complained_at:
+              type: [string, "null"]
+              format: date-time
+              description: O destinatario marcou como spam
+            rejected_at:
+              type: [string, "null"]
+              format: date-time
+              description: O Provider desistiu de enviar depois de aceitar (no Resend, email.failed e email.suppressed)
     Attempt:
       type: object
       required: [number, started_at, duration_ms, result, provider, provider_message_id, http_status, provider_code, error]

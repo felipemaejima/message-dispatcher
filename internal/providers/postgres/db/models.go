@@ -65,6 +65,10 @@ type Delivery struct {
 	FlowKey             pgtype.Text
 	TemplateKey         pgtype.Text
 	TemplateVersion     pgtype.Int4
+	DeliveredAt         pgtype.Timestamptz
+	BouncedAt           pgtype.Timestamptz
+	ComplainedAt        pgtype.Timestamptz
+	RejectedAt          pgtype.Timestamptz
 }
 
 type Flow struct {

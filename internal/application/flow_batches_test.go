@@ -344,3 +344,14 @@ func TestTemplateSeesTheIntegersOfTheEventDataAsInt64(t *testing.T) {
 		t.Errorf("subject %q, want int64", got)
 	}
 }
+
+func TestProviderGetsWithEachDeliveryOfALotTheReferenceItEchoesInItsReports(t *testing.T) {
+	l := newLot(t)
+
+	l.handle(t, l.body(nil, member("u1")))
+
+	id := domain.DeliveryID("acme", uuid.MustParse(publicationUUID), "1", "e:u1", "email")
+	if len(l.notifier.sent) != 1 || l.notifier.sent[0].Ref != domain.EncodeDeliveryRef(id, l.at) {
+		t.Errorf("sent %+v, want one with the reference of the Delivery id at the lot's occurred_at", l.notifier.sent)
+	}
+}

@@ -144,8 +144,8 @@ func TestIntegratedSystemRepeatingAPostAfterTheBrokerFailedPublishesTheSameID(t 
 	replay := postWithIdempotencyKey(s, publishKey, ptr("order-42"), directMessage)
 
 	stored := s.IdempotencyKeys.(*portstest.IdempotencyKeys).Stored[[2]string{"acme", "order-42"}]
-	if failed.Code != http.StatusInternalServerError || replay.Code != http.StatusAccepted || replay.Header().Get("Idempotent-Replayed") != "true" {
-		t.Fatalf("status %d then %d (%s), want 500 then a replayed 202", failed.Code, replay.Code, replay.Body.String())
+	if failed.Code != http.StatusServiceUnavailable || replay.Code != http.StatusAccepted || replay.Header().Get("Idempotent-Replayed") != "true" {
+		t.Fatalf("status %d then %d (%s), want 503 then a replayed 202", failed.Code, replay.Code, replay.Body.String())
 	}
 	if m, err := domain.ParseDirectMessage(publisher.Published[0]); err != nil || m.ID != stored.ID || !m.OccurredAt.Equal(stored.OccurredAt) {
 		t.Errorf("published %s (%v), want the stamp the key took first, %s at %s", publisher.Published[0], err, stored.ID, stored.OccurredAt)
@@ -176,7 +176,7 @@ func TestIntegratedSystemUsingTheSameIdempotencyKeyInAnotherProjectPublishesANew
 	}
 }
 
-func TestIntegratedSystemWhoseReplayFailsToPublishGets500WithoutIdempotentReplayed(t *testing.T) {
+func TestIntegratedSystemWhoseReplayFailsToPublishGets503WithoutIdempotentReplayed(t *testing.T) {
 	s := testServices()
 	publisher := &portstest.Publisher{}
 	s.Publisher = publisher
@@ -185,8 +185,8 @@ func TestIntegratedSystemWhoseReplayFailsToPublishGets500WithoutIdempotentReplay
 
 	w := postWithIdempotencyKey(s, publishKey, ptr("order-42"), directMessage)
 
-	if w.Code != http.StatusInternalServerError || w.Header().Get("Idempotent-Replayed") != "" {
-		t.Errorf("status %d, Idempotent-Replayed %q, want 500 without it", w.Code, w.Header().Get("Idempotent-Replayed"))
+	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Idempotent-Replayed") != "" {
+		t.Errorf("status %d, Idempotent-Replayed %q, want 503 without it", w.Code, w.Header().Get("Idempotent-Replayed"))
 	}
 }
 

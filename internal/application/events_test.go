@@ -359,7 +359,7 @@ func TestWorkerHandsEachMessageToTheHandlerOfItsType(t *testing.T) {
 	x := newExpansion(t)
 	w := newWorker()
 	l := newLot(t)
-	handle := Handler(w.DirectMessages, x.Events, l.FlowBatches)
+	handle := Handler(w.DirectMessages, x.Events, l.FlowBatches, nil)
 
 	event := handle(context.Background(), orderPaid(t, nil))
 	direct := handle(context.Background(), publish(t, nil))
@@ -376,7 +376,7 @@ func TestWorkerHandsEachMessageToTheHandlerOfItsType(t *testing.T) {
 func TestWorkerTakesAFlowBatchOver1MiBAndDeadLettersAnEventOver1MiB(t *testing.T) {
 	x := newExpansion(t)
 	l := newLot(t)
-	handle := Handler(newWorker().DirectMessages, x.Events, l.FlowBatches)
+	handle := Handler(newWorker().DirectMessages, x.Events, l.FlowBatches, nil)
 	pad := strings.Repeat("x", domain.MaxPublicationSize)
 
 	batch := handle(context.Background(), l.body(func(b *domain.FlowBatch) { b.Data["pad"] = pad }, member("u1")))
@@ -392,7 +392,7 @@ func TestWorkerTakesAFlowBatchOver1MiBAndDeadLettersAnEventOver1MiB(t *testing.T
 
 func TestWorkerRecordsABodyOver1MiBOfAnUnknownTypeAsUnknownType(t *testing.T) {
 	w := newWorker()
-	handle := Handler(w.DirectMessages, newExpansion(t).Events, newLot(t).FlowBatches)
+	handle := Handler(w.DirectMessages, newExpansion(t).Events, newLot(t).FlowBatches, nil)
 	body := publish(t, func(m map[string]any) { m["type"], m["pad"] = "notice", strings.Repeat("x", domain.MaxPublicationSize) })
 
 	out := handle(context.Background(), body)
