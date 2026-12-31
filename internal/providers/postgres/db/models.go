@@ -61,6 +61,43 @@ type Delivery struct {
 	AttemptCount        int32
 	CreatedAt           pgtype.Timestamptz
 	UpdatedAt           pgtype.Timestamptz
+	FlowID              pgtype.Int8
+	FlowKey             pgtype.Text
+	TemplateKey         pgtype.Text
+	TemplateVersion     pgtype.Int4
+}
+
+type Flow struct {
+	ID         int64
+	Project    string
+	Key        string
+	Event      string
+	TemplateID int64
+	CreatedAt  pgtype.Timestamptz
+	UpdatedAt  pgtype.Timestamptz
+}
+
+type FlowGroup struct {
+	FlowID   int64
+	Project  string
+	GroupKey string
+}
+
+type FlowRun struct {
+	ID              pgtype.UUID
+	OccurredAt      pgtype.Timestamptz
+	Project         string
+	PublicationID   pgtype.UUID
+	FlowID          int64
+	FlowKey         string
+	TemplateKey     string
+	TemplateVersion int32
+	Status          string
+	Reason          pgtype.Text
+	Missing         []string
+	RecipientCount  pgtype.Int4
+	CreatedAt       pgtype.Timestamptz
+	UpdatedAt       pgtype.Timestamptz
 }
 
 type Group struct {
@@ -107,6 +144,7 @@ type Publication struct {
 	Type           string
 	RecipientCount int32
 	ReceivedAt     pgtype.Timestamptz
+	Name           pgtype.Text
 }
 
 type Recipient struct {

@@ -9,6 +9,7 @@ import (
 	"github.com/felipemaejima/message-dispatcher/internal/ports"
 	"github.com/felipemaejima/message-dispatcher/internal/providers/postgres/db"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -42,11 +43,28 @@ func (g *Groups) ListGroups(ctx context.Context, project, after string, limit in
 	return out, err
 }
 
-// DeleteGroup takes the members with it, by the cascade, in the same statement.
+// DeleteGroup takes the members with it, by the cascade, in the same
+// statement. It reads the citing Flows first, which spares the cascade, that
+// runs before flow_groups' RESTRICT, in the common case. A Flow's write that
+// committed in between fails the RESTRICT, and the transaction starts over,
+// to see it.
+// ponytail: retry sem backoff nem teto; só repete se um Flow citou o Group no meio, e a volta seguinte o vê.
 func (g *Groups) DeleteGroup(ctx context.Context, project, key string, audit domain.AuditEntry) error {
-	return audited(ctx, g.pool, audit, func(q *db.Queries) error {
-		return found(q.DeleteGroup(ctx, db.DeleteGroupParams{Project: project, Key: key}))
-	})
+	for {
+		err := audited(ctx, g.pool, audit, func(q *db.Queries) error {
+			flows, err := q.FlowsCitingGroup(ctx, db.FlowsCitingGroupParams{Project: project, GroupKey: key})
+			if err != nil {
+				return err
+			}
+			if len(flows) > 0 {
+				return domain.InUse{Flows: flows}
+			}
+			return found(q.DeleteGroup(ctx, db.DeleteGroupParams{Project: project, Key: key}))
+		})
+		if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.ConstraintName != "flow_groups_group" {
+			return err
+		}
+	}
 }
 
 func (g *Groups) AddMembers(ctx context.Context, project, key string, externalIDs []string, audit domain.AuditEntry) error {
@@ -106,4 +124,30 @@ func (g *Groups) changeMembers(ctx context.Context, project, key string, externa
 
 func (g *Groups) ListMembers(ctx context.Context, project, key, after string, limit int) ([]string, error) {
 	return db.New(g.pool).ListMembers(ctx, db.ListMembersParams{Project: project, GroupKey: key, After: after, MaxRows: int32(limit)})
+}
+
+// Audience reads the pages in a read-only REPEATABLE READ transaction, open
+// while page runs: one pooled connection and one snapshot held while the lots
+// of a Flow are published, a few seconds for a Group of 1M.
+func (g *Groups) Audience(ctx context.Context, project string, groups, exclude []string, size int, page func([]string) error) error {
+	if exclude == nil {
+		exclude = []string{} // <> ALL(NULL) holds for no row
+	}
+	return pgx.BeginTxFunc(ctx, g.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		q := db.New(tx)
+		after := ""
+		for {
+			ids, err := q.AudiencePage(ctx, db.AudiencePageParams{Project: project, GroupKeys: groups, After: after, Exclude: exclude, MaxRows: int32(size)})
+			if err != nil || len(ids) == 0 {
+				return err
+			}
+			if err := page(ids); err != nil {
+				return err
+			}
+			if len(ids) < size {
+				return nil
+			}
+			after = ids[len(ids)-1]
+		}
+	})
 }

@@ -460,7 +460,7 @@ func TestPatchOrSaveWhoseMergePasses1000KeysIsRefusedAndWritesNothing(t *testing
 	}
 }
 
-func TestWorkerReadsTheAddressesOfItsProjectsRegisteredExternalIDsAndASaveThatChangesNothingWritesNothing(t *testing.T) {
+func TestWorkerReadsTheAddressesAndAttributesOfItsProjectsRegisteredExternalIDsAndASaveThatChangesNothingWritesNothing(t *testing.T) {
 	recipients, _ := recipientsOn(t)
 	ctx := context.Background()
 	created(t, recipients, "acme", "u1")
@@ -471,11 +471,14 @@ func TestWorkerReadsTheAddressesOfItsProjectsRegisteredExternalIDsAndASaveThatCh
 		t.Fatal(err)
 	}
 
-	got, err := recipients.RecipientAddresses(ctx, "acme", []string{"u1", "u2", "u3", "ghost"})
+	got, err := recipients.RegisteredRecipients(ctx, "acme", []string{"u1", "u2", "u3", "ghost"})
 
 	want := map[string]map[string]string{"u1": {"email": "a@b.com", "phone": "+55"}, "u2": {}}
-	if err != nil || len(got) != 2 || !maps.Equal(got["u1"], want["u1"]) || got["u2"] == nil || len(got["u2"]) != 0 {
-		t.Errorf("addresses %v (%v), quer %v: u3 é de outro Project, ghost não existe", got, err, want)
+	if err != nil || len(got) != 2 || !maps.Equal(got["u1"].Addresses, want["u1"]) || got["u2"].Addresses == nil || len(got["u2"].Addresses) != 0 {
+		t.Errorf("recipients %v (%v), quer os Addresses %v: u3 é de outro Project, ghost não existe", got, err, want)
+	}
+	if got["u1"].Attributes["plan"] != "free" || got["u2"].Attributes == nil {
+		t.Errorf("attributes %v e %v, quer os do cadastro, {} no u2", got["u1"].Attributes, got["u2"].Attributes)
 	}
 	if err := recipients.SaveRecipients(ctx, "acme", map[string]domain.RecipientPatch{"u2": {Addresses: &empty}}, first.Add(time.Hour)); err != nil {
 		t.Fatal(err)

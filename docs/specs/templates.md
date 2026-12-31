@@ -10,7 +10,7 @@ Nona das 12 specs do v2, depois de [`benchmark`](benchmark.md). Ela entrega o co
 - a recusa (409) de apagar ou repontar um Channel que a versão atual de um Template declara;
 - o teto de 1.000 elementos por array e chaves por objeto em `attributes`, que limita o custo de um `range` sobre dados de quem publica.
 
-Quem usa: o sistema integrado, que cadastra Templates com uma Project key `manage` ou `admin`, e a UI futura, pela mesma API. A `publish` não alcança as rotas. Quem envia por um Template é o Flow, que chega com [`flows`](#fora-desta-spec): esta spec não envia nada, e tudo o que ela entrega se prova sem Flow.
+Quem usa: o sistema integrado, que cadastra Templates com uma Project key `manage` ou `admin`, e a UI futura, pela mesma API. A `publish` não alcança as rotas. Quem envia por um Template é o [Flow de `flows`](flows.md#flow): esta spec não envia nada, e tudo o que ela entrega se prova sem Flow.
 
 Termos em [`GLOSSARY.md`](../../GLOSSARY.md) (**Template**, **Channel**, **Provider**, **Recipient**, **Address**, **Flow**, **Delivery**). Nenhum termo novo. Decisões de origem, no mapa [Mapa: message-dispatcher v2 multicanal self-hosted](https://github.com/felipemaejima/message-dispatcher/issues/1):
 - [Templates: renderização, variáveis e variantes por Channel](https://github.com/felipemaejima/message-dispatcher/issues/15#issuecomment-8121902503), com a emenda de [numeração](https://github.com/felipemaejima/message-dispatcher/issues/15#issuecomment-8126023081) e a [pesquisa do motor de templates](https://github.com/felipemaejima/message-dispatcher/blob/research/motor-templates/docs/research/motor-templates.md);
@@ -54,7 +54,7 @@ O 2, o 3 e o 4 são independentes entre si. Cada ticket atualiza as docs que mud
 
 ### Soft delete
 
-Apagar um Template marca o Template como apagado: ele some das rotas de leitura, de `PUT` e da listagem, e a `key` fica livre para um Template novo, com outro id interno. As versões continuam legíveis por `GET /templates/{key}/versions/{n}`. A recusa de apagar um Template citado por um Flow chega com `flows` (ver [Fora desta spec](#fora-desta-spec)).
+Apagar um Template marca o Template como apagado: ele some das rotas de leitura, de `PUT` e da listagem, e a `key` fica livre para um Template novo, com outro id interno. As versões continuam legíveis por `GET /templates/{key}/versions/{n}`. Enquanto algum Flow citar o Template, o `DELETE` é recusado com 409 `in-use` e a extensão `flows` ([Template e Group em uso](flows.md#template-e-group-em-uso)).
 
 ## Validação no cadastro
 
@@ -120,7 +120,7 @@ Lista opcional de caminhos que a versão exige nos dados, sem tipos e sem JSON S
 
 ## Renderização
 
-Esta seção é entregue como funções de `internal/domain` e um cache em `internal/application`, provados por testes unitários. Quem as chama é o handler do `flow_batch` de `flows`, por Recipient × Channel, logo antes de gravar a Attempt `sending`. Uma renderização que falha não cria Attempt.
+Esta seção é entregue como funções de `internal/domain` e um cache em `internal/application`, provados por testes unitários. Quem as chama é o handler do [`flow_batch`](flows.md#worker-o-flow_batch) de `flows`, por Recipient × Channel, depois da reserva do bucket e antes da primeira transação, só nas Deliveries que não foram adiadas. Uma renderização que falha não cria Attempt.
 
 ### Dados do template
 
@@ -169,7 +169,7 @@ Esta seção é entregue como funções de `internal/domain` e um cache em `inte
 
 ### Cache de versões compiladas
 
-- Um cache em memória por réplica do `work`, com a chave (`project`, `key`, `version`, nome do Channel, Provider) e o `CompiledContent` como valor. A versão é imutável, então o cache não expira nem invalida.
+- Um cache em memória por réplica do `work`, ligado no handler do [`flow_batch`](flows.md#renderização), com a chave (`project`, `key`, `version`, nome do Channel, Provider) e o `CompiledContent` como valor. A versão é imutável, então o cache não expira nem invalida.
 - O Provider entra na chave porque o envio compila contra o Provider **atual** do Channel: um Channel repontado depois da expansão recompila, e a checagem declarativa roda de novo contra o Provider novo.
 - O cache recebe o registro de Providers e só o nome do Provider: os campos contra os quais compila vêm do registro, então a chave e a compilação nunca descasam. Um Provider fora do registro dá `unknown` no próprio Channel, como no cadastro.
 - Uma checagem que falha também fica no cache, para não recompilar a cada Delivery. `flows` a grava como `failed` com `invalid_content` naquele Channel.
@@ -192,7 +192,7 @@ Nenhum array e nenhum objeto, em qualquer profundidade, passa de **1.000** eleme
 | `attributes` de cada Recipient do `to` de uma Publication | 400 `validation` na API; dead-letter `invalid` na fila, pela validação do envelope |
 | `attributes` do `POST` de Recipient, que não tem merge, e o resultado do merge no `PATCH` | 400 `validation`, sem escrita |
 | resultado do merge do `save` da Direct message, no worker (passo 4a de [`recipients-groups`](recipients-groups.md#worker-a-direct-message-com-o-cadastro)) | a transação do `Save` é desfeita, a Publication vai para a dead-letter `invalid` com a linha em `rejected_publications` e o `field` `to[i].attributes`, antes de qualquer Delivery gravada |
-| `data` do Event e o `save` do Event | a mesma regra, aplicada por `flows` |
+| `data` do [Event](flows.md#na-fila), na API e na fila, e o resultado do merge do `save` do Event, na expansão | a mesma regra: 400 `validation` na API e dead-letter `invalid` na fila com o caminho em `detail`; no `save`, a transação desfeita e a dead-letter `invalid` com o `field` `to[i].attributes`, sem linha de `publications` ([`flows`](flows.md#ordem)) |
 
 - **O merge conta, não só o patch**: um array no patch substitui o atual inteiro, mas um objeto mescla. 900 chaves gravadas mais 200 novas passam sozinhas e somam 1.100.
 - **O merge roda sob o lock**, no adapter e no fake (ver [Merge sob lock](recipients-groups.md#merge-sob-lock)), então a conferência do resultado também: é `domain.RegisteredRecipient.Patched` que a faz, para os quatro chamadores (o `Patch` e o `Save` de cada implementação do port).
@@ -221,7 +221,7 @@ Todas sob `/v1`, com as regras gerais de [`foundation`](foundation.md#api-regras
 | `GET /templates` | página de Templates não apagados do Project, por `key` asc, com `{key, version, created_at}` da versão atual |
 | `GET /templates/{key}` | a versão atual |
 | `PUT /templates/{key}` | 200 com a versão nova, ou com a atual se nada mudou |
-| `DELETE /templates/{key}` | 204 |
+| `DELETE /templates/{key}` | 204; 409 `in-use` enquanto algum Flow o citar ([`flows`](flows.md#template-e-group-em-uso)) |
 | `GET /templates/{key}/versions` | página das versões do Template não apagado, por `version` asc, com `{key, version, created_at}` |
 | `GET /templates/{key}/versions/{n}` | a versão `n`, de qualquer encarnação |
 
@@ -239,7 +239,7 @@ Todas sob `/v1`, com as regras gerais de [`foundation`](foundation.md#api-regras
 | chave `publish` | 403 | `forbidden` |
 | Template ou versão inexistente | 404 | `not-found` |
 | `key` já existe num Template não apagado | 409 | `already-exists` |
-| Channel apagado ou repontado com Template que o declara ([Channel em uso](#channel-em-uso)) | 409 | `in-use` |
+| Channel apagado ou repontado com Template que o declara ([Channel em uso](#channel-em-uso)); Template citado por Flow, no `DELETE` ([`flows`](flows.md#template-e-group-em-uso)) | 409 | `in-use` |
 | body acima de 1 MiB | 413 | `payload-too-large` |
 | Channel inexistente ou com Provider fora do registro; campo não declarado ou obrigatório ausente; `too_large`, `syntax`, `forbidden`, `escape` | 422 | `invalid-configuration` |
 
@@ -316,12 +316,6 @@ Nenhuma variável nova.
 
 | O quê | Spec dona |
 |---|---|
-| Chamar a renderização no `flow_batch`, revalidar no envio contra o Provider atual e ligar o cache no `work` | `flows` |
-| Os `reason` `invalid_content` (Template), `render_failed` e `missing_data` nas Deliveries de Flow, e o Flow run `blocked` pelo `required` | `flows` |
-| A versão congelada na expansão, levada no `flow_batch`, e a versão do Template em `deliveries` e nos Flow runs | `flows` |
-| Decodificar o `data` do lote e os `attributes` lidos no lote com `UseNumber`, antes do `TemplateData` | `flows` |
-| O teto de elementos no `data` do Event (API e fila) e no `save` do Event | `flows` |
-| 409 (extensão `flows`) ao apagar um Template citado por um Flow, e 422 para um Flow com Template inexistente | `flows` |
 | Template e Flow no `setup()` do k6 dos cenários de Event → Flow | `benchmark` |
 
 Fora do v2: MJML, preview de Template, tipos ou JSON Schema no `required`, conferência cruzada entre a árvore e o `required`, funções próprias e templates reutilizáveis (`define`/`template`/`block`).

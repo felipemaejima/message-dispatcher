@@ -1,6 +1,6 @@
 # Spec: flows
 
-Status: planejada
+Status: implementada
 
 Décima das 12 specs do v2, depois de [`recipients-groups`](recipients-groups.md) e [`templates`](templates.md). Ela liga o Template ao envio:
 - o **Event** na fila e em `POST /v1/events`, com `Idempotency-Key`;
@@ -27,12 +27,12 @@ Termos em [`GLOSSARY.md`](../../GLOSSARY.md) (**Event**, **Flow**, **Flow run**,
 
 O épico começa depois dos épicos de `recipients-groups` e `templates`. São quatro tickets:
 
-1. **Flows**: a migration `<n>_flows.sql`, as cinco rotas de Flow, o 409 `in-use` ao apagar um Template ou um Group citado, as linhas de auditoria e a parte do OpenAPI, do `problems.md` e do README que cabe a elas.
+1. **Flows**: a migration `008_flows.sql`, as cinco rotas de Flow, o 409 `in-use` ao apagar um Template ou um Group citado, as linhas de auditoria e a parte do OpenAPI, do `problems.md` e do README que cabe a elas.
 2. **Fila `bulk`**: a topologia com duas filas, o `Consumer` nas duas, a fila de destino no `Publisher` e o rótulo `queue` nas métricas.
 3. **Event e expansão**, bloqueado pelo 1 e pelo 2: o envelope `event`, `POST /v1/events` com `Idempotency-Key`, o teto no `data`, o handler da expansão, a tabela de Flow runs, a métrica `dispatcher_flow_runs_total` e os Flow runs na consulta.
 4. **`flow_batch`**, bloqueado pelo 3: o handler do lote, as colunas de Flow e Template em `deliveries`, o filtro `flow` e o teste ponta a ponta.
 
-Se o gate de [`benchmark`](benchmark.md#constantes-e-atalhos-que-o-benchmark-decide) for reprovado pelo Postgres, a issue do plano B que ele abre também bloqueia este épico. O 1 e o 2 são independentes entre si. Entre o 3 e o 4, o `flow_batch` emitido vai para a dead-letter com `unknown_type`. Isso só acontece na branch de integração `spec/flows`, que entra na `main` inteira. Cada ticket atualiza as docs que muda (ver [Docs que mudam junto](#docs-que-mudam-junto)).
+O 1 e o 2 eram independentes entre si. Entre o 3 e o 4, o `flow_batch` emitido ia para a dead-letter com `unknown_type`. Isso só aconteceu na branch de integração `spec/flows`, que entra na `main` inteira. Cada ticket atualiza as docs que muda (ver [Docs que mudam junto](#docs-que-mudam-junto)).
 
 ## Event
 
@@ -88,7 +88,7 @@ A tabela de status é a de `POST /v1/direct-messages`, com os casos de `Idempote
 
 ### `PATCH`
 
-`{event, template, groups}`, todos opcionais. Um campo omitido mantém o valor, e `groups` enviado substitui a lista inteira. A `key` não é campo do `PATCH`, e mandá-la responde 400 como campo desconhecido. Se nada muda, a resposta é 200 com o Flow, sem escrita e sem linha de auditoria.
+`{event, template, groups}`, todos opcionais. Um campo omitido, ou `null`, mantém o valor, e `groups` enviado substitui a lista inteira. A `key` não é campo do `PATCH`, e mandá-la responde 400 como campo desconhecido. Se nada muda, a resposta é 200 com o Flow, sem escrita e sem linha de auditoria.
 
 O `PATCH` vale para as expansões seguintes. Um lote já emitido segue com a versão do Template congelada nele.
 
@@ -104,7 +104,7 @@ O `PATCH` vale para as expansões seguintes. Um lote já emitido segue com a ver
 - A extensão **`flows`** lista as `key` desses Flows, em ordem asc. Nada é gravado.
 - **Sem corrida**:
   - o `POST` e o `PATCH` de Flow leem o Template com `FOR KEY SHARE`, e o `DELETE` de Template já o lê com `FOR UPDATE`. Os dois se excluem, e um Flow nunca cita um Template apagado;
-  - o Group é protegido pela FK de `flow_groups` com `ON DELETE RESTRICT`: um `DELETE` de Group que perde a corrida para um `POST` de Flow falha na FK, e o adapter o devolve como o mesmo 409.
+  - o `POST` e o `PATCH` de Flow leem os Groups com `FOR KEY SHARE`, e o `DELETE` de Group confere os Flows que o citam na própria transação. O Group é protegido pela FK de `flow_groups` com `ON DELETE RESTRICT`: um `DELETE` de Group que perde a corrida para um `POST` de Flow falha na FK, e o adapter refaz a transação, cuja conferência agora vê o Flow e devolve o mesmo 409. A conferência antes do `DELETE` poupa a cascata dos membros, que viria antes da FK.
 
 ### Rotas
 
@@ -118,15 +118,17 @@ Todas sob `/v1`, com as regras gerais de [`foundation`](foundation.md#api-regras
 | `PATCH /flows/{key}` | 200 com o Flow |
 | `DELETE /flows/{key}` | 204 |
 
+- **Ordem das recusas**: no `POST`, os 400, depois o 422, depois o 409 `already-exists`. No `PATCH`, o 400 de forma do corpo, o 404 da `key` do caminho fora da regra, os 400 de regra, o 404 do Flow inexistente, e por último o 422.
+
 | Caso | Status | `type` |
 |---|---|---|
-| forma; `key`, `event` ou `key` de Group fora da regra; `groups` repetido; campo desconhecido | 400 | `validation` |
+| forma; `key` ou `event` fora da regra (`pattern`), `template` ausente na criação (`required`), `key` de Group fora da regra (`groups[i]` `pattern`) ou repetida (`groups[i]` `unique`); campo desconhecido | 400 | `validation` |
 | chave `publish` | 403 | `forbidden` |
 | Flow inexistente no Project | 404 | `not-found` |
 | `key` já existe no Project | 409 | `already-exists` |
 | Template ou Group citado por Flow, no `DELETE` deles | 409 | `in-use` |
 | body acima de 1 MiB | 413 | `payload-too-large` |
-| Template inexistente ou apagado (`field` `template`); Group inexistente (`field` `groups[i]`) | 422 | `invalid-configuration` |
+| Template inexistente ou apagado (`field` `template`), inclusive uma `key` fora da regra de slug, que não chega ao Postgres; Group inexistente (`field` `groups[i]`); `rule` `unknown`, os dois juntos | 422 | `invalid-configuration` |
 
 ## Fila `bulk`
 
@@ -198,13 +200,14 @@ O handler do Event só expande: ele não chama Provider. Ele faz o `save`, resol
   ```
 
   A memória fica numa página. Um Flow sem Group e com `to` vazio fica `expanded` com 0 Recipients e não emite nada.
+- **No port**: o `Audience` do port `Groups` entrega as páginas a um callback, que publica cada lote, e o adapter é dono da transação do snapshot; o erro do callback (o lote não publicado) volta como veio, separado de uma falha de Postgres.
 - **Congelado na expansão**: o conjunto de Flows, os membros dos Groups (o lote leva os `external_id`) e a versão do Template. **Lido em cada lote**: os Addresses e os `attributes` do Recipient e o Channel.
 - **Um snapshot para as páginas**: as páginas de um Flow são lidas numa transação só leitura `REPEATABLE READ`, aberta durante a emissão dos lotes dele. Assim quem entra num Group durante a paginação não recebe, e quem sai recebe, como decidido. O custo é uma conexão do pool e um snapshot presos enquanto os lotes do Flow são publicados, alguns segundos para um Group de 1M.
 - **Head-of-line**: um Group de 1M gera cerca de 16 min de lotes na `bulk` a 1.000 Deliveries/s por réplica. Os Events urgentes andam na fila normal e não esperam por eles. Dois volumosos, de Projects diferentes ou não, continuam em FIFO entre si.
 
 ### Replay e reentrega
 
-- **O `save` roda em toda expansão**: na reentrega depois de um crash ou de uma pane, e no replay por `Idempotency-Key` ou por republicação direta. Um `PATCH` no Recipient feito entre a primeira expansão e uma reexpansão pode ser sobrescrito pelo merge. Isso foi aceito com a janela de reexpansão do [Execução de Flow](https://github.com/felipemaejima/message-dispatcher/issues/14#issuecomment-8120754248).
+- **O `save` roda em toda expansão**: na reentrega depois de um crash ou de uma pane, e no replay por `Idempotency-Key` ou por republicação direta. Um `PATCH` no Recipient feito entre a primeira expansão e uma reexpansão pode ser sobrescrito pelo merge. Isso foi aceito com a janela de reexpansão do [Execução de Flow](https://github.com/felipemaejima/message-dispatcher/issues/14#issuecomment-8120754248). O risco de sobrescrever o cadastro sem auditoria é o do [ADR 0007](../adr/0007-save-overwrites-registry.md): uma chave `publish` vazada troca o Address de um Recipient, e os envios aos Groups dele seguem para o Address trocado.
 - **O replay reexpande contra o estado daquele momento**: quem entrou num Group ou num Flow novo depois recebe, e quem já recebeu não recebe de novo, porque o id da Delivery não depende do lote. O congelamento vale dentro de uma expansão, não entre replays.
 - **Duplicata aceita**: um crash entre emitir os lotes e dar `ack` reemite os lotes. Dois lotes com a mesma Delivery processados ao mesmo tempo podem enviar duas vezes, e a chave de idempotência do Provider é a camada extra. `// ponytail: lotes reemitidos podem correr juntos; regra de "em voo" (Attempt sending mais nova que o timeout do Provider adia a Delivery) se aparecerem duplicatas.`
 
@@ -237,7 +240,7 @@ Objeto interno da fila, fora do contrato público. Quem pode forjá-lo já está
 
 ### `too_large` por tipo
 
-Em [`direct-message`](direct-message.md#motivos-de-dead-letter), o `too_large` vem antes de ler o corpo. Agora o worker lê o `type` primeiro, e o teto de 1 MiB vale só para `direct_message` e `event`. Um corpo que não é objeto JSON continua `malformed`, e o `too_large` continua sem linha em `rejected_publications`.
+O worker lê o `type` primeiro, e o teto de 1 MiB de [`direct-message`](direct-message.md#motivos-de-dead-letter) vale só para `direct_message` e `event`. Acima de 1 MiB, ele decodifica só o `type`, com as mesmas regras da leitura completa (chave sensível a maiúsculas, escapes resolvidos, a última de chaves repetidas), e o `too_large` sai sem decodificar o resto do corpo. Um corpo que não é objeto JSON continua `malformed`, e o `too_large` continua sem linha em `rejected_publications`, porque o envelope não é lido. Um corpo acima de 1 MiB com outro `type`, ausente ou desconhecido, é lido inteiro e segue as regras de qualquer tamanho: `unknown_type`, com a linha em `rejected_publications` quando o `project` é de um Project que existe. Até o ticket 4, o `too_large` vinha antes de ler o corpo, e na branch de integração um lote acima de 1 MiB ia para a dead-letter com `too_large`.
 
 ## Worker: o `flow_batch`
 
@@ -246,7 +249,7 @@ O lote passa pelo pipeline da Publication: as regras de Attempt, o retry, o rate
 ### Ordem
 
 1. **Validação, Project e janela**, como na Publication.
-2. **Flow e versão**: uma query confere se o Flow de `flow.id` existe no Project, e o port `Templates` lê a versão por (`project`, `key`, `version`), inclusive de encarnação apagada. As versões nunca são apagadas, então uma versão inexistente só vem de um lote forjado: dead-letter `invalid`.
+2. **Flow e versão**: uma query confere se o Flow de `flow.id` existe no Project, e o port `Templates` lê a versão por (`project`, `key`, `version`), inclusive de encarnação apagada. As versões nunca são apagadas, então uma versão inexistente só vem de um lote forjado: dead-letter `invalid`, com a linha em `rejected_publications` e o `field` `template`, `rule` `unknown`.
 3. **Estado atual**: os ids das Deliveries saem de `recipients` × Channels da versão, e as finais são puladas. Se todas são finais, `ack` sem escrita.
    - **Flow apagado**: toda Delivery não final do lote fica `skipped` com `flow_deleted`, numa transação, e o desfecho é `ack`. Não há leitura de Channel nem de Recipient.
 4. **Channels**: o cache de Channels resolve os Channels da versão.
@@ -292,9 +295,9 @@ O lote passa pelo pipeline da Publication: as regras de Attempt, o retry, o rate
 
 ### Migrations
 
-Duas migrations aditivas, com `<n>` o próximo número livre na `main` quando cada ticket for implementado, como em [`templates`](templates.md#postgres):
+Duas migrations aditivas, com o próximo número livre na `main` quando cada ticket foi implementado, como em [`templates`](templates.md#postgres):
 
-- **Ticket 3, `<n>_flow_runs.sql`**:
+- **Ticket 3, `009_flow_runs.sql`**:
   - `publications` ganha `name` text nulo, preenchido só no Event;
   - tabela `flow_runs`, particionada por `occurred_at` como as outras do histórico:
 
@@ -311,7 +314,7 @@ Duas migrations aditivas, com `<n>` o próximo número livre na `main` quando ca
 | `created_at`, `updated_at` | timestamptz |
 
   PK (`id`, `occurred_at`) e índice (`project`, `publication_id`).
-- **Ticket 4, `<n>_delivery_flow.sql`**: `deliveries` ganha `flow_id` bigint nulo, `flow_key` texto nulo, `template_key` texto nulo e `template_version` int nulo, todos nulos na Direct message. A `key` vem do lote, então a Delivery `flow_deleted` também a tem. Sem índice novo: o filtro `flow` filtra dentro de (`project`, período), como os outros.
+- **Ticket 4, `010_delivery_flow.sql`**: `deliveries` ganha `flow_id` bigint nulo, `flow_key` texto nulo, `template_key` texto nulo e `template_version` int nulo, todos nulos na Direct message. A `key` vem do lote, então a Delivery `flow_deleted` também a tem. Sem índice novo: o filtro `flow` filtra dentro de (`project`, período), como os outros.
 
 - **Retenção**: o job de partições de [`direct-message`](direct-message.md#job-de-partições-e-retenção) cria e apaga as partições de `flow_runs` como as das outras tabelas.
 - **`reason`** de Delivery ganha `flow_deleted` e `missing_data` (`skipped`) e `render_failed` (`failed`), no enum de `internal/domain`.
@@ -326,7 +329,7 @@ Duas migrations aditivas, com `<n>` o próximo número livre na `main` quando ca
 
 ### Consulta
 
-- **`GET /publications/{id}`** ganha `name` (só no Event) e `flow_runs: [{flow, template: {key, version}, status, reason, missing, recipient_count}]`, por `flow` asc, vazio na Direct message.
+- **`GET /publications/{id}`** ganha `name` (o do Event, `null` na Direct message) e `flow_runs: [{flow, template: {key, version}, status, reason, missing, recipient_count}]`, por `flow` asc (um Flow recriado com a mesma `key` desempata pela ordem de criação), vazio na Direct message. `reason`, `missing` e `recipient_count` são `null` quando não se aplicam.
 - **Delivery**: ganha `flow` (a `key`, ou `null`) e `template` (`{key, version}`, ou `null`).
 - **`GET /deliveries`** ganha o filtro `flow` (a `key`).
 
@@ -339,7 +342,7 @@ Em `internal/ports`, implementados em `internal/providers/postgres/`, com os fak
 - **`Recipients`**: a leitura de vários `external_id` passa a devolver também os `attributes`.
 - **`History`**: Flow runs no `Record`, e o `name` na Publication.
 
-### Migration `<n>_flows.sql` (ticket 1)
+### Migration `008_flows.sql` (ticket 1)
 
 - `flows`: `id` bigint identity PK, `project` (FK para `projects`), `key` text `COLLATE "C"` com `check` do formato, `event` text com `check` do formato, `template_id` (FK para `templates`), `created_at` e `updated_at`. Único (`project`, `key`), e índice (`project`, `event`) para o passo 4 da expansão.
 - `flow_groups`: `flow_id` (FK para `flows`, `ON DELETE CASCADE`), `project`, `group_key` (`COLLATE "C"`), PK (`flow_id`, `group_key`), FK (`project`, `group_key`) para `groups` com `ON DELETE RESTRICT`, e índice (`project`, `group_key`) para a recusa.
@@ -408,7 +411,7 @@ Fora do v2: envio agendado, justiça entre Projects, prioridade estrita ou campo
   - a expansão: `save` antes da linha de `publications`; o `save` que estoura o teto vai para a dead-letter sem linha de `publications`; Event sem Flow dá `ack` só com o `save` e a Publication; um Flow `blocked` não emite e os outros seguem; o lote do `to` na fila normal e as páginas na `bulk`; a deduplicação `to` ∪ Groups com o `to` vencendo; a página exclui os `external_id` do `to`; uma falha ao publicar dá `requeue`; e o Flow run na reexpansão passa de `blocked` a `expanded`, mas não volta;
   - o lote: `flow_deleted` sem leitura de Channel; cada linha da tabela do primeiro toque, inclusive `missing_data` por `recipient.*` e `render_failed`; o Recipient apagado entre a expansão e o lote dá `recipient_not_found`; a Delivery `flow_deleted` guarda a `key` do Flow vinda do lote; uma Delivery adiada pelo bucket não é renderizada; um `render_failed` cancela a reserva dela; uma versão inexistente vai para a dead-letter `invalid`; os `attributes` inline sem `save` mesclados sobre o cadastro (o inline vence na chave que traz, `null` remove só no envio, e o cadastro não muda), um `required` `recipient.attributes.*` atendido só pelo inline, e o Recipient sem `external_id` vendo só o inline; o id da Delivery igual na reexpansão com páginas deslocadas; e os números do `data` saem como `int64`;
   - o `Consumer` com um canal falso: as duas filas consumidas, o rótulo `queue` em cada desfecho, o `retry(postgres)` numa fila pausando as duas, e o `/health` com `consumer` em `failing` quando só uma fila consome;
-  - o `too_large`: um `flow_batch` acima de 1 MiB é aceito, e um Event acima de 1 MiB vai para a dead-letter.
+  - o `too_large`: um `flow_batch` acima de 1 MiB é aceito, e um Event acima de 1 MiB vai para a dead-letter sem decodificar o corpo inteiro; acima de 1 MiB, o `type` é lido como na leitura completa, e um `type` desconhecido dá `unknown_type` com a linha em `rejected_publications`.
 - O teste de integração do adapter Postgres prova que a página da audiência deduplica membros de dois Groups e segue a ordem dos bytes, que um membro acrescentado ao Group entre duas páginas do mesmo snapshot não aparece, que um Group citado por um Flow não é apagado nem numa corrida com o `POST` do Flow, que um Template citado não é apagado, e que a escrita do Flow e a sua linha de `audit_log` entram juntas ou não entram.
 - O teste de integração do adapter RabbitMQ prova que `serve` e `work` declaram a `bulk` com os mesmos argumentos da normal, e que um `reject` na `bulk` volta para a `bulk`.
 - O job `integration` ganha o teste ponta a ponta de Event → Flow → Delivery com o `fake`, com `to` e Group.

@@ -18,7 +18,8 @@ type Groups interface {
 	// after, by key in byte order.
 	ListGroups(ctx context.Context, project, after string, limit int) ([]domain.Group, error)
 	// DeleteGroup removes the Group key of project and its members, with its
-	// audit entry, together or neither, and returns ErrNotFound when there is none.
+	// audit entry, together or neither, and returns ErrNotFound when there is
+	// none, or domain.InUse with the Flows that cite it, writing nothing.
 	DeleteGroup(ctx context.Context, project, key string, audit domain.AuditEntry) error
 	// AddMembers makes the Recipients externalIDs, none repeated, members of the
 	// Group key of project, all or none: it returns ErrNotFound without the
@@ -34,6 +35,12 @@ type Groups interface {
 	// ListMembers returns up to limit external_ids of the members of the Group
 	// key of project that sort after after, in byte order.
 	ListMembers(ctx context.Context, project, key, after string, limit int) ([]string, error)
+	// Audience hands page, in turn, the distinct members of the Groups groups
+	// of project but exclude, by external_id in byte order, up to size at a
+	// time, all read from one snapshot: who joins a Group while the pages go is
+	// not handed, and who leaves still is. An error of page stops it and comes
+	// back as is.
+	Audience(ctx context.Context, project string, groups, exclude []string, size int, page func(externalIDs []string) error) error
 }
 
 // UnknownRecipients: some external_ids of a members call have no Recipient in

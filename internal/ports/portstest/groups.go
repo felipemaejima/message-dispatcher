@@ -16,6 +16,7 @@ type Groups struct {
 	Stored     []domain.Group
 	Members    []Member
 	Recipients *Recipients
+	Flows      *Flows // the Flows that may cite a Group; nil for none
 	Audit      []domain.AuditEntry
 }
 
@@ -55,6 +56,9 @@ func (g *Groups) DeleteGroup(_ context.Context, project, key string, audit domai
 	i := g.index(project, key)
 	if i < 0 {
 		return ports.ErrNotFound
+	}
+	if flows := g.Flows.citing(project, func(f domain.Flow) bool { return slices.Contains(f.Groups, key) }); flows != nil {
+		return domain.InUse{Flows: flows}
 	}
 	g.Stored = slices.Delete(g.Stored, i, i+1)
 	g.Members = slices.DeleteFunc(g.Members, func(m Member) bool { return m.Project == project && m.Group == key })
@@ -131,6 +135,22 @@ func (g *Groups) ListMembers(_ context.Context, project, key, after string, limi
 	}
 	slices.Sort(ids)
 	return ids[:min(limit, len(ids))], nil
+}
+
+func (g *Groups) Audience(_ context.Context, project string, groups, exclude []string, size int, page func([]string) error) error {
+	var ids []string // the snapshot: read whole before the first page
+	for _, m := range g.Members {
+		if m.Project == project && slices.Contains(groups, m.Group) && !slices.Contains(exclude, m.ExternalID) && !slices.Contains(ids, m.ExternalID) {
+			ids = append(ids, m.ExternalID)
+		}
+	}
+	slices.Sort(ids)
+	for chunk := range slices.Chunk(ids, size) {
+		if err := page(chunk); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (g *Groups) index(project, key string) int {

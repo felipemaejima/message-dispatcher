@@ -40,6 +40,15 @@ func (h *History) Publication(_ context.Context, project string, id uuid.UUID, o
 	slices.SortFunc(s.DeliveryCounts, func(x, y domain.DeliveryCount) int {
 		return cmp.Or(cmp.Compare(x.Status, y.Status), cmp.Compare(x.Reason, y.Reason))
 	})
+	s.FlowRuns = []domain.FlowRun{}
+	for _, r := range h.FlowRuns {
+		if r.Project == project && r.PublicationID == id && r.OccurredAt.Equal(p.OccurredAt) {
+			s.FlowRuns = append(s.FlowRuns, r)
+		}
+	}
+	slices.SortFunc(s.FlowRuns, func(x, y domain.FlowRun) int {
+		return cmp.Or(cmp.Compare(x.Flow.Key, y.Flow.Key), cmp.Compare(x.Flow.ID, y.Flow.ID))
+	})
 	return s, nil
 }
 
@@ -90,7 +99,7 @@ func (h *History) ListDeliveries(_ context.Context, f ports.DeliveryFilter, limi
 		if d.Project == f.Project && !d.OccurredAt.Before(f.From) && d.OccurredAt.Before(f.To) && newestFirst(d.Delivery, after) > 0 &&
 			(f.Status == "" || d.Status == f.Status) && (f.Reason == "" || d.Reason == f.Reason) &&
 			(f.Channel == "" || d.Channel == f.Channel) && (f.Recipient == "" || d.RecipientExternalID == f.Recipient) &&
-			(f.Publication == nil || d.PublicationID == *f.Publication) {
+			(f.Publication == nil || d.PublicationID == *f.Publication) && (f.Flow == "" || d.Flow == f.Flow) {
 			d.Attempts = nil
 			out = append(out, d.Delivery)
 		}

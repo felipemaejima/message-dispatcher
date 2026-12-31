@@ -20,6 +20,7 @@ type History struct {
 	Stored       map[uuid.UUID]domain.DeliveryRecord // by Delivery id
 	Attempts     map[AttemptKey]domain.AttemptRecord
 	Rejected     []domain.RejectedPublication
+	FlowRuns     map[uuid.UUID]domain.FlowRun // by id
 	// ReadDeliveries are the Deliveries the API reads, with their Attempts.
 	// Record does not fill it: Stored, by id alone, cannot hold one id at two occurred_at.
 	ReadDeliveries []StoredDelivery
@@ -63,8 +64,18 @@ func (h *History) Record(_ context.Context, batch domain.HistoryBatch) error {
 	if h.Stored == nil {
 		h.Stored, h.Attempts = map[uuid.UUID]domain.DeliveryRecord{}, map[AttemptKey]domain.AttemptRecord{}
 	}
-	if p := batch.Publication; p != nil {
+	if p := batch.Publication; p != nil && !slices.ContainsFunc(h.Publications, func(q domain.PublicationRecord) bool {
+		return q.Project == p.Project && q.ID == p.ID && q.OccurredAt.Equal(p.OccurredAt)
+	}) {
 		h.Publications = append(h.Publications, *p)
+	}
+	if h.FlowRuns == nil {
+		h.FlowRuns = map[uuid.UUID]domain.FlowRun{}
+	}
+	for _, r := range batch.FlowRuns {
+		if old, ok := h.FlowRuns[r.ID]; !ok || old.Status == domain.FlowRunBlocked && r.Status == domain.FlowRunExpanded {
+			h.FlowRuns[r.ID] = r
+		}
 	}
 	for _, d := range batch.Deliveries {
 		if old, ok := h.Stored[d.ID]; ok {

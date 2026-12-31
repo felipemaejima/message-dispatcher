@@ -788,7 +788,8 @@ paths:
         So Project key manage ou admin. Exclusao fisica: os membros saem junto, na mesma
         transacao, e a key fica livre na hora. Grava a linha de auditoria (action delete, before
         {key, created_at}, after null), que nao lista os membros. Group inexistente no Project
-        da chave: 404.
+        da chave: 404. Depois do 404, 409 in-use enquanto algum Flow citar o Group; flows lista
+        as key, em ordem asc, e nada e gravado.
       security:
         - bearer: []
       responses:
@@ -799,6 +800,8 @@ paths:
         "403":
           $ref: "#/components/responses/Problem"
         "404":
+          $ref: "#/components/responses/Problem"
+        "409":
           $ref: "#/components/responses/Problem"
   /groups/{key}/members:
     parameters:
@@ -1070,7 +1073,8 @@ paths:
         fica livre para um Template novo, que continua a numeracao. As versoes continuam legiveis
         em /templates/{key}/versions/{n}. Grava a linha de auditoria (action delete, before
         {key, version} da versao atual, after null) na mesma transacao. Template inexistente ou
-        apagado no Project da chave: 404.
+        apagado no Project da chave: 404. Depois do 404, 409 in-use enquanto algum Flow citar o
+        Template; flows lista as key, em ordem asc, e nada e gravado.
       security:
         - bearer: []
       responses:
@@ -1081,6 +1085,8 @@ paths:
         "403":
           $ref: "#/components/responses/Problem"
         "404":
+          $ref: "#/components/responses/Problem"
+        "409":
           $ref: "#/components/responses/Problem"
   /templates/{key}/versions:
     parameters:
@@ -1140,6 +1146,197 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Template"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+  /flows:
+    post:
+      summary: Cria um Flow no Project da chave
+      description: |
+        So Project key manage ou admin. Um Flow reage a todo Event cujo name e o seu event,
+        enviando o Template a audiencia dos seus Groups. Grava a linha de auditoria (action
+        create, resource_type flow, resource_id a key, after na forma de leitura) na mesma
+        transacao. 400 validation: key ou event fora do pattern (rule pattern), template ausente
+        (rule required), key de Group fora do pattern (groups[i], rule pattern) ou repetida
+        (groups[i], rule unique). 422 invalid-configuration, rule unknown, juntos: template
+        que nao e a key de um Template nao apagado do Project (field template) e Group
+        inexistente no Project (field groups[i]). key que o Project ja tem: 409
+        already-exists, conferido depois do 422; a mesma key em outro Project e aceita. A key
+        e imutavel.
+      security:
+        - bearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [key, event, template]
+              properties:
+                key:
+                  type: string
+                  pattern: "^[a-z0-9-]{1,64}$"
+                event:
+                  type: string
+                  pattern: "^[a-z0-9][a-z0-9._-]{0,127}$"
+                template:
+                  type: string
+                  description: A key de um Template nao apagado do Project
+                groups:
+                  type: [array, "null"]
+                  description: key de Groups do Project, sem repeticao; ausente ou null vale []
+                  items:
+                    type: string
+                    pattern: "^[a-z0-9-]{1,64}$"
+      responses:
+        "201":
+          description: O Flow criado
+          headers:
+            Location:
+              description: /v1/flows/{key}
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Flow"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "409":
+          $ref: "#/components/responses/Problem"
+        "413":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+    get:
+      summary: Lista os Flows do Project da chave, por key
+      description: |
+        So Project key manage ou admin. Ordem por key asc, byte a byte, sem filtro. Um cursor
+        cuja chave nao e uma key valida: 400 validation.
+      security:
+        - bearer: []
+      parameters:
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/cursor"
+      responses:
+        "200":
+          description: Pagina de Flows
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - properties:
+                      data:
+                        items:
+                          $ref: "#/components/schemas/Flow"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+  /flows/{key}:
+    parameters:
+      - name: key
+        in: path
+        required: true
+        description: A key do Flow; fora do pattern responde 404
+        schema:
+          type: string
+    get:
+      summary: Le um Flow do Project da chave
+      description: |
+        So Project key manage ou admin. Flow inexistente no Project da chave, inclusive quando a
+        key existe em outro Project ou esta fora do pattern: 404.
+      security:
+        - bearer: []
+      responses:
+        "200":
+          description: O Flow
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Flow"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+    patch:
+      summary: Altera um Flow do Project da chave
+      description: |
+        So Project key manage ou admin. Um campo omitido, ou null, mantem o atual, e groups enviado
+        substitui a lista inteira. key nao e campo: 400 validation com rule unknown. Se nada
+        muda, responde 200 com o Flow, sem escrita e sem auditoria; senao, updated_at muda e a
+        linha de auditoria (action update, before e after na forma de leitura) entra na mesma
+        transacao. Vale para as expansoes seguintes. Ordem das recusas: 400 validation da forma
+        do corpo (JSON, campo desconhecido); 404 para key do caminho fora do pattern; 400
+        validation das regras (event fora do pattern; groups[i] fora do pattern ou repetida);
+        404 para Flow inexistente no Project da chave; 422 invalid-configuration como no POST.
+      security:
+        - bearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                event:
+                  type: [string, "null"]
+                  pattern: "^[a-z0-9][a-z0-9._-]{0,127}$"
+                  description: null mantem o atual
+                template:
+                  type: [string, "null"]
+                  description: A key de um Template nao apagado do Project; null mantem o atual
+                groups:
+                  type: [array, "null"]
+                  description: Substitui a lista inteira; null mantem a atual
+                  items:
+                    type: string
+                    pattern: "^[a-z0-9-]{1,64}$"
+      responses:
+        "200":
+          description: O Flow alterado, ou o atual se nada mudou
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Flow"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "413":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+    delete:
+      summary: Apaga um Flow do Project da chave
+      description: |
+        So Project key manage ou admin. Exclusao fisica: a key fica livre na hora. E o freio de
+        emergencia: o Flow para de reagir a Events. Grava a linha de auditoria (action delete,
+        before na forma de leitura, after null) na mesma transacao. Flow inexistente no Project
+        da chave: 404.
+      security:
+        - bearer: []
+      responses:
+        "204":
+          description: Apagado
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -1225,6 +1422,103 @@ paths:
       responses:
         "202":
           description: Publicada e confirmada pelo broker
+          headers:
+            Location:
+              description: /v1/publications/{id}?occurred_at=... (URL-escaped)
+              schema:
+                type: string
+            Idempotent-Replayed:
+              description: true no replay de um Idempotency-Key; ausente fora dele
+              schema:
+                type: string
+                enum: ["true"]
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, occurred_at]
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  occurred_at:
+                    type: string
+                    format: date-time
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "409":
+          $ref: "#/components/responses/Problem"
+        "413":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+        "500":
+          $ref: "#/components/responses/Problem"
+  /events:
+    post:
+      summary: Publica um Event no Project da chave
+      description: |
+        So Project key publish ou admin, com as regras de POST /v1/direct-messages: a API
+        carimba version 2, type event, o project da chave, um UUID v4 novo em id e occurred_at
+        (agora, UTC, em microssegundos), valida o objeto carimbado com a mesma funcao do worker
+        e publica exatamente esse objeto na fila normal, com publisher confirms. A API nao
+        resolve Flows nem confere o required dos Templates, porque a fila direta nao passa por
+        ela: um Event sem Flow e aceito e nao gera envio. A resposta nao diz nada sobre os
+        Flows; os Flow runs aparecem no GET do Location depois que o worker expande o Event.
+
+        400 validation, com todos os errors de uma vez: campo desconhecido (inclusive id,
+        occurred_at, version e type), project diferente do da chave (field project, rule eq),
+        name fora de ^[a-z0-9][a-z0-9._-]{0,127}$ (pattern) ou ausente (required), data que nao
+        e objeto (type), data com array ou objeto acima de 1000 elementos ou chaves
+        (too_many_items, com o caminho da primeira violacao: data.items), to acima de 1000
+        Recipients (max), e as regras de Recipient de POST /v1/direct-messages. 413
+        payload-too-large para um body ou um objeto carimbado acima de 1 MiB. 500 internal como
+        em POST /v1/direct-messages.
+
+        Idempotency-Key: o mecanismo de POST /v1/direct-messages, com a impressao digital sobre
+        event, um NUL e os bytes crus do body. O replay republica o mesmo objeto, e o worker
+        reexpande o Event: o save roda de novo, e quem ja recebeu nao recebe de novo.
+      security:
+        - bearer: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: A mesma regra de POST /v1/direct-messages.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name]
+              properties:
+                project:
+                  type: string
+                  description: Opcional; se vier, igual ao Project da chave
+                name:
+                  type: string
+                  pattern: "^[a-z0-9][a-z0-9._-]{0,127}$"
+                  description: O nome do Event, que aciona os Flows com esse event
+                data:
+                  type: object
+                  description: Opcional, padrao {}; os dados que os Templates leem em .data
+                to:
+                  type: array
+                  maxItems: 1000
+                  description: Opcional; os Recipients alem dos membros dos Groups dos Flows. Os attributes inline valem para o envio
+                  items:
+                    $ref: "#/components/schemas/Recipient"
+      responses:
+        "202":
+          description: Publicado e confirmado pelo broker
           headers:
             Location:
               description: /v1/publications/{id}?occurred_at=... (URL-escaped)
@@ -1426,6 +1720,11 @@ paths:
           schema:
             type: string
             format: uuid
+        - name: flow
+          in: query
+          description: A key do Flow que enviou a Delivery
+          schema:
+            type: string
         - $ref: "#/components/parameters/limit"
         - $ref: "#/components/parameters/cursor"
       responses:
@@ -1638,6 +1937,32 @@ components:
           type: string
           pattern: "^[a-z0-9-]{1,64}$"
         created_at:
+          type: string
+          format: date-time
+    Flow:
+      type: object
+      description: Flow do Project, pela key. E tambem o before/after da auditoria.
+      required: [key, event, template, groups, created_at, updated_at]
+      properties:
+        key:
+          type: string
+          pattern: "^[a-z0-9-]{1,64}$"
+        event:
+          type: string
+          pattern: "^[a-z0-9][a-z0-9._-]{0,127}$"
+          description: O name dos Events a que o Flow reage
+        template:
+          type: string
+          description: A key do Template
+        groups:
+          type: array
+          description: As key dos Groups, em ordem asc; [] sem Group
+          items:
+            type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
           type: string
           format: date-time
     MemberList:
@@ -1926,6 +2251,11 @@ components:
           description: So no type in-use; as key dos Templates que citam o recurso, em ordem asc
           items:
             type: string
+        flows:
+          type: array
+          description: So no type in-use; as key dos Flows que citam o recurso, em ordem asc
+          items:
+            type: string
         errors:
           type: array
           description: So nos types validation e invalid-configuration; um erro por campo
@@ -1940,14 +2270,17 @@ components:
                 type: string
     Publication:
       type: object
-      required: [id, type, occurred_at, received_at, recipient_count, delivery_counts]
+      required: [id, type, name, occurred_at, received_at, recipient_count, delivery_counts, flow_runs]
       properties:
         id:
           type: string
           format: uuid
         type:
           type: string
-          enum: [direct_message]
+          enum: [direct_message, event]
+        name:
+          type: [string, "null"]
+          description: O nome do Event; null na Direct message
         occurred_at:
           type: string
           format: date-time
@@ -1957,6 +2290,7 @@ components:
           description: Quando o worker a consumiu
         recipient_count:
           type: integer
+          description: O tamanho do to
         delivery_counts:
           type: array
           description: Quantas Deliveries em cada status e reason, por status e reason; [] sem Delivery
@@ -1970,13 +2304,50 @@ components:
                 type: [string, "null"]
               count:
                 type: integer
+        flow_runs:
+          type: array
+          description: |
+            Um por Flow que o Event acionou, por flow asc (um Flow recriado com a mesma key
+            desempata pela ordem de criacao); [] na Direct message e no Event sem Flow. Na
+            reexpansao, um blocked passa a expanded, e um expanded nao muda.
+          items:
+            type: object
+            required: [flow, template, status, reason, missing, recipient_count]
+            properties:
+              flow:
+                type: string
+                description: A key do Flow
+              template:
+                type: object
+                required: [key, version]
+                description: A versao do Template congelada na expansao
+                properties:
+                  key:
+                    type: string
+                  version:
+                    type: integer
+              status:
+                type: string
+                enum: [expanded, blocked]
+              reason:
+                type: [string, "null"]
+                enum: [missing_data, null]
+                description: missing_data no blocked
+              missing:
+                type: [array, "null"]
+                items:
+                  type: string
+                description: No blocked, os caminhos data.* do required que faltaram no data
+              recipient_count:
+                type: [integer, "null"]
+                description: No expanded, os Recipients emitidos (to e membros dos Groups, sem repeticao)
     DeliveryStatus:
       type: string
       enum: [sending, retrying, sent, failed, skipped]
       description: sent, failed e skipped sao finais
     Delivery:
       type: object
-      required: [id, publication_id, occurred_at, channel, recipient, address, status, reason, created_at, updated_at]
+      required: [id, publication_id, occurred_at, channel, recipient, address, status, reason, flow, template, created_at, updated_at]
       properties:
         id:
           type: string
@@ -2007,7 +2378,21 @@ components:
           $ref: "#/components/schemas/DeliveryStatus"
         reason:
           type: [string, "null"]
-          description: Por que ficou failed ou skipped (channel_not_configured, invalid_content, recipient_not_found, missing_address, attempts_exhausted, provider_rejected)
+          description: |
+            Por que ficou failed ou skipped (channel_not_configured, invalid_content, recipient_not_found, missing_address,
+            attempts_exhausted, provider_rejected; e, nas Deliveries de um Flow, flow_deleted, missing_data e render_failed)
+        flow:
+          type: [string, "null"]
+          description: A key do Flow que enviou a Delivery; null na Direct message
+        template:
+          type: [object, "null"]
+          description: A versao do Template congelada na expansao do Event; null na Direct message
+          required: [key, version]
+          properties:
+            key:
+              type: string
+            version:
+              type: integer
         created_at:
           type: string
           format: date-time

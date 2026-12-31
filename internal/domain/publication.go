@@ -14,25 +14,43 @@ import (
 // MaxPublicationSize is the most a serialized Publication may weigh.
 const MaxPublicationSize = 1 << 20
 
-// MaxRecipients is the most Recipients a Direct message names in to.
+// MaxRecipients is the most Recipients a Publication names in to.
 const MaxRecipients = 1000
 
 // DaysAhead is how far past now occurred_at may be. The history partitions
 // go one day further, for the hour after midnight UTC before the next tick.
 const DaysAhead = 7
 
-// TypeDirectMessage is the type of a Direct message in the envelope.
-const TypeDirectMessage = "direct_message"
+// The types of the envelope the worker handles.
+const (
+	TypeDirectMessage = "direct_message"
+	TypeEvent         = "event"
+	TypeFlowBatch     = "flow_batch" // internal, out of the public contract (docs/specs/flows.md#flow_batch)
+)
 
-// DirectMessage is a Publication of type direct_message as read: the same
-// content for every Recipient, by Channel name. OccurredAt is in UTC,
+// Envelope is what every Publication carries, as read. OccurredAt is in UTC,
 // truncated to microseconds, as Postgres keeps it.
-type DirectMessage struct {
+type Envelope struct {
 	Project    string
 	ID         uuid.UUID
 	OccurredAt time.Time
-	Content    map[string]map[string]any // opaque per Channel, held against its Provider by the worker
-	To         []Recipient
+}
+
+// DirectMessage is a Publication of type direct_message as read: the same
+// content for every Recipient, by Channel name.
+type DirectMessage struct {
+	Envelope
+	Content map[string]map[string]any // opaque per Channel, held against its Provider by the worker
+	To      []Recipient
+}
+
+// Event is a Publication of type event as read: the Flows of Name react to it
+// (docs/specs/flows.md#event).
+type Event struct {
+	Envelope
+	Name string
+	Data map[string]any // {} when absent; numbers stay json.Number, every digit kept
+	To   []Recipient    // 0 to MaxRecipients
 }
 
 // Recipient is who a Delivery goes to. With Save, its Addresses and Attributes
@@ -70,6 +88,15 @@ func (r Recipient) Identity(position int) string {
 	return fmt.Sprintf("p:%d", position)
 }
 
+// Queue is where a message goes on the broker; the adapter maps it to its own
+// name. The value is also the queue label of the Consumer metrics.
+type Queue string
+
+const (
+	QueueDefault Queue = "default" // Direct messages, Events and whoever publishes straight to the broker
+	QueueBulk    Queue = "bulk"    // the bulky, consumed in parallel without priority (ADR 0004)
+)
+
 // Reason is why a Publication goes to the dead-letter: the same value in the
 // x-dispatcher-reason header, in rejected_publications and in metrics.
 type Reason string
@@ -99,16 +126,55 @@ func (r *Rejection) Error() string {
 // API, and validates its structure. On a *Rejection it still returns the
 // project and id it could read, for the log. Unknown fields are ignored.
 func ParseDirectMessage(body []byte) (DirectMessage, error) {
+	return parseAs(body, TypeDirectMessage, func(e Envelope) DirectMessage { return DirectMessage{Envelope: e} })
+}
+
+// ParseEvent is ParseDirectMessage for an Event.
+func ParseEvent(body []byte) (Event, error) {
+	return parseAs(body, TypeEvent, func(e Envelope) Event { return Event{Envelope: e} })
+}
+
+// parseAs is parseBody of body as typ, read as T, or, refused before its type
+// was known, the Envelope it could read in a T.
+func parseAs[T any](body []byte, typ string, wrap func(Envelope) T) (T, error) {
+	p, err := parseBody(body, typ)
+	switch p := p.(type) {
+	case T:
+		return p, err
+	case Envelope:
+		return wrap(p), err
+	}
+	var zero T
+	return zero, err
+}
+
+// ParsePublication reads a body off the queue by its type: a DirectMessage, an
+// Event or a FlowBatch, or, refused before its type was known, the Envelope it
+// could read.
+func ParsePublication(body []byte) (any, error) {
+	return parseBody(body, TypeDirectMessage, TypeEvent, TypeFlowBatch)
+}
+
+// parseBody reads body as a Publication of one of types and validates its
+// structure: the envelope, then the fields of its type. A Direct message or an
+// Event over MaxPublicationSize is too_large, read without its envelope nor
+// the rest of its fields; a flow_batch has no cap
+// (docs/specs/flows.md#too_large-por-tipo).
+func parseBody(body []byte, types ...string) (any, error) {
 	if len(body) > MaxPublicationSize {
-		return DirectMessage{}, &Rejection{Reason: ReasonTooLarge}
+		var top map[string]json.RawMessage // the fields left raw: only the type is decoded
+		var typ string
+		if json.Unmarshal(body, &top) == nil && json.Unmarshal(top["type"], &typ) == nil && (typ == TypeDirectMessage || typ == TypeEvent) {
+			return Envelope{}, &Rejection{Reason: ReasonTooLarge}
+		}
 	}
 	var raw map[string]any
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()                                                                          // attributes go to the registry with every digit
 	if err := dec.Decode(&raw); err != nil || raw == nil || dec.Decode(new(any)) != io.EOF { // EOF: nothing after the object
-		return DirectMessage{}, &Rejection{Reason: ReasonMalformed}
+		return Envelope{}, &Rejection{Reason: ReasonMalformed}
 	}
-	var m DirectMessage
+	var e Envelope
 	var errs FieldErrors
 	broken := func(field, rule string) { errs = append(errs, FieldError{Field: field, Rule: rule}) }
 	switch p, ok := raw["project"].(string); {
@@ -119,7 +185,7 @@ func ParseDirectMessage(body []byte) (DirectMessage, error) {
 	case !ValidSlug(p):
 		broken("project", "pattern")
 	default:
-		m.Project = p
+		e.Project = p
 	}
 	switch id, ok := raw["id"].(string); {
 	case raw["id"] == nil:
@@ -129,15 +195,16 @@ func ParseDirectMessage(body []byte) (DirectMessage, error) {
 	default:
 		var err error
 		// The nil UUID stands for "no id" in rejected_publications, so it is no id here either.
-		if m.ID, err = uuid.Parse(id); err != nil || m.ID == (uuid.UUID{}) {
+		if e.ID, err = uuid.Parse(id); err != nil || e.ID == (uuid.UUID{}) {
 			broken("id", "uuid")
 		}
 	}
 	if v, _ := raw["version"].(json.Number); !isTwo(v) {
-		return m, &Rejection{Reason: ReasonUnsupportedVersion}
+		return e, &Rejection{Reason: ReasonUnsupportedVersion}
 	}
-	if raw["type"] != TypeDirectMessage {
-		return m, &Rejection{Reason: ReasonUnknownType}
+	typ, _ := raw["type"].(string)
+	if !slices.Contains(types, typ) {
+		return e, &Rejection{Reason: ReasonUnknownType}
 	}
 	switch at, ok := raw["occurred_at"].(string); {
 	case raw["occurred_at"] == nil:
@@ -149,14 +216,73 @@ func ParseDirectMessage(body []byte) (DirectMessage, error) {
 		if err != nil {
 			broken("occurred_at", "rfc3339")
 		}
-		m.OccurredAt = t.UTC().Truncate(time.Microsecond)
+		e.OccurredAt = t.UTC().Truncate(time.Microsecond)
 	}
-	m.Content, errs = readContent(raw["content"], errs)
-	m.To, errs = readRecipients(raw["to"], errs)
+	var p any
+	switch typ {
+	case TypeDirectMessage:
+		m := DirectMessage{Envelope: e}
+		m.Content, errs = readContent(raw["content"], errs)
+		m.To, errs = readRecipients(raw["to"], "to", 1, errs)
+		p = m
+	case TypeEvent:
+		ev := Event{Envelope: e}
+		ev.Name, errs = readEventName(raw["name"], errs)
+		ev.Data, errs = readData(raw["data"], errs)
+		if raw["to"] != nil {
+			ev.To, errs = readRecipients(raw["to"], "to", 0, errs)
+		}
+		p = ev
+	case TypeFlowBatch:
+		b := FlowBatch{Envelope: e}
+		b.Name, errs = readEventName(raw["name"], errs)
+		b.Data, errs = readData(raw["data"], errs)
+		flow, _ := raw["flow"].(map[string]any)
+		b.Flow.ID, errs = readInt(flow["id"], "flow.id", 1, errs)
+		if b.Flow.Key, _ = flow["key"].(string); !ValidSlug(b.Flow.Key) {
+			errs = append(errs, FieldError{Field: "flow.key", Rule: "pattern"})
+		}
+		template, _ := raw["template"].(map[string]any)
+		if b.Template.Key, _ = template["key"].(string); !ValidSlug(b.Template.Key) {
+			errs = append(errs, FieldError{Field: "template.key", Rule: "pattern"})
+		}
+		var version, page int64
+		version, errs = readInt(template["version"], "template.version", 1, errs)
+		page, errs = readInt(raw["page"], "page", 0, errs)
+		b.Template.Version, b.Page = int(version), int(page)
+		b.Recipients, errs = readRecipients(raw["recipients"], "recipients", 1, errs)
+		p = b
+	}
 	if errs != nil {
-		return m, &Rejection{Reason: ReasonInvalid, Errors: errs}
+		return p, &Rejection{Reason: ReasonInvalid, Errors: errs}
 	}
-	return m, nil
+	return p, nil
+}
+
+func readEventName(v any, errs FieldErrors) (string, FieldErrors) {
+	name, ok := v.(string)
+	switch {
+	case v == nil:
+		return "", append(errs, FieldError{Field: "name", Rule: "required"})
+	case !ok:
+		return "", append(errs, FieldError{Field: "name", Rule: "type"})
+	case !ValidEventName(name):
+		return "", append(errs, FieldError{Field: "name", Rule: "pattern"})
+	}
+	return name, errs
+}
+
+// readData is the data of an Event: an object, {} when absent, within
+// CheckItemLimit.
+func readData(v any, errs FieldErrors) (map[string]any, FieldErrors) {
+	if v == nil {
+		return map[string]any{}, errs
+	}
+	data, ok := v.(map[string]any)
+	if !ok {
+		return nil, append(errs, FieldError{Field: "data", Rule: "type"})
+	}
+	return data, append(errs, CheckItemLimit(data, "data")...)
 }
 
 func readContent(v any, errs FieldErrors) (map[string]map[string]any, FieldErrors) {
@@ -183,22 +309,39 @@ func readContent(v any, errs FieldErrors) (map[string]map[string]any, FieldError
 	return content, errs
 }
 
-func readRecipients(v any, errs FieldErrors) ([]Recipient, FieldErrors) {
+// readInt is v as an integer of at least least, at field.
+func readInt(v any, field string, least int64, errs FieldErrors) (int64, FieldErrors) {
+	n, ok := v.(json.Number)
+	i, err := n.Int64()
+	switch {
+	case v == nil:
+		return 0, append(errs, FieldError{Field: field, Rule: "required"})
+	case !ok || err != nil:
+		return 0, append(errs, FieldError{Field: field, Rule: "type"})
+	case i < least:
+		return 0, append(errs, FieldError{Field: field, Rule: "min"})
+	}
+	return i, errs
+}
+
+// readRecipients is the list at field of at least least and at most
+// MaxRecipients Recipients, by the rules of the Direct message's to.
+func readRecipients(v any, field string, least int, errs FieldErrors) ([]Recipient, FieldErrors) {
 	list, ok := v.([]any)
 	switch {
 	case v == nil:
-		return nil, append(errs, FieldError{Field: "to", Rule: "required"})
+		return nil, append(errs, FieldError{Field: field, Rule: "required"})
 	case !ok:
-		return nil, append(errs, FieldError{Field: "to", Rule: "type"})
-	case len(list) == 0:
-		return nil, append(errs, FieldError{Field: "to", Rule: "min"})
+		return nil, append(errs, FieldError{Field: field, Rule: "type"})
+	case len(list) < least:
+		return nil, append(errs, FieldError{Field: field, Rule: "min"})
 	case len(list) > MaxRecipients:
-		return nil, append(errs, FieldError{Field: "to", Rule: "max"})
+		return nil, append(errs, FieldError{Field: field, Rule: "max"})
 	}
 	to := make([]Recipient, len(list))
 	seen := map[string]bool{}
 	for i, item := range list {
-		at := fmt.Sprintf("to[%d]", i)
+		at := fmt.Sprintf("%s[%d]", field, i)
 		broken := func(field, rule string) { errs = append(errs, FieldError{Field: at + field, Rule: rule}) }
 		obj, ok := item.(map[string]any)
 		if !ok {

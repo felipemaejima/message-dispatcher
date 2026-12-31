@@ -54,18 +54,22 @@ func (h *History) Record(ctx context.Context, batch domain.HistoryBatch) error {
 	start := time.Now()
 	var changed []changedDelivery
 	var done []doneAttempt
+	var runs []changedFlowRun
 	err := pgx.BeginFunc(ctx, h.pool, func(tx pgx.Tx) (err error) {
 		if p := batch.Publication; p != nil {
-			if _, err := tx.Exec(ctx, `INSERT INTO publications (project, id, occurred_at, type, recipient_count, received_at)
-				VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING`,
-				p.Project, pgUUID(p.ID), p.OccurredAt, p.Type, p.RecipientCount, p.ReceivedAt); err != nil {
+			if _, err := tx.Exec(ctx, `INSERT INTO publications (project, id, occurred_at, type, name, recipient_count, received_at)
+				VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING`,
+				p.Project, pgUUID(p.ID), p.OccurredAt, p.Type, text(p.Name), p.RecipientCount, p.ReceivedAt); err != nil {
 				return err
 			}
 		}
 		if changed, err = recordDeliveries(ctx, tx, batch.Deliveries); err != nil {
 			return err
 		}
-		done, err = recordAttempts(ctx, tx, batch.Attempts)
+		if done, err = recordAttempts(ctx, tx, batch.Attempts); err != nil {
+			return err
+		}
+		runs, err = recordFlowRuns(ctx, tx, batch.FlowRuns)
 		return err
 	})
 	if err != nil {
@@ -74,7 +78,68 @@ func (h *History) Record(ctx context.Context, batch domain.HistoryBatch) error {
 	historyWrite.Observe(time.Since(start).Seconds())
 	historyBatchSize.Observe(float64(len(batch.Deliveries)))
 	observe(batch, changed, done)
+	for _, r := range runs {
+		flowRunsTotal.WithLabelValues(r.project, r.status).Inc()
+	}
 	return nil
+}
+
+// changedFlowRun is a Flow run a Record created or moved from blocked to expanded.
+type changedFlowRun struct{ project, status string }
+
+// recordFlowRuns inserts the Flow runs or moves a blocked one to expanded,
+// with the version and count of the new; an expanded one never changes. It
+// returns the ones it created or moved.
+func recordFlowRuns(ctx context.Context, tx pgx.Tx, rs []domain.FlowRun) ([]changedFlowRun, error) {
+	if len(rs) == 0 {
+		return nil, nil
+	}
+	n := len(rs)
+	ids, publications := make([]pgtype.UUID, n), make([]pgtype.UUID, n)
+	occurred, at := make([]time.Time, n), make([]time.Time, n)
+	projects, flowKeys, templateKeys, statuses := make([]string, n), make([]string, n), make([]string, n), make([]string, n)
+	flowIDs := make([]int64, n)
+	versions := make([]int32, n)
+	reasons, joined, counts := make([]pgtype.Text, n), make([]pgtype.Text, n), make([]pgtype.Int4, n)
+	for i, r := range rs {
+		ids[i], occurred[i], projects[i], publications[i] = pgUUID(r.ID), r.OccurredAt, r.Project, pgUUID(r.PublicationID)
+		flowIDs[i], flowKeys[i], templateKeys[i], versions[i] = r.Flow.ID, r.Flow.Key, r.Template.Key, int32(r.Template.Version)
+		statuses[i], reasons[i], at[i] = string(r.Status), text(r.Reason), r.At
+		if r.Status == domain.FlowRunExpanded {
+			counts[i] = pgtype.Int4{Int32: int32(r.RecipientCount), Valid: true}
+		}
+		// The paths go as a JSON array each: unnest of a text[][] would flatten them.
+		if r.Missing != nil {
+			b, err := json.Marshal(r.Missing)
+			if err != nil {
+				return nil, err
+			}
+			joined[i] = pgtype.Text{String: string(b), Valid: true}
+		}
+	}
+	// pgx surfaces the query's error through ForEachRow.
+	rows, _ := tx.Query(ctx, `INSERT INTO flow_runs (id, occurred_at, project, publication_id, flow_id, flow_key, template_key,
+			template_version, status, reason, missing, recipient_count, created_at, updated_at)
+		SELECT id, occurred_at, project, publication_id, flow_id, flow_key, template_key, template_version, status, reason,
+			CASE WHEN missing IS NOT NULL THEN
+				array(SELECT p FROM jsonb_array_elements_text(missing::jsonb) WITH ORDINALITY AS m (p, i) ORDER BY i) END, recipient_count, at, at
+		FROM unnest($1::uuid[], $2::timestamptz[], $3::text[], $4::uuid[], $5::bigint[], $6::text[], $7::text[], $8::int[],
+			$9::text[], $10::text[], $11::text[], $12::int[], $13::timestamptz[])
+			AS r (id, occurred_at, project, publication_id, flow_id, flow_key, template_key, template_version, status, reason,
+				missing, recipient_count, at)
+		ON CONFLICT (id, occurred_at) DO UPDATE SET template_key = excluded.template_key, template_version = excluded.template_version,
+			status = excluded.status, reason = excluded.reason, missing = excluded.missing, recipient_count = excluded.recipient_count,
+			updated_at = excluded.updated_at
+		WHERE flow_runs.status = 'blocked' AND excluded.status = 'expanded'
+		RETURNING project, status`,
+		ids, occurred, projects, publications, flowIDs, flowKeys, templateKeys, versions, statuses, reasons, joined, counts, at)
+	var out []changedFlowRun
+	var c changedFlowRun
+	_, err := pgx.ForEachRow(rows, []any{&c.project, &c.status}, func() error {
+		out = append(out, c)
+		return nil
+	})
+	return out, err
 }
 
 // The history's metrics (docs/specs/telemetry.md#histórico), counted after the
@@ -107,6 +172,10 @@ var (
 		Name: "dispatcher_history_write_seconds",
 		Help: "Duration of the transaction of each Record of the history.",
 	})
+	flowRunsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "dispatcher_flow_runs_total",
+		Help: "Flow runs that were created or moved from blocked to expanded, by status.",
+	}, []string{"project", "status"})
 )
 
 // changedDelivery is a Delivery a Record created or moved to another status.
@@ -166,23 +235,31 @@ func recordDeliveries(ctx context.Context, tx pgx.Tx, ds []domain.DeliveryRecord
 	projects, channels, statuses := make([]string, n), make([]string, n), make([]string, n)
 	externalIDs, addresses, reasons := make([]pgtype.Text, n), make([]pgtype.Text, n), make([]pgtype.Text, n)
 	counts := make([]int32, n)
+	flowIDs, flowKeys, templateKeys, versions := make([]pgtype.Int8, n), make([]pgtype.Text, n), make([]pgtype.Text, n), make([]pgtype.Int4, n)
 	for i, d := range ds {
 		ids[i], occurred[i], projects[i], publications[i], channels[i] = pgUUID(d.ID), d.OccurredAt, d.Project, pgUUID(d.PublicationID), d.Channel
 		externalIDs[i], addresses[i], statuses[i], reasons[i] = text(d.RecipientExternalID), text(d.Address), string(d.Status), text(string(d.Reason))
 		counts[i], at[i] = int32(d.AttemptCount), d.At
+		if d.Flow.ID != 0 { // a flow_batch's: NULL in a Direct message
+			flowIDs[i], flowKeys[i] = pgtype.Int8{Int64: d.Flow.ID, Valid: true}, text(d.Flow.Key)
+			templateKeys[i], versions[i] = text(d.Template.Key), pgtype.Int4{Int32: int32(d.Template.Version), Valid: true}
+		}
 	}
-	// pgx surfaces the query's error through ForEachRow.
+	// pgx surfaces the query's error through ForEachRow. The Flow and the
+	// Template never change on a conflict: the same id is the same lot's.
 	rows, _ := tx.Query(ctx, `INSERT INTO deliveries (id, occurred_at, project, publication_id, channel, recipient_external_id,
-			address, status, reason, attempt_count, created_at, updated_at)
-		SELECT id, occurred_at, project, publication_id, channel, recipient_external_id, address, status, reason, attempt_count, at, at
+			address, status, reason, attempt_count, flow_id, flow_key, template_key, template_version, created_at, updated_at)
+		SELECT id, occurred_at, project, publication_id, channel, recipient_external_id, address, status, reason, attempt_count,
+			flow_id, flow_key, template_key, template_version, at, at
 		FROM unnest($1::uuid[], $2::timestamptz[], $3::text[], $4::uuid[], $5::text[], $6::text[], $7::text[], $8::text[],
-			$9::text[], $10::int[], $11::timestamptz[])
-			AS d (id, occurred_at, project, publication_id, channel, recipient_external_id, address, status, reason, attempt_count, at)
+			$9::text[], $10::int[], $11::timestamptz[], $12::bigint[], $13::text[], $14::text[], $15::int[])
+			AS d (id, occurred_at, project, publication_id, channel, recipient_external_id, address, status, reason, attempt_count, at,
+				flow_id, flow_key, template_key, template_version)
 		ON CONFLICT (id, occurred_at) DO UPDATE SET status = excluded.status, reason = excluded.reason,
 			attempt_count = excluded.attempt_count, address = coalesce(excluded.address, deliveries.address), updated_at = excluded.updated_at
 		WHERE deliveries.status NOT IN ('sent', 'failed', 'skipped')
 		RETURNING new.id, new.occurred_at, old.status, new.status, new.reason`,
-		ids, occurred, projects, publications, channels, externalIDs, addresses, statuses, reasons, counts, at)
+		ids, occurred, projects, publications, channels, externalIDs, addresses, statuses, reasons, counts, at, flowIDs, flowKeys, templateKeys, versions)
 	var changed []changedDelivery
 	var c changedDelivery
 	var id pgtype.UUID
@@ -302,7 +379,7 @@ func (h *History) RejectedPublications(ctx context.Context, f ports.RejectedFilt
 const partitionsLock = 0x6d64_7061_7274 // "mdpart"
 
 // historyTables are the partitioned tables of the history.
-var historyTables = []string{"publications", "deliveries", "attempts", "rejected_publications"}
+var historyTables = []string{"publications", "deliveries", "attempts", "rejected_publications", "flow_runs"}
 
 // ErrCreateGaveUp and ErrDropGaveUp are the partition job stopping, for a lock
 // held past the 5 s lock_timeout; the next run tries again. A creation that

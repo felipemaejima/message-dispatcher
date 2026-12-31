@@ -56,3 +56,13 @@ FROM group_members
 WHERE project = sqlc.arg(project) AND group_key = sqlc.arg(group_key) AND external_id > sqlc.arg(after)
 ORDER BY external_id
 LIMIT sqlc.arg(max_rows);
+
+-- name: AudiencePage :many
+-- The distinct members of the Groups, but those of exclude, after after, by
+-- the primary key: external_id is COLLATE "C".
+SELECT DISTINCT external_id
+FROM group_members
+WHERE project = sqlc.arg(project) AND group_key = ANY(sqlc.arg(group_keys)::text[]) AND external_id > sqlc.arg(after)
+  AND external_id <> ALL(sqlc.arg(exclude)::text[])
+ORDER BY external_id
+LIMIT sqlc.arg(max_rows);

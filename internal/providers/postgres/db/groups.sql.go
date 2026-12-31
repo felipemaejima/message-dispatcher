@@ -45,6 +45,51 @@ func (q *Queries) AddMembers(ctx context.Context, arg AddMembersParams) ([]strin
 	return items, nil
 }
 
+const audiencePage = `-- name: AudiencePage :many
+SELECT DISTINCT external_id
+FROM group_members
+WHERE project = $1 AND group_key = ANY($2::text[]) AND external_id > $3
+  AND external_id <> ALL($4::text[])
+ORDER BY external_id
+LIMIT $5
+`
+
+type AudiencePageParams struct {
+	Project   string
+	GroupKeys []string
+	After     string
+	Exclude   []string
+	MaxRows   int32
+}
+
+// The distinct members of the Groups, but those of exclude, after after, by
+// the primary key: external_id is COLLATE "C".
+func (q *Queries) AudiencePage(ctx context.Context, arg AudiencePageParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, audiencePage,
+		arg.Project,
+		arg.GroupKeys,
+		arg.After,
+		arg.Exclude,
+		arg.MaxRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var external_id string
+		if err := rows.Scan(&external_id); err != nil {
+			return nil, err
+		}
+		items = append(items, external_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const createGroup = `-- name: CreateGroup :exec
 INSERT INTO groups (project, key, created_at)
 VALUES ($1, $2, $3)

@@ -54,19 +54,23 @@ message-dispatcher/
 │   ├── application/
 │   │   ├── channel_cache.go                # Cache de Channels do worker: 30 s por réplica, uma query por miss, bucket e semáforo
 │   │   ├── channels.go                     # Cria, altera e apaga (com a linha de auditoria), lê e lista os Channels
-│   │   ├── direct_messages.go              # Handler da Direct message no worker: Deliveries, envio e histórico
+│   │   ├── direct_messages.go              # Handler da Direct message no worker: Deliveries, envio e histórico; despacho por type
+│   │   ├── events.go                       # Handler do Event no worker: save, Publication, Flows, lotes e Flow runs
+│   │   ├── flow_batches.go                 # Handler do lote de um Flow no worker: Flow, versão, Recipients, renderização e envio
+│   │   ├── flows.go                        # Cria, altera e apaga (com a linha de auditoria), lê e lista os Flows
 │   │   ├── groups.go                       # Cria e apaga Groups, adiciona e remove membros em lote (com a linha de auditoria), lê e lista
 │   │   ├── instance_keys.go                # Cria, lista e revoga Instance keys
 │   │   ├── project_keys.go                 # Emite, lista e revoga Project keys (com a linha de auditoria)
 │   │   ├── projects.go                     # Cria (com a linha de auditoria) e lista os Projects
 │   │   ├── recipients.go                   # Cadastra, altera por Merge Patch e apaga (com a linha de auditoria), lê e lista os Recipients
-│   │   ├── template_cache.go               # Cache de versões compiladas, por Channel e Provider (sem chamador até os Flows)
+│   │   ├── template_cache.go               # Cache de versões compiladas, por Channel e Provider, que o handler do lote usa
 │   │   └── templates.go                    # Cria, versiona e apaga (soft delete) os Templates, compilando cada conteúdo
 │   ├── domain/
 │   │   ├── audit.go                        # Entrada e item da auditoria, e o ator de uma escrita
 │   │   ├── channel.go                      # Channel e as regras de name e address_label
 │   │   ├── delivery.go                     # Id da Delivery (UUID v5), status, motivos, Attempt, desfecho e erro do Provider
-│   │   ├── field_errors.go                 # Erros de entrada por campo e a configuração que o Provider recusa
+│   │   ├── field_errors.go                 # Erros de entrada por campo, a configuração recusada e o recurso em uso
+│   │   ├── flow.go                         # Flow, o PATCH dele e a regra do nome de um Event
 │   │   ├── group.go                        # Group, o teto de membros por chamada e os membros que a auditoria guarda
 │   │   ├── history.go                      # Publication com as contagens e Delivery, como a API as lê
 │   │   ├── key.go                          # Formato, hash, prefix e escopo das chaves
@@ -79,6 +83,7 @@ message-dispatcher/
 │   │   ├── audit_log.go                    # Interface: leitura da auditoria
 │   │   ├── channels.go                     # Interface: persistência dos Channels
 │   │   ├── consumer.go                     # Interface: consumo da fila, com o desfecho por mensagem
+│   │   ├── flows.go                        # Interface: persistência dos Flows, com o Template e os Groups travados
 │   │   ├── groups.go                       # Interface: persistência dos Groups e dos membros, e os external_ids sem Recipient
 │   │   ├── history.go                      # Interfaces: gravação e leitura do histórico, e o id ambíguo
 │   │   ├── keys.go                         # Interface: persistência das chaves
@@ -106,6 +111,7 @@ message-dispatcher/
 │           ├── audit.go                    # Escrita + linha de audit_log numa transação; leitura da auditoria
 │           ├── channels.go                 # Implementação do port de Channels e a rotação das credenciais
 │           ├── credentials.go              # Cifragem AES-256-GCM das credenciais de Channel
+│           ├── flows.go                    # Implementação do port de Flows, com o Template e os Groups sob key share
 │           ├── groups.go                   # Implementação do port de Groups, com os membros sob o lock do Group e dos Recipients
 │           ├── history.go                  # Implementação do port do histórico e o job de partições e retenção
 │           ├── history_reader.go           # Leituras do histórico: por id e a listagem por período
@@ -185,10 +191,21 @@ O `make up` empilha `compose.yml` e `compose.dev.yml`, constrói a imagem do fon
 espera o Postgres, o RabbitMQ, a `api` e o `worker` `healthy` e o `migrate` concluído (ver [Telemetria](#telemetria)).
 Mudou código, rode de novo: não há hot reload.
 
-O `serve` e o `work` declaram a topologia ao subir: a fila `MESSAGES_QUEUE` e a
-`<MESSAGES_QUEUE>.dead`, as duas quorum queues. O `work` cria antes as partições do histórico e
-fica aguardando mensagens. Para publicar, veja [Direct messages](#direct-messages). `make logs`
+O `serve` e o `work` declaram a topologia ao subir: a fila `MESSAGES_QUEUE`, a
+`<MESSAGES_QUEUE>.bulk`, com os mesmos argumentos, e a `<MESSAGES_QUEUE>.dead`, a dead-letter
+das duas, todas quorum queues. O `work` cria antes as partições do histórico e fica aguardando
+mensagens nas duas filas. Para publicar, veja [Events](#events) e [Direct messages](#direct-messages). `make logs`
 mostra o `worker` consumindo.
+
+**Duas filas, sem prioridade** ([ADR 0004](docs/adr/0004-application-owned-retry.md)): o
+volumoso anda na `bulk`, para que uma Direct message urgente não espere atrás dos
+lotes de um Group grande. Vão para a `bulk` os lotes de páginas de Group de um Flow (ver
+[Events](#events)); o Event, o lote do `to` dele, a Direct message e quem publica direto no
+broker ficam na normal. Ninguém escolhe a fila: não há campo na API nem no payload. O `work` consome as duas
+em paralelo, cada uma com o seu `prefetch` (400), então uma réplica segura até 800 mensagens;
+com uma fila vazia, a outra fica com toda a capacidade. Retry e adiamento valem por fila: a
+mensagem devolvida volta para a fila de onde veio, com o atraso dela, e a dead-letter é uma só.
+Uma pane de Postgres numa fila pausa as duas. A profundidade de cada uma está em [Backlog e poison](#backlog-e-poison).
 
 O binário tem um subcomando por papel (`dispatcher serve`, `dispatcher work`,
 `dispatcher migrate`, `dispatcher instance-key`, `dispatcher rotate-credentials`, `dispatcher healthcheck`); sem subcomando, imprime o uso e sai com 2. A config vem só do ambiente: faltando variável
@@ -509,7 +526,9 @@ A criação responde 201 com `Location: /v1/groups/{key}`; a leitura, a listagem
 trazem `{key, created_at}`, sem contagem de membros. `key` fora da regra responde 400
 `validation`, e `key` repetida no Project, 409 `already-exists` (a mesma em outro Project é
 aceita). Group de outro Project, ou `key` fora da regra no caminho, responde 404. O `DELETE`
-responde 204, leva os membros junto e deixa a `key` livre na hora.
+responde 204, leva os membros junto e deixa a `key` livre na hora; enquanto algum
+[Flow](#flows) citar o Group, responde 409 `in-use`, com a extensão `flows` listando as `key`
+desses Flows, e nada é apagado.
 
 Os **membros vão em lote**, `{"external_ids": [...]}`, de 1 a 1.000 por chamada, cada um na
 regra do `external_id`, sem repetição (senão, 400 `validation`). A chamada é **tudo ou nada**:
@@ -524,8 +543,7 @@ auditoria só (`add_members` com `after` `{"external_ids": [...]}` dos que entra
 
 ### Templates
 
-Um **Template** é o conteúdo cadastrado que um Flow envia (Flows chegam numa spec futura; até
-lá o Template só é cadastrado). Ele traz um conteúdo para cada Channel do Project que declara,
+Um **Template** é o conteúdo cadastrado que um [Flow](#flows) envia. Ele traz um conteúdo para cada Channel do Project que declara,
 e cada conteúdo tem os campos que o Provider do Channel lista em `content` no
 `GET /v1/providers` (no fake e no Resend, `subject` e `html` obrigatórios e `text`
 opcional). Cada campo é a fonte de um template Go. Com uma Project key `manage` ou `admin`
@@ -554,7 +572,8 @@ curl -X DELETE -H "Authorization: Bearer $project_key" localhost:8080/v1/templat
 - **Soft delete**: o `DELETE` responde 204, e o Template some da leitura, do `PUT`, da
   listagem e de `/versions`; a `key` fica livre na hora. As versões nunca são apagadas:
   `/versions/{n}` lê qualquer versão que já existiu sob a `key`, inclusive de um Template
-  apagado.
+  apagado. Enquanto algum [Flow](#flows) citar o Template, o `DELETE` responde 409 `in-use`,
+  com a extensão `flows` listando as `key` desses Flows, e nada muda.
 - **`required`**: lista opcional de caminhos que a versão exige nos dados (`data.<k>`,
   `data.a.b`, `recipient.external_id`, `recipient.attributes.<k>`,
   `recipient.addresses.<rótulo>`), até 1.000. A API só confere a forma, não os dados (ver
@@ -586,8 +605,7 @@ caminho do campo. Todo template roda com `missingkey=error`. Para um valor opcio
 
 #### Dados e envio
 
-O que segue vale quando os Flows enviarem por um Template (spec futura); a renderização já
-existe e é provada pelos testes unitários. Um template enxerga só:
+Um Flow envia o Template no lote do Event (ver [Events](#events)), e um template enxerga só:
 
 ```json
 {"data": {…},
@@ -596,7 +614,11 @@ existe e é provada pelos testes unitários. Um template enxerga só:
 
 - **`.data`**: o `data` do Event, inteiro.
 - **`.recipient.attributes`** e **`.recipient.addresses`** (por rótulo,
-  `{{.recipient.addresses.email}}`): sempre presentes, mesmo vazios.
+  `{{.recipient.addresses.email}}`): sempre presentes, mesmo vazios. Os Addresses são os do
+  cadastro com os inline do `to` por cima, no rótulo que trazem. Os `attributes` são os do
+  cadastro com os inline do `to` mesclados por cima (Merge Patch: o inline vence na chave que
+  traz, e um `null` a remove), só neste envio, sem `save`: o cadastro não muda. Um membro de Group
+  vê o cadastro; um Recipient sem `external_id`, ou não cadastrado, vê só o inline.
   **`.recipient.external_id`**: só quando o Recipient tem um.
 - **Números**: um inteiro que cabe em `int64` chega como inteiro (`{{.data.id}}` com `1234567`
   sai `1234567`, `{{if .data.zero}}` com `0` é falso, `{{eq .data.n 3}}` funciona), e o resto
@@ -612,7 +634,8 @@ existe e é provada pelos testes unitários. Um template enxerga só:
 - **`required` no envio**: falta um caminho quando um segmento não existe, quando o valor é
   `null` ou quando um segmento do meio não é objeto; uma string vazia conta como presente. Se
   falta um caminho `data.*`, o Flow não envia nada e o seu run fica `blocked`; se falta um
-  `recipient.*`, só a Delivery daquele Recipient fica `skipped` com `missing_data`.
+  `recipient.*`, conferido sobre os `attributes` já mesclados, só a Delivery daquele Recipient
+  fica `skipped` com `missing_data`.
 - O worker compila cada versão uma vez por Channel e Provider e guarda o resultado em
   memória: um Channel repontado para outro Provider recompila e confere o conteúdo de novo.
 
@@ -630,6 +653,128 @@ condição com `{{…}}` não é tampa.
 Cada escrita grava a sua linha de auditoria (`resource_type` `template`, `resource_id` a
 `key`) só com `{key, version}`: o conteúdo de qualquer linha se lê em `/versions/{n}`. A fonte
 de um template nunca entra em log.
+
+### Flows
+
+Um **Flow** reage a um Event enviando um Template à audiência dos seus Groups: ele liga o
+nome de um Event (`event`) a um Template (`template`, a `key` de um Template não apagado do
+Project) e a uma lista de Groups (`groups`, opcional). Vários Flows podem reagir ao mesmo
+Event, e dois Flows que alcançam o mesmo Recipient geram Deliveries distintas. O que um Event
+faz com os Flows está em [Events](#events). Com uma Project key `manage` ou `admin` (403 para a
+`publish`):
+
+```bash
+curl -H "Authorization: Bearer $project_key" -d '{"key": "receipts", "event": "order.paid",
+  "template": "welcome", "groups": ["vip"]}' localhost:8080/v1/flows               # cria
+curl -H "Authorization: Bearer $project_key" localhost:8080/v1/flows                # lista, por key
+curl -H "Authorization: Bearer $project_key" localhost:8080/v1/flows/receipts       # um
+curl -X PATCH -H "Authorization: Bearer $project_key" -d '{"groups": []}' \
+  localhost:8080/v1/flows/receipts                                                  # altera
+curl -X DELETE -H "Authorization: Bearer $project_key" localhost:8080/v1/flows/receipts       # apaga
+```
+
+- **Leitura**: `{key, event, template, groups, created_at, updated_at}`, com `groups` em ordem
+  asc (`[]` sem Group). A criação responde 201 com `Location: /v1/flows/{key}`.
+- **`key`**: slug `^[a-z0-9-]{1,64}$`, único no Project e imutável. **`event`**: o nome do
+  Event, `^[a-z0-9][a-z0-9._-]{0,127}$`.
+- **`PATCH`**: `{event, template, groups}`, todos opcionais; o omitido (ou `null`) fica, e `groups`
+  substitui a lista inteira. Se nada muda, responde 200 com o Flow, sem escrita e sem
+  auditoria. A `key` no corpo responde 400.
+- **Erros**: `key` ou `event` fora da regra, `template` ausente na criação, `key` de Group fora
+  da regra ou repetida, campo desconhecido: 400 `validation`. Template inexistente ou apagado
+  (`field` `template`) e Group inexistente (`field` `groups[i]`): 422
+  `invalid-configuration`, juntos. `key` repetida no Project: 409 `already-exists` (outro
+  Project pode usá-la). Flow de outro Project ou `key` fora da regra no caminho: 404.
+- **Apagar é o freio de emergência**: não há flag de ativo, então para desligar um Flow apague
+  o Flow. O `DELETE` é físico, responde 204 e deixa a `key` livre na hora.
+- **Template e Group em uso**: um Template ou um Group citado por algum Flow não se apaga. O
+  `DELETE /v1/templates/{key}` e o `DELETE /v1/groups/{key}` respondem 409 `in-use`, com a
+  extensão `flows` listando as `key` dos Flows, em ordem asc, e nada é gravado. Apague ou altere
+  esses Flows antes. Não há corrida: um Flow nunca cita um Template ou um Group apagado.
+
+Cada escrita grava a sua linha de auditoria (`resource_type` `flow`, `resource_id` a `key`,
+`before`/`after` na forma de leitura); os 409 não gravam nada.
+
+### Events
+
+Um **Event** é um fato do sistema integrado (`order.paid`), com os seus dados (`data`) e,
+opcionalmente, Recipients (`to`). Cada Flow com aquele `event` reage enviando o seu Template à
+audiência: o `to` mais os membros dos Groups do Flow. Um Event sem Flow é aceito e não envia
+nada; não há catálogo de nomes. Com uma Project key `publish` ou `admin` (403 para a `manage`):
+
+```bash
+curl -H "Authorization: Bearer $project_key" -d '{"name": "order.paid", "data": {"order_id": 123},
+  "to": [{"external_id": "u1", "addresses": {"email": "a@b.com"}, "save": true}]}' localhost:8080/v1/events
+```
+
+- **Body**: `{name, data, to, project}`. `name` segue `^[a-z0-9][a-z0-9._-]{0,127}$`; `data` é um
+  objeto opcional (padrão `{}`); `to` vai de 0 a 1.000 Recipients, com as regras da Direct message
+  (inclusive o `external_id` único e o `save`). Arrays e objetos de `data` e de `to[i].attributes`
+  vão até 1.000 elementos ou chaves (`too_many_items`, com o caminho: `data.items`).
+- **Como a Direct message**: a API carimba `version`, `type` (`event`), o `project` da chave, `id` e
+  `occurred_at`, valida com a função do worker e publica na fila normal; responde 202 com
+  `{id, occurred_at}` e o `Location` da consulta. `id`, `occurred_at`, `version` e `type` no body,
+  ou outro `project`, respondem 400; acima de 1 MiB depois do carimbo, 413. A resposta não diz
+  nada sobre os Flows: a API não os resolve nem confere o `required`, porque a fila direta não
+  passa por ela.
+- **`Idempotency-Key`**: o mesmo mecanismo da Direct message (24 h, replay com
+  `Idempotent-Replayed: true`, 422 para outro body, 409 em andamento). O replay republica o mesmo
+  Event, e o worker o reexpande contra o estado daquele momento: quem entrou num Group ou num Flow
+  depois recebe, e quem já recebeu não recebe de novo.
+- **Direto na fila**: o envelope de [Formato do Payload](#formato-do-payload) com `"type": "event"`,
+  `name`, `data` e `to` em `MESSAGES_QUEUE`.
+
+O worker **expande** o Event, sem chamar Provider:
+
+1. valida o envelope, o Project e a janela, como na Direct message;
+2. faz o **`save`** dos Recipients do `to` com `save`, mesmo que nenhum Flow reaja. Um merge que
+   passaria de 1.000 chaves desfaz o `save` e manda o Event para a dead-letter `invalid`, com
+   `to[i].attributes` em `rejected_publications`;
+3. grava a Publication (`type` `event`, `name`, `recipient_count` = tamanho do `to`);
+4. lê os Flows do `name`, cada um com a versão atual do Template e os seus Groups. Sem Flow, acaba aí;
+5. para cada Flow, confere os caminhos `data.*` do `required` do Template sobre o `data`: se falta
+   algum, o Flow não envia nada e fica `blocked` (log `warn` `flow blocked`, com `flow_run_id` e
+   os caminhos em `missing`), e os outros seguem. Senão, publica os **lotes** do Flow: o `to`
+   inteiro, na ordem, num lote na fila normal, e os membros dos Groups, menos quem já está no
+   `to`, em páginas de 1.000 por `external_id`, na `bulk`;
+6. grava um **Flow run** por Flow e dá `ack`.
+
+- **Audiência**: `to` ∪ Groups, sem repetir `external_id`, e a entrada do `to` vence (com o
+  Address e os `attributes` inline). Um Recipient só com Addresses nunca é deduplicado.
+- **O `save` roda em toda expansão**, inclusive na reentrega e no replay: um `PATCH` no Recipient
+  feito entre duas expansões pode ser sobrescrito. Ele também não tem auditoria, e uma chave
+  `publish` vazada pode trocar o Address de um Recipient com `save`, desviando para o atacante os
+  envios aos Groups dele até um `PATCH` corrigir ([ADR 0007](docs/adr/0007-save-overwrites-registry.md)):
+  dê a `publish` só a sistemas de confiança.
+- **Congelado na expansão**: o conjunto de Flows, os membros dos Groups (as páginas saem de um
+  snapshot só: quem entra num Group durante a paginação não recebe, quem sai recebe) e a versão do
+  Template. **Lido no envio de cada lote**: os Addresses e os `attributes` do cadastro e o Channel.
+  Um `PATCH` no Flow vale para as expansões seguintes.
+- **Head-of-line**: um Group de 1M gera cerca de 1.000 lotes, uns 16 min na `bulk` a 1.000
+  Deliveries/s por réplica. A normal não espera por eles; dois volumosos seguem em FIFO entre si.
+- **Disco do broker**: o `data` vai repetido em cada lote. Um `data` de 1 MiB com um Group de 1M dá
+  cerca de 1 GB na `bulk`; mantenha o `data` pequeno e dimensione o disco do RabbitMQ.
+- **Falha ao publicar um lote** (broker recusa, sem rota, sem confirm em 5 s): o Event volta à
+  fila, espera pelo menos 2 min sem gastar `delivery-limit` e é expandido de novo, inteiro. Um
+  crash entre os lotes e o `ack` reemite os lotes; a Delivery tem o mesmo id, e o Provider
+  deduplica pela chave de idempotência.
+
+Os Flow runs aparecem no `GET` do `Location` (ver [Consulta do histórico](#consulta-do-histórico)):
+um `expanded` com o número de Recipients emitidos, ou um `blocked` com `missing_data` e os
+caminhos que faltaram. Numa reexpansão, um `blocked` passa a `expanded` (por exemplo, depois de
+um `PUT` no Template sem o caminho), e um `expanded` não muda.
+
+Cada lote passa pelo mesmo caminho de uma Direct message (Attempts, retry, rate limit,
+adiamento e desfecho) e volta para a fila de onde veio. Para cada Recipient × Channel da versão
+do Template congelada, o worker confere o Flow pelo id interno, lê o Channel e os Recipients
+do lote (Addresses e `attributes`) e renderiza só a Delivery que vai sair agora: uma adiada
+pelo rate limit não é renderizada. A Delivery guarda o Flow e a versão do Template (`flow` e
+`template` na [Consulta do histórico](#consulta-do-histórico)), e o seu id inclui o id interno
+do Flow, então uma reexpansão com páginas deslocadas não envia de novo a quem já recebeu.
+**Apagar o Flow** termina as Deliveries que os lotes na fila ainda não enviaram em `skipped`
+com `flow_deleted`, sem ler Channel nem Recipient; um Flow recriado com a mesma `key` tem
+outro id e não ressuscita os lotes do antigo. Um lote não tem o teto de 1 MiB (até cerca de
+1,3 MiB, com 1.000 Recipients e um `data` de 1 MiB).
 
 ### Direct messages
 
@@ -703,7 +848,7 @@ O worker trata cada Publication assim:
 | `x-dispatcher-reason` | Quando |
 |---|---|
 | `malformed` | o corpo não é um objeto JSON |
-| `too_large` | acima de 1 MiB |
+| `too_large` | acima de 1 MiB, numa Direct message ou num Event (o lote interno de um Flow não tem teto) |
 | `unsupported_version` | `version` ausente ou diferente de 2 (uma mensagem v1, por exemplo) |
 | `unknown_type` | `type` ausente ou fora dos tratados |
 | `invalid` | a validação do envelope falhou |
@@ -737,6 +882,9 @@ aparece depois que o worker consome a mensagem.
 | `failed` `provider_rejected` | erro permanente do Provider (no Resend, um 4xx fora o 409 e o 429, inclusive chave errada) |
 | `retrying` | erro transitório ou rate limit (no Resend, 409 de outra chamada em andamento com o mesmo `Idempotency-Key`, 429, 5xx, rede, timeout) com Attempts restantes: a Publication volta pela fila e a Delivery é tentada de novo |
 | `failed` `attempts_exhausted` | o mesmo erro na última Attempt, ou uma Delivery achada na volta com as Attempts já gastas |
+| `skipped` `flow_deleted` | só num Flow: o Flow foi apagado antes de o lote enviar a Delivery |
+| `skipped` `missing_data` | só num Flow: falta um caminho `recipient.*` do `required` do Template |
+| `failed` `render_failed` | só num Flow: o Template não renderiza com os dados do Recipient (chave ausente, mais de 1 MiB num campo); sem Attempt |
 
 **Retry.** Cada Delivery tem até 8 Attempts, ou menos se o Provider declarar um máximo menor
 (o Resend e o `fake` ficam nas 8). Uma Delivery que foi para `retrying` (log `info`
@@ -772,8 +920,8 @@ para não arriscar uma duplicata no Recipient), espera 1 s antes de fechar o cha
 e volta a consumir sozinho. Um SIGTERM durante a pausa sai na hora. O que voltou à fila na pane,
 como toda mensagem devolvida, espera pelo menos 2 min. O histórico guarda desfechos,
 nunca conteúdo: `publications`, `deliveries` (com o Address usado no envio), `attempts` (com o
-status HTTP, o código e a mensagem do Provider, até 1 KiB) e `rejected_publications`, cada
-uma particionada por dia UTC.
+status HTTP, o código e a mensagem do Provider, até 1 KiB), `rejected_publications` e
+`flow_runs` (um por Flow que um Event acionou), cada uma particionada por dia UTC.
 
 **Retenção.** O histórico guarda `HISTORY_RETENTION_DAYS` dias (padrão 30), para todos os
 Projects. O job de partições roda em todo `work`, sob um advisory lock: ao subir, antes de
@@ -804,11 +952,15 @@ curl -H "Authorization: Bearer $project_key" "localhost:8080/v1/publications/$id
 curl -H "Authorization: Bearer $project_key" "localhost:8080/v1/deliveries/$delivery_id?occurred_at=$occurred_at"
 ```
 
-- `GET /v1/publications/{id}`: `{id, type, occurred_at, received_at, recipient_count,
-  delivery_counts: [{status, reason, count}]}`, com as contagens calculadas a cada chamada;
+- `GET /v1/publications/{id}`: `{id, type, name, occurred_at, received_at, recipient_count,
+  delivery_counts: [{status, reason, count}], flow_runs: [{flow, template: {key, version}, status,
+  reason, missing, recipient_count}]}`, com as contagens calculadas a cada chamada. `name` é o do
+  Event (`null` na Direct message), e os `flow_runs` vêm por `flow` asc (`[]` na Direct message e
+  no Event sem Flow); `reason` e `missing` só no `blocked`, `recipient_count` só no `expanded`;
 - `GET /v1/publications/{id}/deliveries`: a página das Deliveries, por `id`, cada uma `{id,
-  publication_id, occurred_at, channel, recipient: {external_id}, address, status, reason,
-  created_at, updated_at}`;
+  publication_id, occurred_at, channel, recipient: {external_id}, address, status, reason, flow,
+  template: {key, version}, created_at, updated_at}`. `flow` (a `key`) e `template` (a versão
+  congelada na expansão) vêm `null` na Direct message;
 - `GET /v1/deliveries/{id}`: a Delivery, com `attempts: [{number, started_at, duration_ms,
   result, provider, provider_message_id, http_status, provider_code, error}]` por `number`
   (`[]` numa Delivery pulada). Um campo sem valor vem `null`, e o `duration_ms` de uma
@@ -834,7 +986,8 @@ curl -H "Authorization: Bearer $project_key" "localhost:8080/v1/deliveries?from=
 `GET /v1/deliveries` devolve a página das Deliveries, por (`occurred_at`, `id`) desc, com o
 item de `GET /v1/publications/{id}/deliveries`. `from` é obrigatório e `to` vale agora por
 padrão (`from` ≤ `occurred_at` < `to`, em RFC 3339). Os filtros `status`, `reason`,
-`channel`, `recipient` (o `external_id`) e `publication` (o id) se combinam por igualdade;
+`channel`, `recipient` (o `external_id`), `publication` (o id) e `flow` (a `key` do Flow) se
+combinam por igualdade;
 não há busca pelo valor do Address. Sem `from`, com `from`/`to` fora do RFC 3339, um
 `publication` que não é UUID ou um filtro com NUL ou UTF-8 inválido: 400 `validation`.
 
@@ -885,7 +1038,7 @@ não a abrem. Não é rota da API: na porta 8080, `/metrics` e `/health` respond
 | `serve` | ping no Postgres | `postgres` |
 | `serve` | conexão de publish com o broker; caída, o health tenta reabri-la | `broker` |
 | `work` | ping no Postgres | `postgres` |
-| `work` | consumer ativo: desligado no job de partições do boot, na pausa por pane de Postgres e depois do SIGTERM | `consumer` |
+| `work` | consumer ativo, com as duas filas (a normal e a `bulk`) consumindo: desligado no job de partições do boot, na pausa por pane de Postgres e depois do SIGTERM | `consumer` |
 
 O `dispatcher healthcheck` faz `GET http://127.0.0.1:<porta do TELEMETRY_ADDR>/health`, com 3 s
 de timeout, e sai com 0 no 200 e com 1 em qualquer outro caso, sem imprimir nada. Só lê o
@@ -920,6 +1073,7 @@ do `worker`.
 | `dispatcher_delivery_latency_seconds` | histogram | `project`, `channel` | latência ponta a ponta na transição para `sent`: `started_at` + `duration_ms` da Attempt `succeeded` − `occurred_at` da Publication (buckets 0,1 s a 2 h). Negativa (`occurred_at` à frente do relógio do worker) não é observada |
 | `dispatcher_history_batch_size` | histogram | (nenhum) | Deliveries por gravação (buckets 1 a 10000) |
 | `dispatcher_history_write_seconds` | histogram | (nenhum) | duração da transação de cada gravação |
+| `dispatcher_flow_runs_total` | counter | `project`, `status` | Flow runs que nasceram ou passaram de `blocked` a `expanded`, com o `status` novo |
 
 Os valores de `status`, `reason` e `result` são os do histórico, nunca o texto do Provider.
 
@@ -927,8 +1081,8 @@ Os valores de `status`, `reason` e `result` são os do histórico, nunca o texto
 
 | Métrica | Tipo | Rótulos | Processo |
 |---|---|---|---|
-| `dispatcher_consumer_outcomes_total` | counter | `outcome` | `work` |
-| `dispatcher_rejected_publications_total` | counter | `reason` | `work` |
+| `dispatcher_consumer_outcomes_total` | counter | `outcome`, `queue` | `work` |
+| `dispatcher_rejected_publications_total` | counter | `reason`, `queue` | `work` |
 | `dispatcher_http_requests_total` | counter | `route`, `method`, `code` | `serve` |
 | `dispatcher_http_request_duration_seconds` | histogram (buckets padrão do `client_golang`) | `route`, `method` | `serve` |
 
@@ -939,6 +1093,7 @@ Os valores de `status`, `reason` e `result` são os do histórico, nunca o texto
 - **`reason`**: uma unidade por dead-letter aplicada (publish na `.dead` confirmado e `ack` na
   original), com o `x-dispatcher-reason` de [Direct messages](#direct-messages), inclusive
   `malformed` e `too_large`, que não ganham linha em `GET /v1/rejected-publications`.
+- **`queue`**: a fila de onde a mensagem veio, `default` (`MESSAGES_QUEUE`) ou `bulk`.
 - **`route`**: o template da rota (`/v1/publications/:id`), nunca o caminho com os valores; uma
   rota inexistente é `unmatched`. **`method`**: um dos nove métodos padrão, ou `other`.
   **`code`**: o status da resposta. Uma vez por request, depois do handler.
@@ -950,14 +1105,15 @@ da imagem oficial, na porta 15692 (não publicada: o Prometheus a alcança pela 
 em `rabbitmq:15692`). Conferido no RabbitMQ 4.3:
 
 - **Backlog**: `GET /metrics` traz `rabbitmq_queue_messages`, a soma de todas as filas. A
-  profundidade por fila, inclusive a da `.dead`, sai de
+  profundidade por fila, a normal, a `bulk` e a `.dead`, sai de
   `GET /metrics/detailed?family=queue_coarse_metrics`, em
-  `rabbitmq_detailed_queue_messages{vhost="/",queue="messages.dead"}` (e `_ready`/`_unacked`).
+  `rabbitmq_detailed_queue_messages{vhost="/",queue="messages.bulk"}` (e `_ready`/`_unacked`).
 - **Poison**: a mensagem que estoura o `x-delivery-limit` (20) vai para a `.dead` pelo broker,
   sem passar pelo worker, e não conta em `dispatcher_rejected_publications_total`. Ela aparece em
   `rabbitmq_global_messages_dead_lettered_delivery_limit_total{queue_type="rabbit_quorum_queue",dead_letter_strategy="at_most_once"}`,
-  no `/metrics` padrão. A `.dead` não tem dead-letter própria, então todo incremento é poison da
-  `MESSAGES_QUEUE`. A profundidade da `.dead` soma as duas origens: enquanto ninguém a drena, ela
+  no `/metrics` padrão. A `.dead` recebe o poison das duas filas e não tem dead-letter própria,
+  então todo incremento é poison da normal ou da `bulk`: o contador soma as duas. A profundidade
+  da `.dead` soma as duas origens, a dead-letter do worker e o poison: enquanto ninguém a drena, ela
   menos a soma de `dispatcher_rejected_publications_total` dos workers é o poison.
 
 ```bash
@@ -1046,7 +1202,8 @@ O `serve`, o `work`, o `instance-key` e o `rotate-credentials` abrem um `pgxpool
 
 - **Worker**: as linhas de uma Publication levam `project` e `publication_id`, a chave que liga a
   API ao worker, e as de uma Delivery acrescentam `delivery_id`, `channel`, `provider`, `attempt`
-  (o número) e `reason`, quando há. Um erro do Provider aparece só por `http_status` e
+  (o número) e `reason`, quando há. Na expansão de um Event, as linhas de um Flow acrescentam
+  `flow_run_id` e `flow` (a `key`). Um erro do Provider aparece só por `http_status` e
   `provider_code`, nunca pelo texto, que fica no histórico. O campo `error` é só de erro de
   infraestrutura (Postgres, broker, decifragem).
 - **Boot**: `topology declared`, com `queue`, depois que o broker declara as filas; `api started`
@@ -1062,9 +1219,9 @@ O `serve`, o `work`, o `instance-key` e o `rotate-credentials` abrem um `pgxpool
 
 | Nível | O quê |
 |---|---|
-| `debug` | request 2xx; Delivery `sent` ou `skipped`; cada Attempt (`attempt`, com o `result`) |
+| `debug` | request 2xx; Delivery `sent` ou `skipped`; cada Attempt (`attempt`, com o `result`); Flow expandido, com `recipient_count` |
 | `info` | boot (`api started`, `worker started`, com as portas), `topology declared`, desligamento; rodada do job de partições que criou ou apagou algo; `rotate-credentials` com as contagens; `consumer resumed`; request 4xx; Delivery que vai para `retrying` |
-| `warn` | Delivery `failed`; dead-letter, com `reason`; adiamento por rate limit, com `project` e `channel` |
+| `warn` | Delivery `failed`; dead-letter, com `reason`; adiamento por rate limit, com `project` e `channel`; Flow `blocked` (`flow blocked`, com `flow_run_id` e `missing`); lote que o broker não aceitou |
 | `error` | Postgres ou broker fora (`health check failed` uma vez por pane, `consumer paused` uma vez por pausa, a conexão do broker perdida); credencial que nenhuma chave decifra, com `project` e `channel`; request 5xx e panic |
 
 No padrão (`info`), o sucesso por unidade não aparece. Nunca entram em log, em nenhum nível: o
@@ -1157,7 +1314,7 @@ na fila (o `payload.json`):
 | Campo | Regra |
 |---|---|
 | `version` | `2`. Ausente ou outro valor: dead-letter `unsupported_version` |
-| `type` | `direct_message`. Outro valor (inclusive `event`, até a spec `flows`): dead-letter `unknown_type` |
+| `type` | `direct_message`, ou `event` (abaixo). Outro valor: dead-letter `unknown_type` |
 | `project` | slug de um Project existente |
 | `id` | UUID |
 | `occurred_at` | RFC 3339, truncado para microssegundos, dentro da janela `agora − HISTORY_RETENTION_DAYS` até `agora + 7 dias` |
@@ -1173,6 +1330,21 @@ vence o cadastrado só no rótulo que traz, e a Delivery guarda em `address` o v
 worker só consulta o cadastro, numa query por Publication, pelos `external_id` sem Address
 inline em algum rótulo, e um Recipient sem `external_id` nunca o consulta. A Publication vai até 1 MiB serializada. Na fila, um
 campo desconhecido é ignorado; na API, responde 400.
+
+O **Event** troca `content` e `to` por:
+
+```json
+{"version": 2, "type": "event", "project": "acme",
+ "id": "0f8e2a4c-1b3d-4e5f-8a9b-0c1d2e3f4a5b", "occurred_at": "2026-12-27T14:03:00.123456Z",
+ "name": "order.paid", "data": {"order_id": 123},
+ "to": [{"external_id": "u1", "addresses": {"email": "a@b.com"}, "save": true}]}
+```
+
+| Campo | Regra |
+|---|---|
+| `name` | `^[a-z0-9][a-z0-9._-]{0,127}$` |
+| `data` | objeto opcional, padrão `{}`; arrays e objetos até 1.000 elementos ou chaves |
+| `to` | opcional, de 0 a 1.000 Recipients, com as regras acima; os `attributes` inline valem também para o envio |
 
 ---
 
@@ -1214,7 +1386,7 @@ Crie uma pasta em `internal/providers/brokers/<nome>/` implementando as interfac
 | `POSTGRES_PASSWORD`, `RABBITMQ_PASSWORD` | Senhas da infra, obrigatórias no `compose.yml`; o `make up` usa `app` |
 | `DATABASE_URL` | Montada pelo `compose.yml` (`postgres://app:<senha>@postgres:5432/app`), sem sobrescrita: o Postgres é sempre o interno. Não vai no `.env`. Obrigatória no `migrate`, no `serve`, no `work`, no `instance-key` e no `rotate-credentials` fora do Compose |
 | `RABBITMQ_BROKER_URL` | Opcional: sobrescreve a URL do RabbitMQ que o `compose.yml` monta (`amqp://app:<senha>@rabbitmq:5672/`). Obrigatória no `serve` e no `work` fora do Compose |
-| `MESSAGES_QUEUE` | Nome da fila em que o `serve` publica e que o `work` consome (padrão `messages`); a dead-letter é `<MESSAGES_QUEUE>.dead` |
+| `MESSAGES_QUEUE` | Nome da fila em que o `serve` publica e que o `work` consome (padrão `messages`); dele derivam a `<MESSAGES_QUEUE>.bulk`, que o `work` também consome, e a dead-letter das duas, `<MESSAGES_QUEUE>.dead` |
 | `HISTORY_RETENTION_DAYS` | Dias de histórico, só no `work`: inteiro ≥ 1, padrão `30`; vazia vale o padrão, e um valor inválido faz o `work` não subir. O `work` apaga a cada hora o que passou dela; disco em [Direct messages](#direct-messages) |
 | `TELEMETRY_ADDR` | Endereço da porta interna de `/metrics` e `/health` no `serve` e no `work` (padrão `127.0.0.1:9090` no binário, `:9090` no `compose.yml`). O `compose.yml` nunca a publica; o `healthcheck` lê só ela |
 | `LOG_LEVEL` | Nível do log: `debug`, `info`, `warn` ou `error` (padrão `info`) |

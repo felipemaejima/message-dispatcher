@@ -31,7 +31,7 @@ Quatro fatias, nesta ordem. A primeira é a base das outras, e as três seguinte
 
 ### Port `Consumer`
 
-A assinatura de [`direct-message`](direct-message.md#port-consumer-v2) não muda. O `domain.Outcome` ganha o `retry(causa)`, e o `requeue` fica só para a sobra do SIGTERM:
+A assinatura de [`direct-message`](direct-message.md#port-consumer-v2) não muda. O `domain.Outcome` ganha o `retry(causa)`, e o `requeue` fica para a sobra do SIGTERM e para a falha ao publicar um lote:
 
 | Desfecho | Quando | RabbitMQ | `outcome` em `telemetry` |
 |---|---|---|---|
@@ -39,11 +39,12 @@ A assinatura de [`direct-message`](direct-message.md#port-consumer-v2) não muda
 | `retry(attempt, n)` | ao menos uma Delivery foi para `retrying` nesta volta; `n` é o maior número de Attempt entre elas | `basic.reject` com requeue se `n` > `x-delivery-count`, senão `basic.nack` com requeue (ver [abaixo](#retryattempt-n-reject-ou-nack)) | `retry` |
 | `retry(rate_limit)` | nenhuma Delivery foi para `retrying` e ao menos uma foi adiada pelo bucket | `basic.nack` com requeue | `deferred` |
 | `retry(postgres)` | qualquer falha de Postgres no handler | `basic.nack` com requeue, e o consumo pausa (ver [Pausa](#pausa-por-pane-de-postgres)) | `requeued` |
-| `requeue` | sobra do SIGTERM | `basic.nack` com requeue | `requeued` |
+| `requeue` | sobra do SIGTERM; ou, na expansão do Event, um lote que o broker não confirmou (confirm negativo, sem rota, timeout de 5 s no confirm), e a volta reexpande o Event inteiro ([`flows`](flows.md#ordem)) | `basic.nack` com requeue | `requeued` |
 | `dead_letter(reason)` | como em `direct-message` | como em `direct-message` | `dead_letter` |
 
 - **Precedência**, quando uma volta mistura casos: `retry(postgres)` > `retry(attempt, n)` > `retry(rate_limit)` > `requeue` > `ack`. Uma Delivery adiada numa volta que também teve `retrying` volta junto, com o atraso do `retry(attempt, n)`.
 - Um desfecho por Publication: o broker devolve a mensagem inteira, e o worker relê o estado no histórico na volta seguinte, como em `direct-message`.
+- **Por fila**: o adapter RabbitMQ consome a normal e a [`bulk`](flows.md#fila-bulk), cada uma no seu canal, e o desfecho se aplica no canal de onde a mensagem veio. O `reject` e o `nack` com requeue a devolvem à própria fila, com o delayed retry dela, e o `dead_letter` publica na `.dead`, única. O `retry(postgres)` em qualquer das duas pausa as duas.
 - **`n` é neutro de broker**: o adapter RabbitMQ o compara com o `x-delivery-count`, e o adapter Redis de `redis-broker` calcula o atraso direto dele.
 
 ### Topologia
@@ -59,6 +60,7 @@ A função de topologia de `direct-message`, chamada por `serve` e `work`, decla
 
 - Os atrasos são constantes de `internal/domain` (`RetryMinDelay`, `RetryMaxDelay`), ao lado do máximo de 8 Attempts. O `delivery-limit` é constante do adapter RabbitMQ. A função recebe os três como parâmetro, para que o teste de integração use atrasos curtos.
 - A `.dead` não muda.
+- A `<MESSAGES_QUEUE>.bulk` de [`flows`](flows.md#topologia) é declarada com os mesmos argumentos, e o delayed retry e o `delivery-limit` valem por fila.
 - **Argumentos mudam a fila**: um volume de dev com a fila declarada por `direct-message` precisa de `make down-v`. Não há release antes da `v2.0.0`.
 
 ### Delayed retry no RabbitMQ 4.3
@@ -112,7 +114,7 @@ A tabela de [Classificação do `Send`](direct-message.md#classificação-do-sen
 ## Pausa por pane de Postgres
 
 Qualquer falha de Postgres no handler (o `Deliveries`, o `Record`, o `Reject`, a checagem do Project ou o miss do cache de Channels) devolve `retry(postgres)`, que substitui o `requeue` imediato de `direct-message`:
-1. O adapter devolve a mensagem por `nack` e cancela o consumo (`basic.cancel`). Como o `nack` não conta, a pane não gasta Attempt nem `delivery-limit`. Depois do último desfecho, o adapter espera **1 s** antes de fechar o channel, na pausa e no SIGTERM: fechar logo depois de muitos `nack` faz o broker devolver os que ele ainda não aplicou com incremento do `delivery-count` (conferido na 4.3 com o prefetch inteiro devolvido de uma vez, a partir do 33º; 20 ms já bastavam). `// ponytail: espera fixa, sem confirmação do broker; trocar por uma barreira se o RabbitMQ der uma.`
+1. O adapter devolve a mensagem por `nack` e cancela o consumo (`basic.cancel`) das duas filas, a normal e a [`bulk`](flows.md#port-consumer). Como o `nack` não conta, a pane não gasta Attempt nem `delivery-limit`. Depois do último desfecho, o adapter espera **1 s** antes de fechar o channel, na pausa e no SIGTERM: fechar logo depois de muitos `nack` faz o broker devolver os que ele ainda não aplicou com incremento do `delivery-count` (conferido na 4.3 com o prefetch inteiro devolvido de uma vez, a partir do 33º; 20 ms já bastavam). `// ponytail: espera fixa, sem confirmação do broker; trocar por uma barreira se o RabbitMQ der uma.`
 2. Os handlers em andamento terminam como no SIGTERM: o adapter cancela o contexto deles, e cada um deixa de chamar o Provider, espera as chamadas em andamento e grava a segunda transação, que devolve `retry(postgres)` de novo se o Postgres segue fora. As Deliveries que já tinham `sending` e não chegaram a ser chamadas gastam uma Attempt sem chamar o Provider, como no SIGTERM ([`direct-message`](direct-message.md#sigterm-no-work)): uma Attempt gasta numa pane é custo interno e limitado, enquanto chamar o Provider sem poder gravar o desfecho arrisca uma duplicata, que chega ao Recipient.
 3. Quando o último desfecho é aplicado, `Consume` retorna `ports.ErrConsumerPaused`, um erro sentinela ao lado do port. Se o `ctx` também acabou (SIGTERM), ele retorna nil; se a conexão caiu antes de o consumo parar, o erro da conexão, e o `work` sai com 1 como em `direct-message`; uma queda depois disso não muda o retorno, e a chamada seguinte reconecta. Um `retry(postgres)` que chega depois de o consumo parar por outro motivo também conta, porque o adapter decide depois de esperar os handlers.
 4. O `work` loga `error` uma vez, sonda o Postgres com `pool.Ping` a cada **5 s**, cada sonda com prazo de 5 s, e, quando ele responde, loga `info` e chama `Consume` de novo.
@@ -142,6 +144,7 @@ O adiamento não pode gastar Attempt, e `direct-message` grava a Attempt `sendin
 11. **Desfecho** pela [precedência](#port-consumer).
 
 - **Sempre há progresso**: a ordem do `to` adia a cauda, então cada volta envia ao menos a primeira Delivery do Channel, a não ser que outras Publications já tenham reservado os próximos 5 s do bucket.
+- **O `flow_batch` de `flows`** passa pela mesma ordem e pelo mesmo desfecho, com a renderização entre a reserva e a primeira transação ([`flows`](flows.md#ordem-1)).
 - O adiamento não gera linha no histórico. Ele aparece como `deferred` nas [métricas do `Consumer`](telemetry.md#consumer) e num log `warn` com `project` e `channel`, um por Channel adiado em cada volta.
 - **Cancelar da última para a primeira**: o `Cancel` do `x/time/rate` não devolve os tokens que outras reservas marcaram depois da cancelada. Por isso, quando a primeira transação falha, as reservas da Publication são canceladas na ordem inversa, e a volta seguinte acha o bucket como estava, menos o token de uma reserva cujo horário já passou: o `Cancel` não devolve esse token. É o caso da primeira reserva quando ela era de espera zero e o relógio andou até a falha; a volta seguinte espera então um intervalo a mais.
 - **SIGTERM durante a espera**: a goroutine do Channel para de esperar e não chama o `Send`, como em qualquer Delivery ainda não chamada. As reservas dos envios que não acontecem são canceladas da última para a primeira, como na falha da primeira transação.
@@ -156,7 +159,7 @@ O adiamento não pode gastar Attempt, e `direct-message` grava a Attempt `sendin
 
 ## `Idempotency-Key`
 
-Em `POST /v1/direct-messages`, com a semântica de [Garantias de entrega](https://github.com/felipemaejima/message-dispatcher/issues/13#issuecomment-8108066529) e a forma do [Contrato da API HTTP](https://github.com/felipemaejima/message-dispatcher/issues/21#issuecomment-8125991421), que segue o draft IETF `httpapi-idempotency-key-header`. `flows` liga o mesmo mecanismo em `POST /v1/events`. As outras rotas ignoram o header.
+Em `POST /v1/direct-messages`, com a semântica de [Garantias de entrega](https://github.com/felipemaejima/message-dispatcher/issues/13#issuecomment-8108066529) e a forma do [Contrato da API HTTP](https://github.com/felipemaejima/message-dispatcher/issues/21#issuecomment-8125991421), que segue o draft IETF `httpapi-idempotency-key-header`. O mesmo mecanismo vale em [`POST /v1/events`](flows.md#post-v1events), com a impressão digital sobre o `type` `event`. As outras rotas ignoram o header.
 
 ### Header
 
@@ -272,7 +275,6 @@ Sem mudança no `GLOSSARY.md`, no `.env.example` nem no `payload.json`: não há
 | O quê | Spec dona |
 |---|---|
 | Cenários S5, S6 e S7, calibração do prefetch e do semáforo, recalibração do teto de 5 s | [`benchmark`](benchmark.md) |
-| `Idempotency-Key` em `POST /v1/events`, fila `bulk` e retry por fila, `flow_batch` com o mesmo desfecho | `flows` |
 | `delivery_report` com `ack` ou `retry(postgres)` | `delivery-reports` |
 | Adapter Redis Streams: atraso por sorted set calculado de `n`, reclaim e dead-letter | `redis-broker` |
 

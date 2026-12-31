@@ -67,8 +67,9 @@ FROM (SELECT unnest(sqlc.arg(external_ids)::text[]) AS external_id, unnest(sqlc.
 WHERE r.project = sqlc.arg(project) AND r.external_id = u.external_id
   AND NOT (r.addresses = u.addresses::jsonb AND r.attributes = u.attributes::jsonb);
 
--- name: RecipientAddresses :many
--- The Addresses of a Direct message's external_ids, in one query.
-SELECT external_id, addresses
+-- name: RegisteredRecipients :many
+-- The Addresses and attributes of the external_ids of a Direct message or a
+-- flow_batch, in one query.
+SELECT external_id, addresses, attributes
 FROM recipients
 WHERE project = sqlc.arg(project) AND external_id = ANY (sqlc.arg(external_ids)::text[]);

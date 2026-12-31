@@ -78,10 +78,11 @@ func TestWhoManagesTheProjectScanningTheDeliveriesWithoutAValidFromOrToGets400(t
 	}
 }
 
-func TestWhoManagesTheProjectNarrowsTheDeliveriesByStatusReasonChannelRecipientOrPublication(t *testing.T) {
+func TestWhoManagesTheProjectNarrowsTheDeliveriesByStatusReasonChannelRecipientPublicationOrFlow(t *testing.T) {
 	h := storedHistory() // u1 sent and a skipped missing_address, both by email, of publicationID
 	other := storedDelivery("acme", "u2", 5)
 	other.Channel, other.PublicationID = "sms", uuid.MustParse("1f8e2a4c-1b3d-4e5f-8a9b-0c1d2e3f4a5b")
+	other.Flow, other.Template = "receipts", domain.TemplateRef{Key: "receipt", Version: 1}
 	h.ReadDeliveries = append(h.ReadDeliveries, other)
 	sent, skipped := h.ReadDeliveries[0].ID.String(), h.ReadDeliveries[1].ID.String()
 	both := []string{sent, skipped} // same occurred_at: by id desc
@@ -96,6 +97,7 @@ func TestWhoManagesTheProjectNarrowsTheDeliveriesByStatusReasonChannelRecipientO
 		"recipient=u1":                          {sent},
 		"publication=" + publicationID.String(): both,
 		"status=sent&channel=email":             {sent},
+		"flow=receipts":                         {other.ID.String()},
 		"status=failed":                         {},
 	} {
 		if got := deliveryIDs(t, readHistory(h, manageKey, period+filter)); !slices.Equal(got, want) {
@@ -106,7 +108,7 @@ func TestWhoManagesTheProjectNarrowsTheDeliveriesByStatusReasonChannelRecipientO
 
 func TestWhoManagesTheProjectFilteringByAPublicationThatIsNoUUIDOrByANULOrInvalidUTF8Gets400(t *testing.T) {
 	for _, filter := range []string{"publication=not-a-uuid", "recipient=%00", "channel=a%00b", "status=%00", "reason=%00",
-		"recipient=%ff", "channel=%c3%28", "status=%ff"} {
+		"recipient=%ff", "channel=%c3%28", "status=%ff", "flow=%00", "flow=%ff"} {
 		w := readHistory(storedHistory(), manageKey, "/v1/deliveries?from=2026-12-27T00:00:00Z&"+filter)
 
 		if w.Code != http.StatusBadRequest || problemBody(t, w)["type"] != problemsURL+"validation" {

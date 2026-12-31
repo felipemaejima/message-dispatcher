@@ -93,8 +93,8 @@ func newWorker() *worker {
 	}}
 	projects := &portstest.Projects{Stored: []domain.Project{{Slug: "acme"}}}
 	w.stored = channels
-	w.DirectMessages = NewDirectMessages(w.history, projects, w.registry, NewChannelCache(channels, logger),
-		map[string]ports.Notifier{"mail": w.notifier}, 30, logger)
+	w.DirectMessages = NewDirectMessages(NewAdmission(w.history, projects, 30), w.registry, NewChannelCache(channels, logger),
+		map[string]ports.Notifier{"mail": w.notifier}, logger)
 	return w
 }
 

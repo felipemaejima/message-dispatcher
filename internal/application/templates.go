@@ -52,8 +52,8 @@ func (s *Templates) Update(ctx context.Context, actor domain.Key, t domain.Templ
 	return s.templates.UpdateTemplate(ctx, t, s.audit(actor, t, domain.ActionUpdate, t.CreatedAt))
 }
 
-// Delete soft deletes the live Template key of project, made by actor, or
-// returns ports.ErrNotFound.
+// Delete soft deletes the live Template key of project, made by actor. It
+// returns ports.ErrNotFound, or domain.InUse with the Flows that cite it.
 func (s *Templates) Delete(ctx context.Context, actor domain.Key, project, key string) error {
 	if !domain.ValidSlug(key) {
 		return ports.ErrNotFound

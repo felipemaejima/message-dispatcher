@@ -36,6 +36,7 @@ const (
 	ResourceTemplate   = "template"
 	ResourceRecipient  = "recipient"
 	ResourceGroup      = "group"
+	ResourceFlow       = "flow"
 
 	ActorInstanceKey = "instance_key"
 	ActorProjectKey  = "project_key"

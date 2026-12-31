@@ -53,9 +53,37 @@ func TestIntegratedSystemFollowingTheLocationSeesItsPublicationWithTheDeliveries
 
 	w := readHistory(storedHistory(), publishKey, location)
 
-	want := `{"id": "0f8e2a4c-1b3d-4e5f-8a9b-0c1d2e3f4a5b", "type": "direct_message", "occurred_at": "2026-12-27T14:03:00.123456Z",
+	want := `{"id": "0f8e2a4c-1b3d-4e5f-8a9b-0c1d2e3f4a5b", "type": "direct_message", "name": null, "occurred_at": "2026-12-27T14:03:00.123456Z",
 		"received_at": "2026-12-27T14:03:01.123456Z", "recipient_count": 2,
-		"delivery_counts": [{"status": "sent", "reason": null, "count": 1}, {"status": "skipped", "reason": "missing_address", "count": 1}]}`
+		"delivery_counts": [{"status": "sent", "reason": null, "count": 1}, {"status": "skipped", "reason": "missing_address", "count": 1}],
+		"flow_runs": []}`
+	if w.Code != http.StatusOK || !sameJSON(t, w.Body.String(), want) {
+		t.Errorf("status %d, body %s, want 200 with %s", w.Code, w.Body.String(), want)
+	}
+}
+
+func TestIntegratedSystemFollowingTheLocationOfAnEventSeesItsFlowRunsByFlow(t *testing.T) {
+	h := &portstest.History{}
+	run := func(flowID int64, key string, status domain.FlowRunStatus, missing []string, count int) domain.FlowRun {
+		r := domain.FlowRun{ID: domain.FlowRunID("acme", publicationID, flowID), OccurredAt: occurredAt, Project: "acme",
+			PublicationID: publicationID, Flow: domain.FlowRef{ID: flowID, Key: key}, Template: domain.TemplateRef{Key: "receipt", Version: 3},
+			Status: status, Missing: missing, RecipientCount: count}
+		if status == domain.FlowRunBlocked {
+			r.Reason = domain.FlowRunMissingData
+		}
+		return r
+	}
+	h.Record(t.Context(), domain.HistoryBatch{Publication: &domain.PublicationRecord{Project: "acme", ID: publicationID, OccurredAt: occurredAt,
+		Type: domain.TypeEvent, Name: "order.paid", RecipientCount: 1, ReceivedAt: occurredAt},
+		FlowRuns: []domain.FlowRun{run(7, "staff", domain.FlowRunBlocked, []string{"data.order_id"}, 0), run(3, "receipts", domain.FlowRunExpanded, nil, 4)}})
+
+	w := readHistory(h, publishKey, "/v1/publications/"+publicationID.String())
+
+	want := `{"id": "0f8e2a4c-1b3d-4e5f-8a9b-0c1d2e3f4a5b", "type": "event", "name": "order.paid", "occurred_at": "2026-12-27T14:03:00.123456Z",
+		"received_at": "2026-12-27T14:03:00.123456Z", "recipient_count": 1, "delivery_counts": [],
+		"flow_runs": [
+			{"flow": "receipts", "template": {"key": "receipt", "version": 3}, "status": "expanded", "reason": null, "missing": null, "recipient_count": 4},
+			{"flow": "staff", "template": {"key": "receipt", "version": 3}, "status": "blocked", "reason": "missing_data", "missing": ["data.order_id"], "recipient_count": null}]}`
 	if w.Code != http.StatusOK || !sameJSON(t, w.Body.String(), want) {
 		t.Errorf("status %d, body %s, want 200 with %s", w.Code, w.Body.String(), want)
 	}
@@ -157,7 +185,8 @@ func TestIntegratedSystemSeesEachDeliveryOfItsPublicationWithTheRecipientAndOutc
 
 	want := `{"data": [{"id": "` + h.ReadDeliveries[0].ID.String() + `", "publication_id": "0f8e2a4c-1b3d-4e5f-8a9b-0c1d2e3f4a5b",
 		"occurred_at": "2026-12-27T14:03:00.123456Z", "channel": "email", "recipient": {"external_id": "u1"}, "address": "a@b.com",
-		"status": "sent", "reason": null, "created_at": "2026-12-27T14:03:01.123456Z", "updated_at": "2026-12-27T14:03:02.123456Z"}],
+		"status": "sent", "reason": null, "flow": null, "template": null, "created_at": "2026-12-27T14:03:01.123456Z",
+		"updated_at": "2026-12-27T14:03:02.123456Z"}],
 		"next_cursor": null}`
 	if w.Code != http.StatusOK || !sameJSON(t, w.Body.String(), want) {
 		t.Errorf("status %d, body %s, want 200 with %s", w.Code, w.Body.String(), want)
@@ -201,7 +230,8 @@ func TestIntegratedSystemSeesADeliveryWithItsAttempts(t *testing.T) {
 
 	want := `{"id": "` + id + `", "publication_id": "0f8e2a4c-1b3d-4e5f-8a9b-0c1d2e3f4a5b",
 		"occurred_at": "2026-12-27T14:03:00.123456Z", "channel": "email", "recipient": {"external_id": "u1"}, "address": "a@b.com",
-		"status": "sent", "reason": null, "created_at": "2026-12-27T14:03:01.123456Z", "updated_at": "2026-12-27T14:03:02.123456Z",
+		"status": "sent", "reason": null, "flow": null, "template": null, "created_at": "2026-12-27T14:03:01.123456Z",
+		"updated_at": "2026-12-27T14:03:02.123456Z",
 		"attempts": [
 			{"number": 1, "started_at": "2026-12-27T14:03:01.123456Z", "duration_ms": 80, "result": "transient", "provider": "resend",
 				"provider_message_id": null, "http_status": 503, "provider_code": null, "error": "down"},
@@ -209,6 +239,19 @@ func TestIntegratedSystemSeesADeliveryWithItsAttempts(t *testing.T) {
 				"provider_message_id": "re_1", "http_status": 200, "provider_code": null, "error": null}]}`
 	if w.Code != http.StatusOK || !sameJSON(t, w.Body.String(), want) {
 		t.Errorf("status %d, body %s, want 200 with %s", w.Code, w.Body.String(), want)
+	}
+}
+
+func TestIntegratedSystemSeesTheFlowAndTheTemplateVersionOfADeliveryOfAFlow(t *testing.T) {
+	h := storedHistory()
+	h.ReadDeliveries[0].Flow, h.ReadDeliveries[0].Template = "receipts", domain.TemplateRef{Key: "receipt", Version: 3}
+
+	var d map[string]any
+	w := readHistory(h, manageKey, "/v1/deliveries/"+h.ReadDeliveries[0].ID.String())
+	json.Unmarshal(w.Body.Bytes(), &d)
+
+	if template, _ := d["template"].(map[string]any); d["flow"] != "receipts" || template["key"] != "receipt" || template["version"] != 3.0 {
+		t.Errorf("body %s, want flow receipts and template receipt v3", w.Body.String())
 	}
 }
 

@@ -1,9 +1,13 @@
 package ports
 
-import "context"
+import (
+	"context"
 
-// Publisher puts a Publication on the queue: nil only once the broker
-// confirmed it routed and stored the message.
+	"github.com/felipemaejima/message-dispatcher/internal/domain"
+)
+
+// Publisher puts a message on queue: nil only once the broker confirmed it
+// routed and stored the message.
 type Publisher interface {
-	Publish(ctx context.Context, body []byte) error
+	Publish(ctx context.Context, queue domain.Queue, body []byte) error
 }

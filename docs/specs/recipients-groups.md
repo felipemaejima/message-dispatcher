@@ -69,7 +69,7 @@ A função roda separada sobre `addresses` e sobre `attributes`. O documento do 
 - **`key`**: slug imutável, `^[a-z0-9-]{1,64}$`, único no Project, pela mesma função do slug de Project e do nome de Channel. Não há renomear.
 - **Leitura**: `{key, created_at}`, sem contagem de membros. Não há `PATCH`, porque a `key` é o único campo.
 - **Membros explícitos**: um Recipient pode estar em vários Groups. Não há segmento por regra.
-- **Exclusão física**: os membros saem junto, e a `key` fica livre na hora. A recusa de um Group citado por um Flow chega com `flows` (ver [Fora desta spec](#fora-desta-spec)). `// ponytail: cascata síncrona no DELETE; apagar os membros em lotes se um Group de 1M segurar o request.`
+- **Exclusão física**: os membros saem junto, e a `key` fica livre na hora. Enquanto algum Flow citar o Group, o `DELETE` é recusado com 409 `in-use` e a extensão `flows` ([Template e Group em uso](flows.md#template-e-group-em-uso)). `// ponytail: cascata síncrona no DELETE; apagar os membros em lotes se um Group de 1M segurar o request.`
 
 ### Membros em lote
 
@@ -95,7 +95,7 @@ Todas sob `/v1`, com as regras gerais de [`foundation`](foundation.md#api-regras
 | `POST /groups` | 201 com o Group e `Location: /v1/groups/{key}`; 409 se a `key` já existe no Project |
 | `GET /groups` | página de Groups do Project, por `key` asc |
 | `GET /groups/{key}` | o Group |
-| `DELETE /groups/{key}` | 204 |
+| `DELETE /groups/{key}` | 204; 409 `in-use` enquanto algum Flow o citar ([`flows`](flows.md#template-e-group-em-uso)) |
 | `POST /groups/{key}/members` | 204 |
 | `DELETE /groups/{key}/members` | 204 |
 | `GET /groups/{key}/members` | página de membros |
@@ -113,6 +113,7 @@ Todas sob `/v1`, com as regras gerais de [`foundation`](foundation.md#api-regras
 | chave `publish` | 403 | `forbidden` |
 | Recipient ou Group inexistente | 404 | `not-found` |
 | `external_id` ou `key` já existe no Project | 409 | `already-exists` |
+| Group citado por Flow, no `DELETE` ([`flows`](flows.md#template-e-group-em-uso)) | 409 | `in-use` |
 | membro sem Recipient cadastrado | 422 | `unknown-recipients` |
 
 ## Worker: a Direct message com o cadastro
@@ -184,8 +185,8 @@ A lista vai ordenada por `external_id`, então duas chamadas concorrentes travam
 ### Ports
 
 Em `internal/ports`, implementados em `internal/providers/postgres/`:
-- **`Recipients`**: criar, ler, listar, `Patch` e apagar (as escritas com a entrada de auditoria), `Save` e a leitura de Addresses de vários `external_id` de um Project, numa query (o passo 5a);
-- **`Groups`**: criar, ler, listar e apagar, adicionar e remover membros (com a entrada de auditoria) e listar membros.
+- **`Recipients`**: criar, ler, listar, `Patch` e apagar (as escritas com a entrada de auditoria), `Save` e a leitura dos Addresses e dos `attributes` de vários `external_id` de um Project, numa query (o passo 5a, e o passo 5 do [`flow_batch`](flows.md#worker-o-flow_batch) de `flows`, que usa os `attributes` nos dados do template);
+- **`Groups`**: criar, ler, listar e apagar, adicionar e remover membros (com a entrada de auditoria), listar membros e a página da audiência dos Groups de um Flow, num snapshot só (a query de [Audiência](flows.md#audiência) de `flows`).
 
 Os fakes em memória dos testes unitários fazem as vezes da segunda implementação.
 
@@ -236,9 +237,6 @@ Nenhuma variável nova.
 
 | O quê | Spec dona |
 |---|---|
-| `save` do Event na expansão, o `to` do Event, a audiência paginada dos Groups do Flow e a deduplicação de `to` ∪ Groups | `flows` |
-| 409 (extensão `flows`) ao apagar um Group citado por um Flow, e 422 para um Flow com Group inexistente | `flows` |
-| A leitura de `.recipient.attributes` e `.recipient.addresses` no lote, para os [Dados do template](templates.md#dados-do-template), e o `missing_data` | `flows` |
 | Como o S4 cadastra os 100k Recipients antes dos membros do Group | `benchmark` |
 
 Fora do v2: opt-out e preferências do Recipient, segmento por regra, contagem de membros, filtro ou busca na listagem de Recipients, rota de criação de Recipients em lote (o caminho em lote é o `save`), vários device tokens por rótulo (push) e um teto de tamanho próprio para `attributes`.

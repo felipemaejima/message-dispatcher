@@ -80,7 +80,7 @@ O `bench/run.sh` repete `RUNS` vezes, cada uma do zero:
 4. O script do k6 do cenário. O `setup()`, de `bench/k6/lib.js`, monta o cenário **pela API real**: Project `bench`, Project key `admin`, os Channels `fake` do cenário (com `address_label` `email`) e, a partir do ticket 6, Template, Flow e membros do Group. Os Channels de cada cenário ficam num mapa do `lib.js`, pelo `S` que o script recebe: nome, `settings` e `rate_limit`. Um cenário fora do mapa ganha o Channel `fake` do perfil de referência.
 5. **Drenagem**: com a fila carregada, o script confere que ela tem as `PRELOAD` mensagens e sobe `--scale worker=$WORKERS`.
 6. **Amostras**, a cada 10 s, do início da carga até a fila esvaziar: `docker stats --no-stream` de todos os containers do projeto e `rabbitmqctl list_queues name messages messages_ready messages_unacknowledged`, por `docker compose exec`.
-7. Fila vazia e sem mensagem em voo (`messages` 0, que inclui as não confirmadas e as em espera do retry): o `report.sql` e as leituras finais. O S6 é a exceção: ele espera 30 s depois da chegada e não espera a fila ([S6](#s5-s6-e-s7)). A contagem do `rabbitmqctl` atrasa uns segundos, então a conferência das `PRELOAD` mensagens do passo 5 espera por ela, com limite de 5 min. A espera pela fila vazia tem teto de 2 h, que cobre o maior cenário (o S7 drena 120.000 Deliveries a 100/s, com voltas de pelo menos 2 min, em uns 20 min depois da chegada; o S8 a 900/s fica perto de 0; o S2 com o `worker` a 0,1 CPU levaria uns 45 min), e a espera do `DELETE` do S8 ([S8](#s8-e-s9)) também tem teto de 2 h. No teto, o script aborta com a mensagem do que esperava, e a saída derruba o projeto.
+7. Fila vazia e sem mensagem em voo (`messages` 0 na fila e na sua `.bulk` somadas, o que inclui as não confirmadas e as em espera do retry): o `report.sql` e as leituras finais. O S6 é a exceção: ele espera 30 s depois da chegada e não espera a fila ([S6](#s5-s6-e-s7)). A contagem do `rabbitmqctl` atrasa uns segundos, então a conferência das `PRELOAD` mensagens do passo 5 espera por ela, com limite de 5 min. A espera pela fila vazia tem teto de 2 h, que cobre o maior cenário (o S7 drena 120.000 Deliveries a 100/s, com voltas de pelo menos 2 min, em uns 20 min depois da chegada; o S8 a 900/s fica perto de 0; o S2 com o `worker` a 0,1 CPU levaria uns 45 min), e a espera do `DELETE` do S8 ([S8](#s8-e-s9)) também tem teto de 2 h. No teto, o script aborta com a mensagem do que esperava, e a saída derruba o projeto.
 8. **Validade**: `docker inspect` de cada `worker` confere `HostConfig.NanoCpus` e `HostConfig.Memory` contra `WORKER_CPUS` e `WORKER_MEMORY`, logo depois de subir, e o script aborta se não baterem. No fim, um `worker` com `State.OOMKilled` ou `RestartCount` > 0 marca a rodada como inválida.
 
 No fim, o script imprime uma tabela com os números de cada rodada e a mediana de cada número, e a grava em `summary.txt`. Vale a mediana, das rodadas válidas. No S1, as colunas são `run`, `valid`, `sent` (Deliveries `sent`), `drain_s` (da primeira à última conclusão) e `sent_per_s` (a vazão de drenagem). A mediana de cada coluna é a das rodadas válidas com o valor, sem os `-`, como nos outros cenários. Um aviso sai quando `sent` difere de `PRELOAD`, porque uma rodada cujas mensagens caem na dead-letter também esvazia a fila. Ao sair, por erro ou não, o script derruba o projeto com `down -v`.
@@ -233,7 +233,7 @@ Sem `from` e `to`, a janela são todas as amostras; sem `secs`, a duração é o
 
 ### S3 e S4 (ticket 6)
 
-Bloqueado pelo épico de `flows`. A forma do Event, do Flow e do `flow_batch` vem da spec `flows`, e o ticket a segue.
+Bloqueado pelo épico de `flows`. A forma do [Event](flows.md#na-fila), do [Flow](flows.md#flow) e do [`flow_batch`](flows.md#flow_batch) é a de `flows`, e a do Group, a de [`recipients-groups`](recipients-groups.md#group); o ticket a segue.
 - **S3**: pré-carga de Events com `to` de 1 a 10 e sem Group, pela fila direta, para um Flow com um Channel `fake`. Mede o teto em Deliveries/s contra o S1. É o custo do salto extra de broker do `flow_batch`.
 - **S4**:
   - o `setup()` cadastra um Group de 100k membros pela rota de membros em lote, com o `setupTimeout` do k6 aumentado. Um Event para ele é drenado, e o S4 mede a vazão do fan-out;
@@ -296,7 +296,6 @@ Sem mudança no `GLOSSARY.md`, nos ADRs, no `.env.example`, no `payload.json` ne
 | O quê | Dono |
 |---|---|
 | O plano B do histórico, se o gate o acionar | issue aberta pelo ticket 2 |
-| A forma do Event, do Flow, do Group e do `flow_batch` usada no S3 e no S4 | `flows` e `recipients-groups` |
 | A rota de webhook e a assinatura que o gerador do S10 usa | `delivery-reports` |
 | O adapter Redis e a env var que troca o broker | `redis-broker` |
 

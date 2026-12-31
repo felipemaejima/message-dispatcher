@@ -5,6 +5,7 @@ O `save` de um Recipient numa Publication é o caminho em lote para cadastrar Re
 ## Consequences
 
 - **Uma chave `publish` vazada desvia envios futuros.** Com `{"external_id": "u1", "addresses": {"email": "atacante@x.com"}, "save": true}`, todo envio a `u1` que lê o cadastro (a Direct message sem Address inline, e os Flows e Groups de `flows`) vai para o Address trocado, e continua indo depois que a chave é revogada, até um `PATCH` corrigir.
+- **Uma chave `publish` lê o cadastro pelo conteúdo renderizado.** Um Event com um `external_id` cadastrado no `to`, um Address inline do atacante e sem `save` dispara os Flows do nome: se o Template lê `.recipient.attributes`, ou um Address cadastrado de outro rótulo, o conteúdo renderizado leva esses dados do cadastro ao Address do atacante. Nada no cadastro muda, e a defesa é a mesma regra operacional abaixo: a chave `publish` só vai para quem já poderia ler o cadastro.
 - **Não há rastro de quem trocou.** O `audit_log` não tem a linha; a única pista é a Publication com `save` no histórico de Deliveries.
 - **Regra operacional**: uma chave `publish` só vai para sistemas de confiança, no mesmo nível de quem gere o cadastro. Um serviço que só precisa publicar sem cadastrar continua com a `publish`, porque ela já manda qualquer conteúdo para qualquer Address inline; o que o `save` acrescenta é a persistência.
 - **Se a rastreabilidade pesar**, o passo seguinte é uma linha no `audit_log` com o worker como ator e o id da Publication como origem, sem mudar o contrato do `save`.

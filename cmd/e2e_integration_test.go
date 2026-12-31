@@ -410,3 +410,65 @@ func TestIntegratedSystemFillsAGroupOf999AllOrNothingAndDeletingARecipientTakesI
 		t.Errorf("membros depois de apagar u500: %d, quer 998 sem u500", len(got))
 	}
 }
+
+// TestSystemPublishingAnEventGetsEachRecipientOfItsFlowSentTheTemplateOnce runs
+// the first two scenarios of docs/specs/flows.md against the api and worker of
+// the make up: the to and a Group, with a member in both.
+func TestSystemPublishingAnEventGetsEachRecipientOfItsFlowSentTheTemplateOnce(t *testing.T) {
+	project := newProjectWithEmailChannel(t, "admin")
+	key := project.Key
+	from := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
+	for _, id := range []string{"u1", "u2", "u3"} {
+		call(t, http.MethodPost, "/v1/recipients", key, `{"external_id": "`+id+`", "addresses": {"email": "`+id+`@x.com"}, "attributes": {"name": "`+id+`"}}`,
+			http.StatusCreated, nil)
+	}
+	call(t, http.MethodPost, "/v1/groups", key, `{"key": "team"}`, http.StatusCreated, nil)
+	call(t, http.MethodPost, "/v1/groups/team/members", key, `{"external_ids": ["u1", "u2", "u3"]}`, http.StatusNoContent, nil)
+	call(t, http.MethodPost, "/v1/templates", key, `{"key": "receipt", "required": ["data.order_id", "recipient.attributes.name"],
+		"content": {"email": {"subject": "Pedido {{.data.order_id}}", "html": "<p>Oi {{.recipient.attributes.name}}</p>"}}}`, http.StatusCreated, nil)
+	call(t, http.MethodPost, "/v1/flows", key, `{"key": "receipts", "event": "order.paid", "template": "receipt", "groups": ["team"]}`,
+		http.StatusCreated, nil)
+
+	location := call(t, http.MethodPost, "/v1/events", key, `{"name": "order.paid", "data": {"order_id": 7},
+		"to": [{"external_id": "u1", "addresses": {"email": "inline@x.com"}}]}`, http.StatusAccepted, nil).Get("Location")
+
+	wantRuns := `[{"flow":"receipts","template":{"key":"receipt","version":1},"status":"expanded","reason":null,"missing":null,"recipient_count":3}]`
+	wantCounts := `[{"status":"sent","reason":null,"count":3}]`
+	for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		status, _, answer := send(t, http.MethodGet, location, key, "")
+		var publication struct {
+			FlowRuns       json.RawMessage `json:"flow_runs"`
+			DeliveryCounts json.RawMessage `json:"delivery_counts"`
+		}
+		json.Unmarshal(answer, &publication)
+		if status == http.StatusOK && string(publication.FlowRuns) == wantRuns && string(publication.DeliveryCounts) == wantCounts {
+			break
+		}
+		if (status != http.StatusOK && status != http.StatusNotFound) || time.Now().After(deadline) {
+			t.Fatalf("GET %s: status %d, body %s, quer flow_runs %s e delivery_counts %s", location, status, answer, wantRuns, wantCounts)
+		}
+	}
+	var page struct {
+		Data []struct {
+			Recipient struct {
+				ExternalID string `json:"external_id"`
+			} `json:"recipient"`
+			Address  string `json:"address"`
+			Flow     string `json:"flow"`
+			Template struct {
+				Key     string `json:"key"`
+				Version int    `json:"version"`
+			} `json:"template"`
+		} `json:"data"`
+	}
+	call(t, http.MethodGet, "/v1/deliveries?flow=receipts&from="+from, key, "", http.StatusOK, &page)
+	var got []string
+	for _, d := range page.Data {
+		got = append(got, fmt.Sprintf("%s %s %s %s v%d", d.Recipient.ExternalID, d.Address, d.Flow, d.Template.Key, d.Template.Version))
+	}
+	slices.Sort(got)
+	want := []string{"u1 inline@x.com receipts receipt v1", "u2 u2@x.com receipts receipt v1", "u3 u3@x.com receipts receipt v1"}
+	if !slices.Equal(got, want) {
+		t.Errorf("Deliveries do Flow %q, quer %q: o u1 do to vence o do Group", got, want)
+	}
+}

@@ -65,6 +65,9 @@ const (
 	MissingAddress       DeliveryReason = "missing_address"
 	AttemptsExhausted    DeliveryReason = "attempts_exhausted"
 	ProviderRejected     DeliveryReason = "provider_rejected"
+	FlowDeleted          DeliveryReason = "flow_deleted"  // skipped: the lot's Flow was deleted before it went out
+	MissingData          DeliveryReason = "missing_data"  // skipped: the template data lacks a recipient.* path required
+	RenderFailed         DeliveryReason = "render_failed" // failed: the content does not render on the data
 )
 
 // ErrorClass is how a Provider's error is retried: permanent never is.
@@ -135,7 +138,7 @@ type Outcome struct {
 
 var (
 	Ack            = Outcome{Kind: OutcomeAck}
-	Requeue        = Outcome{Kind: OutcomeRequeue} // what SIGTERM left unsent
+	Requeue        = Outcome{Kind: OutcomeRequeue} // what SIGTERM left unsent, or an Event whose lot the broker did not take
 	RetryRateLimit = Outcome{Kind: OutcomeRetry, Cause: CauseRateLimit}
 	RetryPostgres  = Outcome{Kind: OutcomeRetry, Cause: CausePostgres}
 )
@@ -177,11 +180,12 @@ type DeliveryState struct {
 }
 
 // HistoryBatch is one transaction of the history: the Publication (nil when
-// already written), and Deliveries and Attempts to insert or move forward.
+// already written), and Deliveries, Attempts and Flow runs to insert or move forward.
 type HistoryBatch struct {
 	Publication *PublicationRecord
 	Deliveries  []DeliveryRecord
 	Attempts    []AttemptRecord
+	FlowRuns    []FlowRun
 }
 
 // PublicationRecord is the row of an accepted Publication: no content nor to.
@@ -190,6 +194,7 @@ type PublicationRecord struct {
 	ID             uuid.UUID
 	OccurredAt     time.Time
 	Type           string
+	Name           string // the Event's; "" in a Direct message
 	RecipientCount int
 	ReceivedAt     time.Time
 }
@@ -206,7 +211,9 @@ type DeliveryRecord struct {
 	Status              DeliveryStatus
 	Reason              DeliveryReason
 	AttemptCount        int
-	At                  time.Time // created_at on insert, updated_at always
+	Flow                FlowRef     // a flow_batch's; zero in a Direct message
+	Template            TemplateRef // the version a flow_batch froze; zero in a Direct message
+	At                  time.Time   // created_at on insert, updated_at always
 }
 
 // AttemptRecord is an Attempt as written; zero values are NULL.
