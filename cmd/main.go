@@ -413,7 +413,8 @@ func work(ctx context.Context, args []string, getenv func(string) string, stdout
 		application.NewDirectMessages(admission, recipients, channelCache, registry, logger),
 		application.NewEvents(admission, recipients, flows, postgres.NewGroups(pool), broker, logger),
 		application.NewFlowBatches(admission, recipients, flows, postgres.NewTemplates(pool), channelCache,
-			application.NewTemplateCache(registry), registry, logger))
+			application.NewTemplateCache(registry), registry, logger),
+		application.NewDeliveryReports(history, logger))
 	consume := func(ctx context.Context) error { return broker.Consume(ctx, handler) }
 	if err := consumeWithPauses(ctx, logger, 5*time.Second, consume, pool.Ping); err != nil {
 		logger.Error("worker stopped", "error", err) // the broker connection dropped: the restart reconnects

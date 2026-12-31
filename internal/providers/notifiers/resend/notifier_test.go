@@ -67,7 +67,7 @@ func resendAnswering(t *testing.T, status int, body string) (*Notifier, *http.Re
 
 var (
 	resendChannel = domain.ChannelConfig{Settings: map[string]any{"from": "Acme <noreply@acme.com>"}, Credentials: map[string]any{"api_key": "re_secret"}}
-	delivery      = domain.OutboundDelivery{ID: uuid.MustParse("0f8e2a4c-1b3d-5e5f-8a9b-0c1d2e3f4a5b"), Address: "a@b.com",
+	delivery      = domain.OutboundDelivery{ID: uuid.MustParse("0f8e2a4c-1b3d-5e5f-8a9b-0c1d2e3f4a5b"), Ref: "AAYbF2xJvQC1n3Dt0m2yQ1a9K8w7e6Rt", Address: "a@b.com",
 		Content: map[string]string{"subject": "Oi", "html": "<p>x</p>", "text": "x"}}
 )
 
@@ -87,7 +87,8 @@ func TestRecipientOfAResendDeliveryGetsTheEmailSentOnceByTheDeliveryID(t *testin
 	if err := json.Unmarshal(*sent, &email); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]any{"from": "Acme <noreply@acme.com>", "to": []any{"a@b.com"}, "subject": "Oi", "html": "<p>x</p>", "text": "x"}
+	want := map[string]any{"from": "Acme <noreply@acme.com>", "to": []any{"a@b.com"}, "subject": "Oi", "html": "<p>x</p>", "text": "x",
+		"tags": []any{map[string]any{"name": "dispatcher_ref", "value": delivery.Ref}}}
 	if !reflect.DeepEqual(email, want) {
 		t.Errorf("sent %v, want %v", email, want)
 	}
@@ -145,5 +146,33 @@ func TestSystemWhoseEmailResendAcceptedWithoutAnIDGetsASuccessWithoutProviderID(
 		if err != nil || id != "" {
 			t.Errorf("%s: got %q, %v, want a success without id", body, id, err)
 		}
+	}
+}
+
+// roundTripFunc is an http.RoundTripper that is a function: the request never leaves the process.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestProviderGetsTheDeliveryReferenceAsTheDispatcherRefTagBesideTheIdempotencyKey(t *testing.T) {
+	var key string
+	var email struct {
+		Tags []struct{ Name, Value string } `json:"tags"`
+	}
+	n := NewNotifier()
+	n.http.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		key = r.Header.Get("Idempotency-Key")
+		if err := json.NewDecoder(r.Body).Decode(&email); err != nil {
+			t.Error(err)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"id":"re-1"}`)), Request: r}, nil
+	})
+
+	if _, err := n.Send(context.Background(), resendChannel, delivery); err != nil {
+		t.Fatal(err)
+	}
+
+	if key != delivery.ID.String() || len(email.Tags) != 1 || email.Tags[0].Name != "dispatcher_ref" || email.Tags[0].Value != delivery.Ref {
+		t.Errorf("Idempotency-Key %q, tags %+v, want the Delivery id and one dispatcher_ref tag with the reference", key, email.Tags)
 	}
 }

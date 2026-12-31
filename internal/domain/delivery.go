@@ -100,9 +100,11 @@ type ProviderError struct {
 func (e *ProviderError) Error() string { return string(e.Class) + ": " + e.Message }
 
 // OutboundDelivery is what a Provider sends: the Delivery id (its idempotency
-// key), the Address and the Channel's content, checked against the Provider.
+// key), its EncodeDeliveryRef, which the Provider echoes in its Delivery
+// reports, the Address and the Channel's content, checked against the Provider.
 type OutboundDelivery struct {
 	ID      uuid.UUID
+	Ref     string
 	Address string
 	Content map[string]string
 }

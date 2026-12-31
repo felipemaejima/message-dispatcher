@@ -1193,3 +1193,21 @@ func TestWorkerStoppingWhileDeliveriesWaitForTheirTokensStopsWaitingRequeuesThem
 		}
 	})
 }
+
+func TestProviderGetsWithEachDeliveryOfADirectMessageTheReferenceItEchoesInItsReports(t *testing.T) {
+	w := newWorker()
+	occurredAt := time.Date(2026, 12, 27, 14, 3, 5, 123456789, time.UTC)
+
+	w.handle(t, publish(t, func(m map[string]any) {
+		m["occurred_at"] = occurredAt.Format(time.RFC3339Nano)
+		m["to"] = []any{map[string]any{"external_id": "u-alice", "addresses": map[string]any{"email": "alice@example.com"}}}
+	}))
+
+	if len(w.notifier.sent) != 1 {
+		t.Fatalf("sent %d, want 1", len(w.notifier.sent))
+	}
+	id := domain.DeliveryID("acme", uuid.MustParse(publicationUUID), "", "e:u-alice", "email")
+	if got, want := w.notifier.sent[0].Ref, domain.EncodeDeliveryRef(id, occurredAt.Truncate(time.Microsecond)); got != want {
+		t.Errorf("ref %q, want %q: the Delivery id with the Publication's occurred_at in microseconds", got, want)
+	}
+}

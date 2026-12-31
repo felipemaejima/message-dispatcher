@@ -32,6 +32,15 @@ func lookup(c *gin.Context) (uuid.UUID, *time.Time, error) {
 	return id, &at, nil
 }
 
+// nullTime is t in UTC, or JSON null for the zero time.
+func nullTime(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	t = t.UTC()
+	return &t
+}
+
 // null is s, or JSON null for "".
 func null[T ~string](s T) *T {
 	if s == "" {
@@ -99,6 +108,12 @@ type delivery struct {
 	Template  *domain.TemplateRef    `json:"template"` // null in a Direct message
 	CreatedAt time.Time              `json:"created_at"`
 	UpdatedAt time.Time              `json:"updated_at"`
+	Reports   struct {
+		DeliveredAt  *time.Time `json:"delivered_at"`
+		BouncedAt    *time.Time `json:"bounced_at"`
+		ComplainedAt *time.Time `json:"complained_at"`
+		RejectedAt   *time.Time `json:"rejected_at"`
+	} `json:"reports"`
 }
 
 // newDelivery is d as k reads it: without the Address unless k covers manage,
@@ -110,6 +125,9 @@ func newDelivery(d domain.Delivery, k domain.Key) delivery {
 	out := delivery{ID: d.ID, PublicationID: d.PublicationID, OccurredAt: d.OccurredAt.UTC(), Channel: d.Channel, Address: null(d.Address),
 		Status: d.Status, Reason: null(d.Reason), Flow: null(d.Flow), CreatedAt: d.CreatedAt.UTC(), UpdatedAt: d.UpdatedAt.UTC()}
 	out.Recipient.ExternalID = null(d.RecipientExternalID)
+	r := &out.Reports
+	r.DeliveredAt, r.BouncedAt, r.ComplainedAt, r.RejectedAt = nullTime(d.Reports.DeliveredAt), nullTime(d.Reports.BouncedAt),
+		nullTime(d.Reports.ComplainedAt), nullTime(d.Reports.RejectedAt)
 	if d.Template.Key != "" {
 		out.Template = &d.Template
 	}

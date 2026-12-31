@@ -21,6 +21,7 @@ type History struct {
 	Attempts     map[AttemptKey]domain.AttemptRecord
 	Rejected     []domain.RejectedPublication
 	FlowRuns     map[uuid.UUID]domain.FlowRun // by id
+	Reports      []domain.ReportRecord        // the recorded ones
 	// ReadDeliveries are the Deliveries the API reads, with their Attempts.
 	// Record does not fill it: Stored, by id alone, cannot hold one id at two occurred_at.
 	ReadDeliveries []StoredDelivery
@@ -106,6 +107,23 @@ func (h *History) Reject(_ context.Context, rejection domain.RejectedPublication
 	}
 	h.Rejected = append(h.Rejected, rejection)
 	return nil
+}
+
+// RecordReport records report when a Delivery of Stored matches its Project,
+// Channel, id and occurred_at and has no report of its type yet.
+func (h *History) RecordReport(_ context.Context, report domain.ReportRecord) (bool, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.Err != nil {
+		return false, h.Err
+	}
+	d, ok := h.Stored[report.DeliveryID]
+	if !ok || d.Project != report.Project || d.Channel != report.Channel || !d.OccurredAt.Equal(report.OccurredAt) ||
+		slices.ContainsFunc(h.Reports, func(r domain.ReportRecord) bool { return r.DeliveryID == report.DeliveryID && r.Type == report.Type }) {
+		return false, nil
+	}
+	h.Reports = append(h.Reports, report)
+	return true, nil
 }
 
 func (h *History) RejectedPublications(_ context.Context, f ports.RejectedFilter, limit int) ([]domain.RejectedPublication, error) {
