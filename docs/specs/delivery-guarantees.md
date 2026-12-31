@@ -31,7 +31,7 @@ Quatro fatias, nesta ordem. A primeira é a base das outras, e as três seguinte
 
 ### Port `Consumer`
 
-A assinatura de [`direct-message`](direct-message.md#port-consumer-v2) não muda. O `domain.Outcome` ganha o `retry(causa)`, e o `requeue` fica só para a sobra do SIGTERM:
+A assinatura de [`direct-message`](direct-message.md#port-consumer-v2) não muda. O `domain.Outcome` ganha o `retry(causa)`, e o `requeue` fica para a sobra do SIGTERM e para a falha ao publicar um lote:
 
 | Desfecho | Quando | RabbitMQ | `outcome` em `telemetry` |
 |---|---|---|---|
@@ -39,7 +39,7 @@ A assinatura de [`direct-message`](direct-message.md#port-consumer-v2) não muda
 | `retry(attempt, n)` | ao menos uma Delivery foi para `retrying` nesta volta; `n` é o maior número de Attempt entre elas | `basic.reject` com requeue se `n` > `x-delivery-count`, senão `basic.nack` com requeue (ver [abaixo](#retryattempt-n-reject-ou-nack)) | `retry` |
 | `retry(rate_limit)` | nenhuma Delivery foi para `retrying` e ao menos uma foi adiada pelo bucket | `basic.nack` com requeue | `deferred` |
 | `retry(postgres)` | qualquer falha de Postgres no handler | `basic.nack` com requeue, e o consumo pausa (ver [Pausa](#pausa-por-pane-de-postgres)) | `requeued` |
-| `requeue` | sobra do SIGTERM | `basic.nack` com requeue | `requeued` |
+| `requeue` | sobra do SIGTERM; ou, na expansão do Event, um lote que o broker não confirmou (confirm negativo, sem rota, timeout de 5 s no confirm), e a volta reexpande o Event inteiro ([`flows`](flows.md#ordem)) | `basic.nack` com requeue | `requeued` |
 | `dead_letter(reason)` | como em `direct-message` | como em `direct-message` | `dead_letter` |
 
 - **Precedência**, quando uma volta mistura casos: `retry(postgres)` > `retry(attempt, n)` > `retry(rate_limit)` > `requeue` > `ack`. Uma Delivery adiada numa volta que também teve `retrying` volta junto, com o atraso do `retry(attempt, n)`.
@@ -158,7 +158,7 @@ O adiamento não pode gastar Attempt, e `direct-message` grava a Attempt `sendin
 
 ## `Idempotency-Key`
 
-Em `POST /v1/direct-messages`, com a semântica de [Garantias de entrega](https://github.com/felipemaejima/message-dispatcher/issues/13#issuecomment-8108066529) e a forma do [Contrato da API HTTP](https://github.com/felipemaejima/message-dispatcher/issues/21#issuecomment-8125991421), que segue o draft IETF `httpapi-idempotency-key-header`. `flows` liga o mesmo mecanismo em `POST /v1/events`. As outras rotas ignoram o header.
+Em `POST /v1/direct-messages`, com a semântica de [Garantias de entrega](https://github.com/felipemaejima/message-dispatcher/issues/13#issuecomment-8108066529) e a forma do [Contrato da API HTTP](https://github.com/felipemaejima/message-dispatcher/issues/21#issuecomment-8125991421), que segue o draft IETF `httpapi-idempotency-key-header`. O mesmo mecanismo vale em [`POST /v1/events`](flows.md#post-v1events), com a impressão digital sobre o `type` `event`. As outras rotas ignoram o header.
 
 ### Header
 
@@ -274,7 +274,7 @@ Sem mudança no `GLOSSARY.md`, no `.env.example` nem no `payload.json`: não há
 | O quê | Spec dona |
 |---|---|
 | Cenários S5, S6 e S7, calibração do prefetch e do semáforo, recalibração do teto de 5 s | [`benchmark`](benchmark.md) |
-| `Idempotency-Key` em `POST /v1/events`, `flow_batch` com o mesmo desfecho | `flows` |
+| `flow_batch` com o mesmo desfecho | `flows` |
 | `delivery_report` com `ack` ou `retry(postgres)` | `delivery-reports` |
 | Adapter Redis Streams: atraso por sorted set calculado de `n`, reclaim e dead-letter | `redis-broker` |
 

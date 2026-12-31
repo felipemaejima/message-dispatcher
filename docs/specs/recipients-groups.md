@@ -186,7 +186,7 @@ A lista vai ordenada por `external_id`, então duas chamadas concorrentes travam
 
 Em `internal/ports`, implementados em `internal/providers/postgres/`:
 - **`Recipients`**: criar, ler, listar, `Patch` e apagar (as escritas com a entrada de auditoria), `Save` e a leitura de Addresses de vários `external_id` de um Project, numa query (o passo 5a);
-- **`Groups`**: criar, ler, listar e apagar, adicionar e remover membros (com a entrada de auditoria) e listar membros.
+- **`Groups`**: criar, ler, listar e apagar, adicionar e remover membros (com a entrada de auditoria), listar membros e a página da audiência dos Groups de um Flow, num snapshot só (a query de [Audiência](flows.md#audiência) de `flows`).
 
 Os fakes em memória dos testes unitários fazem as vezes da segunda implementação.
 
@@ -237,7 +237,6 @@ Nenhuma variável nova.
 
 | O quê | Spec dona |
 |---|---|
-| `save` do Event na expansão, o `to` do Event, a audiência paginada dos Groups do Flow e a deduplicação de `to` ∪ Groups | `flows` |
 | A leitura de `.recipient.attributes` e `.recipient.addresses` no lote, para os [Dados do template](templates.md#dados-do-template), e o `missing_data` | `flows` |
 | Como o S4 cadastra os 100k Recipients antes dos membros do Group | `benchmark` |
 

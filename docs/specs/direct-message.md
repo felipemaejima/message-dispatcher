@@ -52,7 +52,7 @@ Uma fila, um objeto JSON, com os campos no nível de cima ([Contrato da fila v2]
 | Campo | Regra |
 |---|---|
 | `version` | `2`. Ausente ou outro valor: dead-letter `unsupported_version`. Um campo opcional novo não muda a versão |
-| `type` | `direct_message` nesta spec. `event` chega com `flows` (ver [Fora desta spec](#fora-desta-spec)) |
+| `type` | `direct_message` nesta spec. `event` é o [Event de `flows`](flows.md#event) |
 | `project` | slug de um Project existente |
 | `id` | UUID, diferente do UUID nulo (`00000000-…`), que em `rejected_publications` quer dizer "sem id" |
 | `occurred_at` | RFC 3339, dentro da [janela](#janela-de-occurred_at) |
@@ -391,8 +391,6 @@ Saem `RESEND_API_KEY` e `EMAIL_FROM`. As variáveis do teste do Resend (`RESEND_
 | `type: event`, `POST /v1/events`, `flow_batch`, Flow runs, fila `bulk`, filtro `flow` e colunas de Flow e Template em `deliveries` | `flows` |
 | `delivery_report`, colunas `*_at` e a referência opaca no `Send` | `delivery-reports` |
 | Adapter Redis Streams de `Consumer` e `Publisher` | `redis-broker` |
-
-Até `flows`, um `type: event` na fila vai para a dead-letter com `unknown_type`.
 
 Fora do v2: guardar o conteúdo ou o payload, busca pelo valor do Address, retenção por Project, reprocessar a dead-letter pela API e tracing.
 
