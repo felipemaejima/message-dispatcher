@@ -617,7 +617,9 @@ func TestProviderReportingADeliveryHasTheFirstReportOfEachTypeWinWithoutChanging
 		{"outro project", with(func(r *domain.ReportRecord) { r.Project = "globex" }), false},
 		{"outro channel", with(func(r *domain.ReportRecord) { r.Channel = "sms" }), false},
 		{"occurred_at sem partição", with(func(r *domain.ReportRecord) { r.OccurredAt = occurredAt.AddDate(-1, 0, 0) }), false},
-		{"um bounced", with(func(r *domain.ReportRecord) { r.Type, r.ReportedAt = domain.ReportBounced, deliveredAt.Add(time.Minute) }), true},
+		{"um bounced", with(func(r *domain.ReportRecord) {
+			r.Type, r.ReportedAt = domain.ReportBounced, deliveredAt.Add(time.Minute)
+		}), true},
 	} {
 		if recorded, err := history.RecordReport(ctx, tc.report); err != nil || recorded != tc.want {
 			t.Errorf("%s: recorded %v (%v), quer %v", tc.name, recorded, err, tc.want)

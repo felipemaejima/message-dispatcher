@@ -321,7 +321,7 @@ func TestWhoReadsADeliveryInEachRouteSeesWhenTheProviderReportedEachTypeAndNullF
 			var d struct{ Reports any }
 			return d.Reports, json.Unmarshal(b, &d)
 		},
-		"/v1/publications/" + publicationID.String() + "/deliveries": firstReports,
+		"/v1/publications/" + publicationID.String() + "/deliveries":       firstReports,
 		"/v1/deliveries?from=2026-12-27T14:00:00Z&to=2026-12-27T14:10:00Z": firstReports,
 	} {
 		w := readHistory(h, manageKey, path)

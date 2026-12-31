@@ -23,9 +23,9 @@ const DaysAhead = 7
 
 // The types of the envelope the worker handles.
 const (
-	TypeDirectMessage = "direct_message"
-	TypeEvent         = "event"
-	TypeFlowBatch     = "flow_batch"      // internal, out of the public contract (docs/specs/flows.md#flow_batch)
+	TypeDirectMessage  = "direct_message"
+	TypeEvent          = "event"
+	TypeFlowBatch      = "flow_batch"      // internal, out of the public contract (docs/specs/flows.md#flow_batch)
 	TypeDeliveryReport = "delivery_report" // internal, and no Publication (docs/specs/delivery-reports.md#delivery_report-na-fila)
 )
 

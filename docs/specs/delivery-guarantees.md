@@ -275,7 +275,6 @@ Sem mudança no `GLOSSARY.md`, no `.env.example` nem no `payload.json`: não há
 | O quê | Spec dona |
 |---|---|
 | Cenários S5, S6 e S7, calibração do prefetch e do semáforo, recalibração do teto de 5 s | [`benchmark`](benchmark.md) |
-| `delivery_report` com `ack` ou `retry(postgres)` | `delivery-reports` |
 | Adapter Redis Streams: atraso por sorted set calculado de `n`, reclaim e dead-letter | `redis-broker` |
 
 Fora do v2: limitador global entre réplicas, reprocessar a dead-letter pela API, guardar a resposta do POST para o replay e exactly-once.

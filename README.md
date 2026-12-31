@@ -959,8 +959,9 @@ curl -H "Authorization: Bearer $project_key" "localhost:8080/v1/deliveries/$deli
   no Event sem Flow); `reason` e `missing` só no `blocked`, `recipient_count` só no `expanded`;
 - `GET /v1/publications/{id}/deliveries`: a página das Deliveries, por `id`, cada uma `{id,
   publication_id, occurred_at, channel, recipient: {external_id}, address, status, reason, flow,
-  template: {key, version}, created_at, updated_at}`. `flow` (a `key`) e `template` (a versão
-  congelada na expansão) vêm `null` na Direct message;
+  template: {key, version}, created_at, updated_at, reports: {delivered_at, bounced_at,
+  complained_at, rejected_at}}`. `flow` (a `key`) e `template` (a versão congelada na expansão)
+  vêm `null` na Direct message;
 - `GET /v1/deliveries/{id}`: a Delivery, com `attempts: [{number, started_at, duration_ms,
   result, provider, provider_message_id, http_status, provider_code, error}]` por `number`
   (`[]` numa Delivery pulada). Um campo sem valor vem `null`, e o `duration_ms` de uma
@@ -968,6 +969,24 @@ curl -H "Authorization: Bearer $project_key" "localhost:8080/v1/deliveries/$deli
 
 O `address` vem `null` para a chave `publish`, mesmo quando a Delivery teve um: ele pode ser o
 Address do cadastro de Recipients, que a `publish` não lê. A `manage` e a `admin` veem o valor.
+
+**Delivery reports.** O `reports` traz o que o Provider informou depois de aceitar a Delivery,
+cada campo com o horário do evento no Provider, ou `null` enquanto ele não informou:
+
+| Campo | O Provider informou que |
+|---|---|
+| `delivered_at` | entregou ao servidor do destinatário |
+| `bounced_at` | o servidor do destinatário recusou (qualquer bounce) |
+| `complained_at` | o destinatário marcou como spam |
+| `rejected_at` | desistiu de enviar depois de aceitar (no Resend, `email.failed` e `email.suppressed`) |
+
+Vale o primeiro report de cada tipo: uma repetição, um report fora de ordem ou um replay não
+muda o valor. O `status` nunca muda por um report: `sent` quer dizer "aceito pelo Provider", e
+uma Delivery `sent` pode ter `bounced_at`. O worker grava cada report que chega na fila `bulk`
+como `delivery_report` (um objeto interno, como o `flow_batch`), só na Delivery do Project e
+do Channel dele; a rota de webhook que os recebe do Provider e os publica ainda é planejada
+([spec](docs/specs/delivery-reports.md)). O `Send` leva a referência que o Provider ecoa: no
+Resend, a tag `dispatcher_ref` de cada e-mail.
 
 **O histórico é eventual**: o `GET` responde 404 até o worker consumir a Publication, e
 também para um `id` inexistente, que não é UUID ou de outro Project. O `occurred_at` é
@@ -1074,8 +1093,9 @@ do `worker`.
 | `dispatcher_history_batch_size` | histogram | (nenhum) | Deliveries por gravação (buckets 1 a 10000) |
 | `dispatcher_history_write_seconds` | histogram | (nenhum) | duração da transação de cada gravação |
 | `dispatcher_flow_runs_total` | counter | `project`, `status` | Flow runs que nasceram ou passaram de `blocked` a `expanded`, com o `status` novo |
+| `dispatcher_delivery_reports_total` | counter | `project`, `channel`, `provider`, `type`, `result` | Delivery reports gravados, com o tipo (`delivered`, `bounced`, `complained`, `rejected`) em `type` e `recorded` (preencheu o campo) ou `ignored` (repetido, ou sem Delivery do Project e do Channel) em `result`. Não contam em `dispatcher_deliveries_total` |
 
-Os valores de `status`, `reason` e `result` são os do histórico, nunca o texto do Provider.
+Os valores de `status`, `reason`, `result` e `type` são os do histórico, nunca o texto do Provider.
 
 #### Métricas do `Consumer` e do HTTP
 
@@ -1219,7 +1239,7 @@ O `serve`, o `work`, o `instance-key` e o `rotate-credentials` abrem um `pgxpool
 
 | Nível | O quê |
 |---|---|
-| `debug` | request 2xx; Delivery `sent` ou `skipped`; cada Attempt (`attempt`, com o `result`); Flow expandido, com `recipient_count` |
+| `debug` | request 2xx; Delivery `sent` ou `skipped`; cada Attempt (`attempt`, com o `result`); Flow expandido, com `recipient_count`; Delivery report `recorded` ou `ignored` (`delivery report recorded`/`delivery report ignored`, com `project`, `channel`, `delivery_id` e `type`) |
 | `info` | boot (`api started`, `worker started`, com as portas), `topology declared`, desligamento; rodada do job de partições que criou ou apagou algo; `rotate-credentials` com as contagens; `consumer resumed`; request 4xx; Delivery que vai para `retrying` |
 | `warn` | Delivery `failed`; dead-letter, com `reason`; adiamento por rate limit, com `project` e `channel`; Flow `blocked` (`flow blocked`, com `flow_run_id` e `missing`); lote que o broker não aceitou |
 | `error` | Postgres ou broker fora (`health check failed` uma vez por pane, `consumer paused` uma vez por pausa, a conexão do broker perdida); credencial que nenhuma chave decifra, com `project` e `channel`; request 5xx e panic |

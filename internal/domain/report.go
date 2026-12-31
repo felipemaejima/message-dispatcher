@@ -2,8 +2,8 @@ package domain
 
 import (
 	"encoding/base64"
-	"encoding/json"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"time"
 	"uuid"

@@ -82,7 +82,7 @@ Omitir `settings` ou `credentials` equivale a `{}`, o que basta para um Provider
 ### `Send`
 
 - `domain.ChannelConfig` leva `settings` e `credentials` já decifradas.
-- A assinatura é a de [`direct-message`](direct-message.md#classificação-do-send): `Send(ctx, domain.ChannelConfig, domain.OutboundDelivery) (providerMessageID string, err error)`, com a Delivery (id, Address, conteúdo) e o erro classificado em `*domain.ProviderError` (`permanent`/`transient`/`rate_limited`). A referência opaca dos Delivery reports entra em `delivery-reports`.
+- A assinatura é a de [`direct-message`](direct-message.md#classificação-do-send): `Send(ctx, domain.ChannelConfig, domain.OutboundDelivery) (providerMessageID string, err error)`, com a Delivery (id, [referência opaca](delivery-reports.md#referência-opaca-da-delivery), Address, conteúdo) e o erro classificado em `*domain.ProviderError` (`permanent`/`transient`/`rate_limited`).
 - O adapter pode guardar clientes por credencial internamente. A factory por Channel foi rejeitada, porque seria uma interface sem segunda implementação.
 
 ### Registro de Providers

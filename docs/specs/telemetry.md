@@ -100,13 +100,12 @@ Um endpoint só, com semântica de readiness. O Compose tem um estado de health 
 | `dispatcher_history_batch_size` | histogram | (nenhum) | histórico |
 | `dispatcher_history_write_seconds` | histogram | (nenhum) | histórico |
 | `dispatcher_flow_runs_total` | counter | `project`, `status` | histórico |
+| `dispatcher_delivery_reports_total` | counter | `project`, `channel`, `provider`, `type`, `result` | histórico |
 | `dispatcher_consumer_outcomes_total` | counter | `outcome`, `queue` | `Consumer` |
 | `dispatcher_rejected_publications_total` | counter | `reason`, `queue` | `Consumer` |
 | `dispatcher_http_requests_total` | counter | `route`, `method`, `code` | Gin |
 | `dispatcher_http_request_duration_seconds` | histogram | `route`, `method` | Gin |
 | `dispatcher_build_info` | gauge = 1 | `version` | `serve` e `work` |
-
-`dispatcher_delivery_reports_total` chega com `delivery-reports` (ver [Fora desta spec](#fora-desta-spec)).
 
 ### Histórico
 
@@ -122,6 +121,7 @@ Medidas no adapter Postgres do port `History` de [`direct-message`](direct-messa
 - **`delivery_latency_seconds`**: na transição para `sent`, `started_at` + `duration_ms` da Attempt `succeeded` − `occurred_at` da Publication. Os três valores são os gravados, devolvidos pelo `RETURNING` das duas instruções (o `duration_ms` em milissegundos inteiros). É a definição do p99 ponta a ponta do gate do [benchmark](https://github.com/felipemaejima/message-dispatcher/issues/17#issuecomment-8123390791).
   - **Latência negativa não é observada**: o `occurred_at` pode estar até `domain.DaysAhead` (7) dias à frente e os relógios do integrador e do worker divergem, então o fim da Attempt pode cair antes dele. A amostra sai do histogram (sem levar a 0, que distorceria os buckets baixos), para não puxar o `_sum` nem o p99 do gate. O `deliveries_total` conta o `sent` mesmo assim.
 - **`flow_runs_total`**: uma unidade por linha de `flow_runs` que nasceu ou passou de `blocked` a `expanded`, com o `status` novo, pelo `RETURNING` da instrução dos Flow runs ([`flows`](flows.md#flow-runs)). A reexpansão que não muda a linha não conta.
+- **`delivery_reports_total`**: uma unidade por `RecordReport` que não falhou, depois da sua instrução e fora do `Record`, com o `report_type` em `type` e `recorded` (preencheu a coluna) ou `ignored` (tocou 0 linhas) em `result` ([`delivery-reports`](delivery-reports.md#telemetria)). O report não conta em `deliveries_total`.
 - **`history_batch_size`**: o número de Deliveries no `Record`. **`history_write_seconds`**: a duração da transação do `Record`.
 - Se o plano B do gravador separado vier, as métricas vão com o adapter.
 
@@ -178,8 +178,8 @@ Histogramas clássicos, com buckets fixos no código:
 
 ### Cardinalidade
 
-- **Rótulos fechados**: só `project`, `channel`, `provider`, `status`, `reason`, `result`, `outcome`, `queue`, `version` e, no HTTP, `route`/`method`/`code`.
-- Os valores de `status`, `reason`, `result` e `queue` vêm de enums de `internal/domain`, e os de `outcome` derivam do `Outcome` do domínio, do seu `Kind` e da sua `Cause` (a [tabela do `Consumer`](#consumer)): `deferred` e `requeued` não têm constante própria. Nunca do texto do Provider.
+- **Rótulos fechados**: só `project`, `channel`, `provider`, `status`, `reason`, `result`, `type`, `outcome`, `queue`, `version` e, no HTTP, `route`/`method`/`code`.
+- Os valores de `status`, `reason`, `result`, `type` (o tipo do Delivery report) e `queue` vêm de enums de `internal/domain`, e os de `outcome` derivam do `Outcome` do domínio, do seu `Kind` e da sua `Cause` (a [tabela do `Consumer`](#consumer)): `deferred` e `requeued` não têm constante própria. Nunca do texto do Provider.
 - **Nunca são rótulo**: nome de Event, Flow, Template ou Group, `external_id`, Address e qualquer id.
 - O custo aceito é dezenas de Projects × poucos Channels por instância.
 
@@ -268,7 +268,7 @@ Sem mudança no `GLOSSARY.md`, nos ADRs, no `payload.json` nem no OpenAPI: não 
 
 | O quê | Spec dona |
 |---|---|
-| `dispatcher_delivery_reports_total` (`project`, `channel`, `provider`, `type`, `result`) e o log da rota de webhook | `delivery-reports` |
+| O log da rota de webhook | `delivery-reports` |
 | Métricas do adapter Redis Streams (a dead-letter que ele mesmo faz conta direto em `rejected_publications_total`, inclusive o poison) e o `redis_exporter` | `redis-broker` |
 | Cenários, coleta e relatório do benchmark | [`benchmark`](benchmark.md) |
 

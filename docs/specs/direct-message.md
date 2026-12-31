@@ -215,7 +215,7 @@ O `Send` de [`channels`](channels.md#send) troca a `domain.Message` do v1 pela D
 Send(ctx context.Context, channel domain.ChannelConfig, delivery domain.OutboundDelivery) (providerMessageID string, err error)
 ```
 
-- `domain.OutboundDelivery` leva o id da Delivery, o Address e o conteúdo do Channel (`map[string]string`).
+- `domain.OutboundDelivery` leva o id da Delivery, o `Ref` (a [referência opaca](delivery-reports.md#referência-opaca-da-delivery) que o Provider ecoa nos Delivery reports), o Address e o conteúdo do Channel (`map[string]string`).
 - Um erro do tipo `*domain.ProviderError` traz a classe (`permanent`, `transient` ou `rate_limited`), o status HTTP e o código do Provider, cada um separado, e a mensagem. Qualquer outro erro conta como `transient`.
 
 | Classe | Attempt | Delivery |
@@ -263,7 +263,7 @@ Quatro tabelas particionadas por `RANGE` diário, sem partição `DEFAULT` e sem
 - **`address`** guarda o valor usado no envio. É nulo quando a Delivery foi pulada ou falhou antes de ter Address.
 - **`error`** guarda a mensagem do Provider truncada em 1 KiB. O corpo cru da resposta não é guardado.
 - **`rejected_publications`** é particionada por `received_at`, não por `occurred_at`, porque um `occurred_at` ausente ou fora da janela é justamente um dos motivos de rejeição.
-- **Colunas de outras specs**: [`flows`](flows.md#migrations) acrescenta o Flow e a versão do Template em `deliveries` e cria a tabela de Flow runs. `delivery-reports` acrescenta `delivered_at`/`bounced_at`/`complained_at`/`rejected_at`. Todas entram por migration aditiva.
+- **Colunas de outras specs**: [`flows`](flows.md#migrations) acrescenta o Flow e a versão do Template em `deliveries` e cria a tabela de Flow runs. [`delivery-reports`](delivery-reports.md#migration-011_delivery_reportssql) acrescenta `delivered_at`/`bounced_at`/`complained_at`/`rejected_at`. Todas entram por migration aditiva.
 - **Dias em UTC**: os limites de partição são dias UTC, criados com `FOR VALUES FROM ('2026-12-27 00:00+00') TO ('2026-12-28 00:00+00')`, com nome `<tabela>_pYYYYMMDD`.
 
 ### O que cada Publication grava
@@ -327,7 +327,7 @@ Todas sob `/v1`, com o cursor e o formato de página de [`foundation`](foundatio
 - **`occurred_at` opcional** nas três rotas por id. Com ele, a busca poda as partições. Sem ele, se o `id` existe com mais de um `occurred_at` no Project, a resposta é 409 `ambiguous-id`, com a extensão `candidates` (a lista dos `occurred_at`, em ordem crescente). Um `occurred_at` fora do RFC 3339 responde 400 `validation`. O mesmo vale para `GET /deliveries/{id}`, porque o id da Delivery deriva do `id` da Publication.
 - **404**: inexistente, em outro Project, ou ainda não consumida pelo worker, e também um `id` que não é UUID, que não nomeia nada. Em `GET /publications/{id}/deliveries`, o 404 e o 409 são os da Publication: uma Publication que não existe não dá página vazia. A doc avisa que o histórico é eventual.
 - **Publication**: `{id, type, occurred_at, received_at, recipient_count, delivery_counts: [{status, reason, count}]}`. As contagens são calculadas sob demanda. `// ponytail: contagem sob demanda; contadores agregados se o S9 pesar.` O [S9](benchmark.md#s8-e-s9) mede: numa Publication de 2M Deliveries, o `GET` leva 141,2 ms de p50 e 171,9 ms de p99, num seq scan paralelo da partição do dia que cresce com as Deliveries da Publication. É relatório, sem regra própria, e o atalho fica ([registro do S9](../benchmarks/2026-12-30-s9.md)).
-- **Delivery**: `{id, publication_id, occurred_at, channel, recipient: {external_id}, address, status, reason, created_at, updated_at}`. Em `GET /deliveries/{id}`, mais `attempts: [{number, started_at, duration_ms, result, provider, provider_message_id, http_status, provider_code, error}]`, por `number`, `[]` numa Delivery sem Attempt.
+- **Delivery**: `{id, publication_id, occurred_at, channel, recipient: {external_id}, address, status, reason, created_at, updated_at}`, mais o objeto `reports` de [`delivery-reports`](delivery-reports.md#consulta). Em `GET /deliveries/{id}`, mais `attempts: [{number, started_at, duration_ms, result, provider, provider_message_id, http_status, provider_code, error}]`, por `number`, `[]` numa Delivery sem Attempt.
 - **`null`**: o que a coluna guarda como nulo vem `null` no JSON, nunca omitido: `reason` (inclusive na contagem), `recipient.external_id`, `address` e, na Attempt, `provider_message_id`, `http_status`, `provider_code` e `error`. O `duration_ms` é `null` enquanto a Attempt está `sending`.
 - **`address` e o escopo**: em `GET /publications/{id}/deliveries` e `GET /deliveries/{id}`, o `address` vem `null` para uma chave que não cobre `manage` (a `publish`), mesmo quando a coluna tem valor: a Delivery pode guardar o Address do cadastro, que a `publish` não lê ([`recipients-groups`](recipients-groups.md#worker-a-direct-message-com-o-cadastro)). Vale também para o Address inline. A `manage` e a `admin` veem o valor. O `reason` continua visível, e com ele a diferença entre `recipient_not_found` e `missing_address`, aceita na mesma spec.
 - **`GET /deliveries`**: `from` obrigatório, `to` com padrão "agora", ambos sobre `occurred_at` (`from` ≤ `occurred_at` < `to`, em RFC 3339, como em `GET /audit-log`), e os filtros `status`, `reason`, `channel`, `recipient` (`external_id`) e `publication` (id). Os filtros filtram dentro de (`project`, período), por igualdade, e um valor que nada guarda dá página vazia. Um `publication` que não é UUID, ou um filtro com o caractere NUL ou UTF-8 inválido, que o `text` do Postgres nem aceita, responde 400 `validation`. O item é o da Delivery, sem as Attempts. Não há busca pelo valor do Address. O filtro `flow` (a `key` do Flow) é o de [`flows`](flows.md#consulta).
@@ -388,7 +388,6 @@ Saem `RESEND_API_KEY` e `EMAIL_FROM`. As variáveis do teste do Resend (`RESEND_
 
 | O quê | Spec dona |
 |---|---|
-| `delivery_report`, colunas `*_at` e a referência opaca no `Send` | `delivery-reports` |
 | Adapter Redis Streams de `Consumer` e `Publisher` | `redis-broker` |
 
 Fora do v2: guardar o conteúdo ou o payload, busca pelo valor do Address, retenção por Project, reprocessar a dead-letter pela API e tracing.
