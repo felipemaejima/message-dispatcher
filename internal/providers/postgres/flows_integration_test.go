@@ -317,3 +317,32 @@ func TestAnEventReadsTheFlowsOfItsNameWithTheCurrentVersionOfTheirTemplateAndThe
 		t.Errorf("Flows de globex %+v (%v), quer nenhum", none, err)
 	}
 }
+
+func TestALotFindsItsFlowByIncarnationUntilItIsDeleted(t *testing.T) {
+	flows, _, _, _ := flowsOn(t)
+	ctx := context.Background()
+	flow, entry := flowCreation("receipts")
+	if _, err := flows.CreateFlow(ctx, flow, entry); err != nil {
+		t.Fatal(err)
+	}
+	triggered, err := flows.EventFlows(ctx, "acme", "order.paid")
+	if err != nil || len(triggered) != 1 {
+		t.Fatalf("Flows %+v (%v)", triggered, err)
+	}
+	id := triggered[0].ID
+
+	live, err := flows.FlowExists(ctx, "acme", id)
+	elsewhere, _ := flows.FlowExists(ctx, "globex", id)
+	if err != nil || !live || elsewhere {
+		t.Errorf("existe %v em acme (%v) e %v em globex, quer só em acme", live, err, elsewhere)
+	}
+	if err := flows.DeleteFlow(ctx, "acme", "receipts", flowEntry("delete", "receipts")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := flows.CreateFlow(ctx, flow, entry); err != nil { // the same key, another incarnation
+		t.Fatal(err)
+	}
+	if live, err := flows.FlowExists(ctx, "acme", id); err != nil || live {
+		t.Errorf("existe %v (%v) depois do DELETE, quer não: o Flow recriado tem outro id", live, err)
+	}
+}
