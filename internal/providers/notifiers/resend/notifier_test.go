@@ -303,12 +303,12 @@ func TestResendReportingAnEmailEventHasItTranslatedByTheTableWithTheEventsTime(t
 }
 
 func TestResendReportingAnEmailSentOutsideTheServiceHasAnEmptyRef(t *testing.T) {
-	for _, data := range []string{`{}`, `{"tags": {"other": "x"}}`, `{"tags": null}`} {
-		body := `{"type": "email.bounced", "created_at": "2026-12-27T14:03:05Z", "data": ` + data + `}`
+	for _, data := range []string{`, "data": {}`, `, "data": {"tags": {"other": "x"}}`, `, "data": {"tags": null}`, `, "data": null`, ``} {
+		body := `{"type": "email.bounced", "created_at": "2026-12-27T14:03:05Z"` + data + `}`
 		reports, err := at(signedAt).ParseReports(webhookChannel, signed(body), []byte(body))
 
 		if err != nil || len(reports) != 1 || reports[0].Ref != "" {
-			t.Errorf("data %s: got %+v, %v, want one report with an empty Ref", data, reports, err)
+			t.Errorf("body %s: got %+v, %v, want one report with an empty Ref", body, reports, err)
 		}
 	}
 }

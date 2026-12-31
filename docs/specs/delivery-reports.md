@@ -100,8 +100,9 @@ type Notifier interface {
 | `email.failed`, `email.suppressed` | `rejected` |
 | os demais (`email.sent`, `email.delivery_delayed`, `email.opened`, `email.clicked`, `email.scheduled`, `email.received`, eventos que não são de e-mail) | lista vazia |
 
-  - `Ref` = `data.tags.dispatcher_ref`, vazio se ausente.
+  - `Ref` = `data.tags.dispatcher_ref`, vazio se ausente, inclusive com `data` ausente ou `null`.
   - `ReportedAt` = o `created_at` do nível de cima, o horário do evento. O `data.created_at` é o da criação do e-mail.
+  - **Corpo não entendido** (o "outro erro" da tabela acima: 204 e log `warn`): corpo que não é um objeto JSON e, num evento do enum, `created_at` ausente ou fora do RFC 3339, `data` que não é objeto nem `null`, ou `data.tags` que não é objeto nem `null`. Sem `created_at` não há o horário do evento para gravar, e um `data` de outro formato é o formato do Resend que mudou.
 - **Um webhook é da conta do Resend, não do Channel.** Dois Channels na mesma conta recebem os reports um do outro, e cada um grava só os seus (ver [Gravação](#worker-o-delivery_report)). O operador pode filtrar por evento no painel do Resend, mas não por Channel.
 
 ### `fake`
