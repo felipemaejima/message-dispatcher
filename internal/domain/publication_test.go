@@ -49,10 +49,10 @@ func TestSystemPublishingAValidDirectMessageHasItReadWithOccurredAtInMicrosecond
 		t.Fatalf("refused: %v", err)
 	}
 	want := DirectMessage{
-		Project: "acme", ID: uuid.MustParse("0f8e2a4c-1b3d-4e5f-8a9b-0c1d2e3f4a5b"),
-		OccurredAt: time.Date(2026, 12, 27, 17, 3, 0, 123456000, time.UTC),
-		Content:    map[string]map[string]any{"email": {"subject": "Oi", "html": "<p>x</p>"}},
-		To:         []Recipient{{ExternalID: "u1", Addresses: map[string]string{"email": "a@b.com"}}},
+		Envelope: Envelope{Project: "acme", ID: uuid.MustParse("0f8e2a4c-1b3d-4e5f-8a9b-0c1d2e3f4a5b"),
+			OccurredAt: time.Date(2026, 12, 27, 17, 3, 0, 123456000, time.UTC)},
+		Content: map[string]map[string]any{"email": {"subject": "Oi", "html": "<p>x</p>"}},
+		To:      []Recipient{{ExternalID: "u1", Addresses: map[string]string{"email": "a@b.com"}}},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v, want %+v", got, want)
