@@ -62,6 +62,7 @@ func receiveReports(logger *slog.Logger, channels *application.Channels, notifie
 		}
 		for _, r := range reports {
 			if _, _, err := domain.DecodeDeliveryRef(r.Ref); err != nil {
+				// ponytail: descarte na API só no log debug; contador próprio se um Channel mal configurado precisar de alerta.
 				log.Debug("delivery report discarded")
 				continue
 			}

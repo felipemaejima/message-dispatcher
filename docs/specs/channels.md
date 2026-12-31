@@ -48,6 +48,7 @@ type Notifier interface {
 	Fields() domain.ProviderFields
 	ValidateChannel(settings, credentials map[string]any) error
 	Send(ctx context.Context, channel domain.ChannelConfig, delivery domain.OutboundDelivery) (providerMessageID string, err error) // desde direct-message
+	ParseReports(channel domain.ChannelConfig, header http.Header, body []byte) ([]domain.DeliveryReport, error) // desde delivery-reports
 }
 ```
 

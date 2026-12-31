@@ -128,6 +128,11 @@ func TestProviderCallingTheWebhookOfAChannelThatTakesNoReportsGets404AndNothingI
 		if got.Code != http.StatusNotFound || problemBody(t, got)["type"] != problemsURL+"not-found" || len(w.publisher.Published) != 0 {
 			t.Errorf("%s: status %d, published %d, want 404 not-found and nothing published", tc.name, got.Code, len(w.publisher.Published))
 		}
+		if line := requestLine(t, w.logs); tc.path == "globex/email" || tc.path == "acme/sms" {
+			if line["project"] != nil || line["channel"] != nil {
+				t.Errorf("%s: request line %v names what the URL said", tc.name, line)
+			}
+		}
 	}
 }
 

@@ -35,7 +35,7 @@ JSON malformado (sintaxe, tipo errado, corpo vazio, algo depois do valor) vem co
 
 ## unauthorized
 
-**401.** A rota exige `Authorization: Bearer <chave>` e o request veio sem header, com outro esquema, com a chave vazia, ou com uma chave desconhecida ou revogada. Todo 401 leva `WWW-Authenticate: Bearer` e o mesmo corpo, sem `detail`, para não dizer se a chave existiu.
+**401.** A rota exige `Authorization: Bearer <chave>` e o request veio sem header, com outro esquema, com a chave vazia, ou com uma chave desconhecida ou revogada. Todo 401 dessas rotas leva `WWW-Authenticate: Bearer` e o mesmo corpo, sem `detail`, para não dizer se a chave existiu.
 
 Na rota de webhook (`POST /v1/webhooks/{project}/{channel}`), que não aceita Bearer, o 401 é a assinatura do Provider ausente, inválida ou com o timestamp fora de 5 min, **sem** `WWW-Authenticate` e sem `detail`.
 
