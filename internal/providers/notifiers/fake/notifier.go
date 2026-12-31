@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math"
 	"math/rand/v2"
+	"net/http"
 	"strings"
 	"time"
 	"uuid"
@@ -75,4 +76,9 @@ func (n *Notifier) Send(ctx context.Context, channel domain.ChannelConfig, _ dom
 		return "", &domain.ProviderError{Class: domain.ClassTransient, Message: "fake provider: simulated failure"}
 	}
 	return uuid.New().String(), nil
+}
+
+// ParseReports is always domain.ErrNoReports: the fake emits no reports.
+func (n *Notifier) ParseReports(domain.ChannelConfig, http.Header, []byte) ([]domain.DeliveryReport, error) {
+	return nil, domain.ErrNoReports
 }

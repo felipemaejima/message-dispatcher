@@ -42,6 +42,9 @@ func (mailNotifier) ValidateChannel(settings, _ map[string]any) error {
 func (mailNotifier) Send(context.Context, domain.ChannelConfig, domain.OutboundDelivery) (string, error) {
 	return "", nil
 }
+func (mailNotifier) ParseReports(domain.ChannelConfig, http.Header, []byte) ([]domain.DeliveryReport, error) {
+	return nil, domain.ErrNoReports
+}
 
 // bareNotifier declares nothing, so a Channel on it needs no settings nor credentials.
 type bareNotifier struct{}
@@ -50,6 +53,9 @@ func (bareNotifier) Fields() domain.ProviderFields             { return domain.P
 func (bareNotifier) ValidateChannel(_, _ map[string]any) error { return nil }
 func (bareNotifier) Send(context.Context, domain.ChannelConfig, domain.OutboundDelivery) (string, error) {
 	return "", nil
+}
+func (bareNotifier) ParseReports(domain.ChannelConfig, http.Header, []byte) ([]domain.DeliveryReport, error) {
+	return nil, domain.ErrNoReports
 }
 
 // testNotifiers is a registry without the fake Provider.

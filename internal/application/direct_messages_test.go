@@ -1,6 +1,7 @@
 package application
 
 import (
+	"net/http"
 	"bytes"
 	"cmp"
 	"context"
@@ -46,6 +47,9 @@ func (n *recordingNotifier) Fields() domain.ProviderFields {
 	return f
 }
 func (n *recordingNotifier) ValidateChannel(_, _ map[string]any) error { return nil }
+func (*recordingNotifier) ParseReports(domain.ChannelConfig, http.Header, []byte) ([]domain.DeliveryReport, error) {
+	return nil, domain.ErrNoReports
+}
 func (n *recordingNotifier) Send(ctx context.Context, _ domain.ChannelConfig, d domain.OutboundDelivery) (string, error) {
 	if n.onSend != nil {
 		n.onSend(ctx)
