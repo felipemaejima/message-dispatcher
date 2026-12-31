@@ -110,14 +110,11 @@ func TestOperatorBootingServeOnRedisGetsTheRedisURL(t *testing.T) {
 	}
 }
 
-func TestOperatorBootingWorkOnRedisIsToldTheRedisConsumerComesLater(t *testing.T) {
-	vars := map[string]string{"BROKER": "redis", "REDIS_URL": "redis://x", "DATABASE_URL": "postgres://x", "CREDENTIALS_KEY": devKey}
-	var stdout, stderr bytes.Buffer
+func TestOperatorBootingWorkOnRedisGetsTheRedisURL(t *testing.T) {
+	cfg, err := loadWorkConfig(env(map[string]string{"BROKER": "redis", "REDIS_URL": "redis://x", "DATABASE_URL": "postgres://x", "CREDENTIALS_KEY": devKey}))
 
-	code := run(context.Background(), []string{"work"}, env(vars), &stdout, &stderr)
-
-	if code != 1 || !strings.Contains(stderr.String(), "the Redis Consumer does not exist yet") {
-		t.Errorf("exit %d, stderr %q, want work refused on redis", code, stderr.String())
+	if err != nil || cfg.broker != "redis" || cfg.brokerURL != "redis://x" {
+		t.Errorf("got %+v (%v), want work on redis://x", cfg, err)
 	}
 }
 

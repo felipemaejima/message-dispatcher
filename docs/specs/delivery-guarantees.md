@@ -45,7 +45,7 @@ A assinatura de [`direct-message`](direct-message.md#port-consumer-v2) não muda
 - **Precedência**, quando uma volta mistura casos: `retry(postgres)` > `retry(attempt, n)` > `retry(rate_limit)` > `requeue` > `ack`. Uma Delivery adiada numa volta que também teve `retrying` volta junto, com o atraso do `retry(attempt, n)`.
 - Um desfecho por Publication: o broker devolve a mensagem inteira, e o worker relê o estado no histórico na volta seguinte, como em `direct-message`.
 - **Por fila**: o adapter RabbitMQ consome a normal e a [`bulk`](flows.md#fila-bulk), cada uma no seu canal, e o desfecho se aplica no canal de onde a mensagem veio. O `reject` e o `nack` com requeue a devolvem à própria fila, com o delayed retry dela, e o `dead_letter` publica na `.dead`, única. O `retry(postgres)` em qualquer das duas pausa as duas.
-- **`n` é neutro de broker**: o adapter RabbitMQ o compara com o `x-delivery-count`, e o adapter Redis de `redis-broker` calcula o atraso direto dele.
+- **`n` é neutro de broker**: o adapter RabbitMQ o compara com o `x-delivery-count`, e o adapter Redis calcula o atraso direto dele, como nos [Desfechos de `redis-broker`](redis-broker.md#desfechos).
 
 ### Topologia
 
@@ -276,7 +276,7 @@ Sem mudança no `GLOSSARY.md`, no `.env.example` nem no `payload.json`: não há
 |---|---|
 | Cenários S5, S6 e S7, calibração do prefetch e do semáforo, recalibração do teto de 5 s | [`benchmark`](benchmark.md) |
 | `delivery_report` com `ack` ou `retry(postgres)` | `delivery-reports` |
-| Adapter Redis Streams: atraso por sorted set calculado de `n`, reclaim e dead-letter | `redis-broker` |
+| Adapter Redis Streams: reclaim | `redis-broker` |
 
 Fora do v2: limitador global entre réplicas, reprocessar a dead-letter pela API, guardar a resposta do POST para o replay e exactly-once.
 

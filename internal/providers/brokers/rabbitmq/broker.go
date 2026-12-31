@@ -11,20 +11,14 @@ import (
 
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
 	"github.com/felipemaejima/message-dispatcher/internal/ports"
-	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/promauto"
+	"github.com/felipemaejima/message-dispatcher/internal/providers/brokers/metrics"
 	amqp "github.com/rabbitmq/amqp091-go"
 )
 
+// The Consumer's metrics, shared with the other broker adapters.
 var (
-	consumerOutcomes = promauto.NewCounterVec(prometheus.CounterOpts{
-		Name: "dispatcher_consumer_outcomes_total",
-		Help: "Outcomes the worker applied to the broker, by queue.",
-	}, []string{"outcome", "queue"})
-	rejectedPublications = promauto.NewCounterVec(prometheus.CounterOpts{
-		Name: "dispatcher_rejected_publications_total",
-		Help: "Publications the worker dead-lettered, by reason and queue.",
-	}, []string{"reason", "queue"})
+	consumerOutcomes     = metrics.ConsumerOutcomes
+	rejectedPublications = metrics.RejectedPublications
 )
 
 // prefetch is how many messages a replica handles at once, one goroutine each.

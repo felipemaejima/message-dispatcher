@@ -221,7 +221,7 @@ GitHub Actions em `.github/workflows/`, runner `ubuntu-latest`.
   6. `govulncheck`, com versão fixada.
 
   O `golangci-lint` fica fora: o `vet` basta até uma dor real aparecer.
-- **Job `integration`**: `make up` constrói a imagem (só amd64), roda o `migrate` e espera o `--wait`. Depois roda `make test-integration` contra Postgres e RabbitMQ, sem `.env` e sem segredo: valem as senhas padrão do `Makefile`, e o teste do Resend pula. É também o smoke test da imagem e do `compose.yml`, então não há job de build separado no PR. Com os healthchecks de `api`/`worker` de [`telemetry`](telemetry.md#compose), o `make up` falha se um deles não ficar `healthy`, e um container em loop de restart não passa. O smoke test cresce com as specs: o Provider `fake` entra em `channels`, os healthchecks de `api`/`worker` em `telemetry` e o Redis em `redis-broker`. Não há testcontainers-go.
+- **Job `integration`**: `make up` constrói a imagem (só amd64), roda o `migrate` e espera o `--wait`. Depois roda `make test-integration` contra Postgres e RabbitMQ, sem `.env` e sem segredo: valem as senhas padrão do `Makefile`, e o teste do Resend pula. É também o smoke test da imagem e do `compose.yml`, então não há job de build separado no PR. Com os healthchecks de `api`/`worker` de [`telemetry`](telemetry.md#compose), o `make up` falha se um deles não ficar `healthy`, e um container em loop de restart não passa. O smoke test cresce com as specs: o Provider `fake` entra em `channels`, os healthchecks de `api`/`worker` em `telemetry` e o Redis em `redis-broker`: desde ele, o job roda numa matriz de `BROKER`, uma rodada de `make up` + `make test-integration` com `rabbitmq` e outra com `redis` ([CI de `redis-broker`](redis-broker.md#ci)). Não há testcontainers-go.
 - **Cadeia de suprimento e forks**:
   - só `pull_request`, nunca `pull_request_target`;
   - `permissions: contents: read` no nível do workflow;
@@ -300,7 +300,6 @@ As specs seguintes acrescentam as suas: `HISTORY_RETENTION_DAYS` (`direct-messag
 | `instance-key`, Projects, Project keys, middleware de auth, `audit_log`, a primeira migration e a configuração do sqlc | `tenancy` |
 | Channels, `GET /providers`, cifragem de credenciais, Provider `fake` e `FAKE_PROVIDER_ENABLED` | `channels` |
 | Envelope v2, `Publisher` com confirms, topologia completa do broker, pasta `brokers/`, histórico e partições, `HISTORY_RETENTION_DAYS` e a remoção do v1 | `direct-message` |
-| O `Consumer` Redis Streams e o Redis no job `integration` | `redis-broker` |
 
 Fora do v2: Kubernetes, AWS Lambda, rate limit da API (fica com o proxy do operador) e CORS (chega com a UI).
 
