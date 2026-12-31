@@ -347,3 +347,44 @@ func TestManagerDeletingAFlowFreesItsKeyAndAuditsTheDeletion(t *testing.T) {
 		t.Errorf("recreate: status %d, body %s, want 201", again.Code, again.Body.String())
 	}
 }
+
+func TestManagerDeletingATemplateOrAGroupAFlowCitesGets409ListingTheFlowsUntilTheFlowIsDeleted(t *testing.T) {
+	r, st := withFlows(t)
+	for _, body := range []string{receipts, `{"key": "alerts", "event": "x", "template": "receipt", "groups": ["vip"]}`,
+		`{"key": "welcomes", "event": "y", "template": "welcome"}`} {
+		if w := postAs(r, "/v1/flows", "Bearer "+manageKey, body); w.Code != http.StatusCreated {
+			t.Fatalf("status %d, body %s", w.Code, w.Body.String())
+		}
+	}
+
+	for path, want := range map[string][]any{
+		"/v1/templates/receipt": {"alerts", "receipts"},
+		"/v1/groups/vip":        {"alerts", "receipts"},
+		"/v1/groups/staff":      {"receipts"},
+	} {
+		w := deleteAs(r, path, "Bearer "+manageKey)
+
+		if w.Code != http.StatusConflict || problemBody(t, w)["type"] != problemsURL+"in-use" {
+			t.Errorf("%s: status %d, body %s, want 409 in-use", path, w.Code, w.Body.String())
+			continue
+		}
+		body := problemBody(t, w)
+		if !slices.Equal(body["flows"].([]any), want) || body["templates"] != nil || body["detail"] != "the Flows listed cite it: nothing was written" {
+			t.Errorf("%s: body %v, want flows %v", path, body, want)
+		}
+	}
+	if len(st.templates.Audit) != 0 || len(st.groups.Audit) != 0 || len(st.groups.Stored) != 3 {
+		t.Errorf("template audit %v, group audit %v, groups %v: want nothing written", st.templates.Audit, st.groups.Audit, st.groups.Stored)
+	}
+
+	for _, key := range []string{"receipts", "alerts"} {
+		if w := deleteAs(r, "/v1/flows/"+key, "Bearer "+manageKey); w.Code != http.StatusNoContent {
+			t.Fatalf("status %d, body %s", w.Code, w.Body.String())
+		}
+	}
+	for _, path := range []string{"/v1/templates/receipt", "/v1/groups/vip", "/v1/groups/staff"} {
+		if w := deleteAs(r, path, "Bearer "+manageKey); w.Code != http.StatusNoContent {
+			t.Errorf("%s after the Flows: status %d, body %s, want 204", path, w.Code, w.Body.String())
+		}
+	}
+}

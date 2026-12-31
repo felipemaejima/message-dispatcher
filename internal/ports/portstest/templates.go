@@ -88,6 +88,9 @@ func (s *Templates) DeleteTemplate(_ context.Context, project, key string, audit
 	if i < 0 {
 		return ports.ErrNotFound
 	}
+	if flows := s.Flows.citing(project, func(f domain.Flow) bool { return f.Template == key }); flows != nil {
+		return domain.InUse{Flows: flows}
+	}
 	audit.Before = domain.TemplateRef{Key: key, Version: s.live[i].current}
 	s.live = slices.Delete(s.live, i, i+1)
 	s.Audit = append(s.Audit, audit)

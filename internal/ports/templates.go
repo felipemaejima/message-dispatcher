@@ -33,6 +33,7 @@ type Templates interface {
 	UpdateTemplate(ctx context.Context, t domain.Template, audit domain.AuditEntry) (domain.Template, error)
 	// DeleteTemplate marks the live Template key of project deleted, with audit
 	// (Before its current version), together or neither. ErrNotFound: none.
+	// domain.InUse with the Flows that cite it: nothing written.
 	DeleteTemplate(ctx context.Context, project, key string, audit domain.AuditEntry) error
 	// ListTemplateVersions returns up to limit versions of the live Template
 	// key of project after the version after, by version, each as its Key,

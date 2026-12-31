@@ -30,13 +30,14 @@ func (e InvalidConfiguration) Error() string {
 }
 
 // InUse refuses a write that would leave a resource others cite without
-// service: Templates are the keys of the Templates that cite it. Nothing was
-// written.
+// service: Templates or Flows are the keys of those that cite it, in byte
+// order. Nothing was written.
 type InUse struct {
 	Templates []string
+	Flows     []string
 }
 
-func (e InUse) Error() string { return fmt.Sprintf("in use by templates %v", e.Templates) }
+func (e InUse) Error() string { return fmt.Sprintf("in use by templates %v, flows %v", e.Templates, e.Flows) }
 
 // RecipientRefused is a save of several Recipients refused for the one
 // ExternalID: Errors are at its own fields (attributes.tags), and nothing was
