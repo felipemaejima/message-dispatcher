@@ -141,21 +141,23 @@ Medidas no adapter RabbitMQ, **depois que o desfecho é aplicado** ao broker, e 
   | `dead_letter(reason)` | `dead_letter` |
 
   Conta o que foi aplicado: um `dead_letter` cujo publish na `.dead` falhou e voltou por `nack` conta `requeued`. O `ack`, `nack` ou `reject` que o amqp091-go recusa (canal já fechado) não conta nada: o broker devolve a mensagem sozinho.
-- **`rejected_publications_total`**: uma unidade por `dead_letter` aplicado (publish na `.dead` confirmado e `ack` na original), com o `reason` do enum de [`direct-message`](direct-message.md#motivos-de-dead-letter) (`malformed`, `too_large`, `unsupported_version`, `unknown_type`, `invalid`, `unknown_project`, `out_of_window`). Conta também `malformed` e `too_large`, que não ganham linha em `rejected_publications`. Sem `project`: a Publication inválida pode não ter.
+- **`rejected_publications_total`**: uma unidade por `dead_letter` aplicado (publish na `.dead` confirmado e `ack` na original), com o `reason` do enum de [`direct-message`](direct-message.md#motivos-de-dead-letter) (`malformed`, `too_large`, `unsupported_version`, `unknown_type`, `invalid`, `unknown_project`, `out_of_window` e, só no Redis, `delivery_limit`). Conta também `malformed`, `too_large` e `delivery_limit`, que não ganham linha em `rejected_publications`. Sem `project`: a Publication inválida pode não ter.
 - **Rótulo `queue`** nas duas: a fila de onde a mensagem veio, `default` ou `bulk` ([Fila `bulk`](flows.md#fila-bulk)), com os valores do `domain.Queue`.
 - O adiamento por rate limit não gera linha no histórico. Ele só aparece como `deferred`, sem `project` nem `channel`, e o log `warn` leva os dois.
 
 ### Poison
 
-A resolução do [Contrato de telemetria](https://github.com/felipemaejima/message-dispatcher/issues/20#issuecomment-8125158539) deixou para a spec confirmar se o poison chega ao consumer. **Não chega**:
+A resolução do [Contrato de telemetria](https://github.com/felipemaejima/message-dispatcher/issues/20#issuecomment-8125158539) deixou para a spec confirmar se o poison chega ao consumer. **No RabbitMQ, não chega**:
 - no RabbitMQ 4.3, o broker decide o `delivery-limit` quando a mensagem é devolvida: com o `delivery-count` acima do limite, ela vai direto para a `.dead`, com `x-death` `delivery_limit` (fato confirmado em [`delivery-guarantees`](delivery-guarantees.md#delayed-retry-no-rabbitmq-43), no código do `rabbit_fifo` da 4.3). O consumer nunca a recebe de novo, e o adapter não tem o que contar;
 - com o `reject` só quando `n` > `x-delivery-count`, o `delivery-count` só passa de 20 com um poison que derruba o worker repetidas vezes ([`delivery-guarantees`](delivery-guarantees.md#retryattempt-n-reject-ou-nack)). Quem cai não conta.
 
-Por isso, `rejected_publications_total` conta só a dead-letter decidida pelo worker, e o sinal do poison vem do broker, pelo plugin `rabbitmq_prometheus`, ligado na imagem oficial:
+Por isso, no RabbitMQ, `rejected_publications_total` conta só a dead-letter decidida pelo worker, e o sinal do poison vem do broker, pelo plugin `rabbitmq_prometheus`, ligado na imagem oficial:
 - `rabbitmq_global_messages_dead_lettered_delivery_limit_total{queue_type="rabbit_quorum_queue"}` ([`metrics.md`](https://github.com/rabbitmq/rabbitmq-server/blob/main/deps/rabbitmq_prometheus/metrics.md)), no `/metrics` padrão da porta 15692. A `.dead` recebe o poison das duas filas, a normal e a [`bulk`](flows.md#fila-bulk), e não tem dead-letter própria, então todo incremento é poison de uma delas, e o contador soma as duas;
 - a profundidade da `.dead` soma as duas origens, a dead-letter do worker e o poison, das duas filas. A diferença para `rejected_publications_total` é o poison.
 
 O README aponta as duas. Conferido num nó 4.3.9 (`curl rabbitmq:15692/metrics` na rede do Compose, com um poison forçado): o contador sai no `/metrics` padrão, com um rótulo a mais, `dead_letter_strategy`, que é `at_most_once` na topologia de [`direct-message`](direct-message.md#topologia) (sem `x-dead-letter-strategy`). A profundidade por fila sai em `rabbitmq_detailed_queue_messages{vhost,queue}`, e o `/metrics` padrão traz `rabbitmq_queue_messages` sem rótulo, a soma de todas as filas.
+
+**No Redis, chega ao adapter**, e ele o conta direto ([`redis-broker`](redis-broker.md#reclaim-e-poison)): o Redis não tem limite de entregas, então o adapter lê o contador da reply do `CLAIM` e, acima de 20, manda a entrada para a `.dead` com `reason` `delivery_limit`, sem chamar o handler. Conta `outcome` `dead_letter` e `rejected_publications_total{reason="delivery_limit"}`, que é o sinal do poison no Redis, sem exporter, e loga `warn` com `reason` e `queue`, sem `project` nem `publication_id`, que o adapter não lê.
 
 ### HTTP
 
@@ -269,7 +271,6 @@ Sem mudança no `GLOSSARY.md`, nos ADRs, no `payload.json` nem no OpenAPI: não 
 | O quê | Spec dona |
 |---|---|
 | `dispatcher_delivery_reports_total` (`project`, `channel`, `provider`, `type`, `result`) e o log da rota de webhook | `delivery-reports` |
-| O poison do adapter Redis Streams, contado direto em `rejected_publications_total` com `delivery_limit` | `redis-broker` |
 | Cenários, coleta e relatório do benchmark | [`benchmark`](benchmark.md) |
 
 Fora do v2: tracing distribuído (OTel, com o `traceparent` num header do broker, fora do payload), Prometheus, Grafana e Loki implantados, alertas, liveness separada e métricas de backlog dentro do app.

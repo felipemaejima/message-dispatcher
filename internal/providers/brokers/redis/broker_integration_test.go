@@ -1,9 +1,12 @@
 package redis
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -23,18 +26,24 @@ const (
 	maxDelay = 4 * time.Second
 )
 
-// brokerOn dials a Broker on a queue of its own, fresh, and returns it with a
-// client to look at the streams.
+// brokerOn dials a Broker on a queue of its own, fresh, with the production
+// reclaim, and returns it with a client to look at the streams.
 func brokerOn(t *testing.T) (*Broker, *goredis.Client, string) {
 	t.Helper()
 	client, queue := redisOn(t)
-	b, err := Dial(context.Background(), os.Getenv("REDIS_URL"), queue, minDelay, maxDelay)
+	return dialOn(t, queue, ClaimMinIdle, HeartbeatInterval), client, queue
+}
+
+// dialOn dials a Broker on queue with claimMinIdle and heartbeat.
+func dialOn(t *testing.T, queue string, claimMinIdle, heartbeat time.Duration) *Broker {
+	t.Helper()
+	b, err := Dial(context.Background(), os.Getenv("REDIS_URL"), queue, minDelay, maxDelay, claimMinIdle, heartbeat)
 	if err != nil {
 		t.Fatalf("erro no Dial: %v", err)
 	}
 	b.block = 100 * time.Millisecond // a stop waits out the read
 	t.Cleanup(func() { b.Close() })
-	return b, client, queue
+	return b
 }
 
 // redisOn is a client on REDIS_URL and a queue name of the test's own, whose
@@ -110,7 +119,7 @@ func TestAPIPublishingPutsEachQueueOnItsOwnStreamWithTheBodyField(t *testing.T) 
 func TestServeAndWorkDeclaringTheTopologyBothGetOneDispatcherGroupPerStream(t *testing.T) {
 	_, client, queue := brokerOn(t)
 
-	again, err := Dial(context.Background(), os.Getenv("REDIS_URL"), queue, minDelay, maxDelay)
+	again, err := Dial(context.Background(), os.Getenv("REDIS_URL"), queue, minDelay, maxDelay, ClaimMinIdle, HeartbeatInterval)
 	if err != nil {
 		t.Fatalf("o segundo Dial falhou: %v", err)
 	}
@@ -131,7 +140,7 @@ func TestSystemPublishingBeforeTheWorkerEverRanHasItsEntryReadByTheGroup(t *test
 		t.Fatalf("XADD: %v", err)
 	}
 
-	b, err := Dial(ctx, os.Getenv("REDIS_URL"), queue, minDelay, maxDelay)
+	b, err := Dial(ctx, os.Getenv("REDIS_URL"), queue, minDelay, maxDelay, ClaimMinIdle, HeartbeatInterval)
 	if err != nil {
 		t.Fatalf("erro no Dial: %v", err)
 	}
@@ -335,7 +344,7 @@ func TestWorkerReturningAMessageGetsItBackOnItsStreamAfterTheDelayOfItsOutcome(t
 
 func TestTwoWorkersMovingTheSameDelayedMessagesAtOnceDeliverEachOnce(t *testing.T) {
 	b, client, queue := brokerOn(t)
-	other, err := Dial(context.Background(), os.Getenv("REDIS_URL"), queue, minDelay, maxDelay)
+	other, err := Dial(context.Background(), os.Getenv("REDIS_URL"), queue, minDelay, maxDelay, ClaimMinIdle, HeartbeatInterval)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -563,5 +572,172 @@ func TestWorkerWithEveryPrefetchSlotBusyReadsTheNextMessageOnlyOnceAHandlerFinis
 	}
 	if n := started.Load(); n != prefetch+1 {
 		t.Errorf("handler rodou %d vezes, want %d", n, prefetch+1)
+	}
+}
+
+// readAsCrashed reads the one entry of stream as a consumer that then crashes:
+// it stays in that consumer's PEL, without an outcome. It returns its id.
+func readAsCrashed(t *testing.T, client *goredis.Client, stream string) string {
+	t.Helper()
+	read, err := client.XReadGroup(context.Background(), &goredis.XReadGroupArgs{Group: "dispatcher", Consumer: "crashed",
+		Streams: []string{stream, ">"}, Count: 1, Block: -1}).Result()
+	if err != nil || len(read) != 1 || len(read[0].Messages) != 1 {
+		t.Fatalf("leitura do consumer que cai: %+v (%v)", read, err)
+	}
+	return read[0].Messages[0].ID
+}
+
+func TestWorkerGetsTheMessageAReplicaThatCrashedHadInHandOnceClaimMinIdlePasses(t *testing.T) {
+	client, queue := redisOn(t)
+	const claimMinIdle = 500 * time.Millisecond
+	b := dialOn(t, queue, claimMinIdle, HeartbeatInterval)
+	if err := b.Publish(context.Background(), domain.QueueDefault, []byte(`{"orphan":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	readAsCrashed(t, client, queue)
+	crashed := time.Now()
+	handled := make(chan time.Time, 1)
+	stop := consuming(t, b, func(_ context.Context, body []byte) domain.Outcome {
+		if string(body) == `{"orphan":true}` {
+			handled <- time.Now()
+		}
+		return domain.Ack
+	})
+
+	select {
+	case at := <-handled:
+		if waited := at.Sub(crashed); waited < claimMinIdle {
+			t.Errorf("tomada em %v, want depois do claimMinIdle de %v", waited, claimMinIdle)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a mensagem da réplica que caiu nunca chegou ao handler")
+	}
+	eventually(t, "o stream não esvaziou", func() bool { return client.XLen(context.Background(), queue).Val() == 0 })
+	if err := stop(); err != nil {
+		t.Fatalf("Consume devolveu %v", err)
+	}
+	if n := pending(t, client, queue); n != 0 {
+		t.Errorf("PEL com %d entradas, want 0", n)
+	}
+}
+
+func TestWorkerSlowOnAMessageKeepsItFromAnotherReplicaThroughTheHeartbeat(t *testing.T) {
+	client, queue := redisOn(t)
+	const claimMinIdle = 500 * time.Millisecond
+	b := dialOn(t, queue, claimMinIdle, 100*time.Millisecond)
+	if err := b.Publish(context.Background(), domain.QueueBulk, []byte(`{"slow":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	started, release := make(chan struct{}), make(chan struct{})
+	stop := consuming(t, b, func(context.Context, []byte) domain.Outcome {
+		close(started)
+		<-release
+		return domain.Ack
+	})
+	<-started
+
+	// Another replica reads with the same CLAIM for several claimMinIdle.
+	for deadline := time.Now().Add(4 * claimMinIdle); time.Now().Before(deadline); {
+		read, err := client.XReadGroup(context.Background(), &goredis.XReadGroupArgs{Group: "dispatcher", Consumer: "other",
+			Streams: []string{queue + ".bulk", ">"}, Count: 1, Block: 100 * time.Millisecond, Claim: claimMinIdle}).Result()
+		if err != nil && !errors.Is(err, goredis.Nil) {
+			t.Fatalf("leitura da outra réplica: %v", err)
+		}
+		if len(read) > 0 && len(read[0].Messages) > 0 {
+			t.Fatalf("a outra réplica tomou %v enquanto o handler rodava", read[0].Messages[0].Values)
+		}
+	}
+
+	close(release)
+	eventually(t, "a bulk não esvaziou", func() bool { return client.XLen(context.Background(), queue+".bulk").Val() == 0 })
+	if err := stop(); err != nil {
+		t.Fatalf("Consume devolveu %v", err)
+	}
+}
+
+// crashedTimes leaves the one entry of stream in the PEL of a crashed
+// consumer, idle for long, as if delivered and lost delivered times.
+func crashedTimes(t *testing.T, client *goredis.Client, stream string, delivered int) {
+	t.Helper()
+	id := readAsCrashed(t, client, stream)
+	if err := client.Do(context.Background(), "XCLAIM", stream, "dispatcher", "crashed", 0, id,
+		"IDLE", time.Hour.Milliseconds(), "RETRYCOUNT", delivered, "JUSTID").Err(); err != nil {
+		t.Fatalf("XCLAIM RETRYCOUNT: %v", err)
+	}
+	p, err := client.XPendingExt(context.Background(), &goredis.XPendingExtArgs{Stream: stream, Group: "dispatcher", Start: "-", End: "+", Count: 1}).Result()
+	if err != nil || len(p) != 1 || p[0].RetryCount != int64(delivered) {
+		t.Fatalf("PEL forjado: %+v (%v), want %d entregas", p, err, delivered)
+	}
+}
+
+func TestWorkerGivenAMessageThatCrashedTheReplicasOver20TimesDeadLettersItWithoutHandlingIt(t *testing.T) {
+	client, queue := redisOn(t)
+	b := dialOn(t, queue, 100*time.Millisecond, HeartbeatInterval)
+	if err := b.Publish(context.Background(), domain.QueueDefault, []byte(`{"poison":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	crashedTimes(t, client, queue, 21)
+	outcomes := testutil.ToFloat64(metrics.ConsumerOutcomes.WithLabelValues("dead_letter", "default"))
+	rejected := testutil.ToFloat64(metrics.RejectedPublications.WithLabelValues("delivery_limit", "default"))
+	var logs bytes.Buffer // read once Consume returned: no writer left
+	defer slog.SetDefault(slog.Default())
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	var called atomic.Bool
+	stop := consuming(t, b, func(context.Context, []byte) domain.Outcome {
+		called.Store(true)
+		return domain.Ack
+	})
+
+	eventually(t, "nada chegou à .dead", func() bool { return client.XLen(context.Background(), queue+".dead").Val() == 1 })
+	if err := stop(); err != nil {
+		t.Fatalf("Consume devolveu %v", err)
+	}
+
+	if called.Load() {
+		t.Error("o handler recebeu o poison, want a .dead sem chamá-lo")
+	}
+	dead, _ := client.XRange(context.Background(), queue+".dead", "-", "+").Result()
+	if dead[0].Values["body"] != `{"poison":true}` || dead[0].Values["reason"] != "delivery_limit" {
+		t.Errorf("na .dead: %+v, want o body com reason delivery_limit", dead[0].Values)
+	}
+	if n := client.XLen(context.Background(), queue).Val() + pending(t, client, queue); n != 0 {
+		t.Errorf("o poison ficou no stream ou no PEL (%d)", n)
+	}
+	if got := testutil.ToFloat64(metrics.ConsumerOutcomes.WithLabelValues("dead_letter", "default")) - outcomes; got != 1 {
+		t.Errorf("consumer_outcomes{dead_letter} cresceu %v, want 1", got)
+	}
+	if got := testutil.ToFloat64(metrics.RejectedPublications.WithLabelValues("delivery_limit", "default")) - rejected; got != 1 {
+		t.Errorf("rejected_publications{delivery_limit} cresceu %v, want 1", got)
+	}
+	var line map[string]any
+	if err := json.Unmarshal(logs.Bytes(), &line); err != nil || line["level"] != "WARN" || line["reason"] != "delivery_limit" ||
+		line["queue"] != "default" || line["project"] != nil || line["publication_id"] != nil {
+		t.Errorf("log %s (%v), want um warn com reason e queue, sem project nem id", logs.Bytes(), err)
+	}
+}
+
+func TestWorkerGivenAMessageThatCrashedTheReplicas20TimesStillHandlesIt(t *testing.T) {
+	client, queue := redisOn(t)
+	b := dialOn(t, queue, 100*time.Millisecond, HeartbeatInterval)
+	if err := b.Publish(context.Background(), domain.QueueDefault, []byte(`{"unlucky":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	crashedTimes(t, client, queue, 20)
+	handled := make(chan struct{})
+	stop := consuming(t, b, func(context.Context, []byte) domain.Outcome {
+		close(handled)
+		return domain.Ack
+	})
+
+	select {
+	case <-handled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("o handler não recebeu a mensagem de 20 entregas")
+	}
+	if err := stop(); err != nil {
+		t.Fatalf("Consume devolveu %v", err)
+	}
+	if n := client.XLen(context.Background(), queue+".dead").Val(); n != 0 {
+		t.Errorf("%d entradas na .dead, want 0", n)
 	}
 }

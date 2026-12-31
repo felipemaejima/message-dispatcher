@@ -5,7 +5,10 @@ package redis
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -31,6 +34,20 @@ const prefetch = 400
 // run after a SIGTERM too, so never on the cancelled ctx.
 const settleTimeout = 5 * time.Second
 
+// ClaimMinIdle is how long an entry sits in a consumer's PEL without a
+// heartbeat before a read of any consumer of the group takes it: its consumer
+// crashed.
+const ClaimMinIdle = 60 * time.Second
+
+// HeartbeatInterval is how often Consume resets the idle time of the entries in
+// hand, well under ClaimMinIdle.
+const HeartbeatInterval = 20 * time.Second
+
+// deliveryLimit is the most deliveries an entry gets before the adapter
+// dead-letters it as delivery_limit, without the handler: the RabbitMQ
+// x-delivery-limit. Only a crash or a lost connection counts a delivery.
+const deliveryLimit = 20
+
 // Broker is the client pool of a process to Redis, on the streams of the queue
 // and of the bulk queue: the Publisher of serve and the Consumer of work.
 // ponytail: Redis de um nó; hash tag {<MESSAGES_QUEUE>} nas chaves se o Cluster entrar.
@@ -40,6 +57,8 @@ type Broker struct {
 	minDelay, maxDelay time.Duration
 	consumer           string        // the os.Hostname(): the container's id in Compose
 	block              time.Duration // how long a read waits for an entry, and a stop for the read
+	claimMinIdle       time.Duration
+	heartbeat          time.Duration
 
 	consuming atomic.Int32 // streams read now, inside Consume
 }
@@ -52,9 +71,12 @@ var (
 // Dial opens the pool on url (redis:// or rediss://) and declares the
 // topology, idempotently: the group dispatcher on queue and queue.bulk, from
 // ID 0, so entries published before it are read too. A returned message waits
-// minDelay, or min(minDelay × n, maxDelay) on a retry(attempt, n). Without
-// Redis it fails, and the process does not start. Its error never echoes url.
-func Dial(ctx context.Context, url, queue string, minDelay, maxDelay time.Duration) (*Broker, error) {
+// minDelay, or min(minDelay × n, maxDelay) on a retry(attempt, n). Consume
+// takes the entries idle for claimMinIdle in any consumer's PEL, and resets
+// the idle time of its own every heartbeat (ClaimMinIdle and HeartbeatInterval
+// in production). Without Redis it fails, and the process does not start. Its
+// error never echoes url.
+func Dial(ctx context.Context, url, queue string, minDelay, maxDelay, claimMinIdle, heartbeat time.Duration) (*Broker, error) {
 	opt, err := goredis.ParseURL(url)
 	if err != nil {
 		return nil, errors.New("REDIS_URL must be redis://[:password@]host[:port][/db] or rediss://")
@@ -65,7 +87,8 @@ func Dial(ctx context.Context, url, queue string, minDelay, maxDelay time.Durati
 	if err != nil {
 		return nil, err
 	}
-	b := &Broker{client: goredis.NewClient(opt), queue: queue, minDelay: minDelay, maxDelay: maxDelay, consumer: consumer, block: 5 * time.Second}
+	b := &Broker{client: goredis.NewClient(opt), queue: queue, minDelay: minDelay, maxDelay: maxDelay, consumer: consumer, block: 5 * time.Second,
+		claimMinIdle: claimMinIdle, heartbeat: heartbeat}
 	for _, q := range queues {
 		err := b.client.XGroupCreateMkStream(ctx, b.name(q), group, "0").Err()
 		if err != nil && !strings.HasPrefix(err.Error(), "BUSYGROUP") {
@@ -105,11 +128,14 @@ func (b *Broker) name(queue domain.Queue) string {
 // Consume reads queue and queue.bulk, one goroutine each, into the same
 // handler: up to prefetch handlers at once per stream, each entry on its own
 // goroutine with its body field (empty when absent), and applies each outcome
-// on the stream it came from. When ctx ends it stops reading, cancels the ctx
+// on the stream it came from. An entry delivered over deliveryLimit times
+// goes to the dead-letter as delivery_limit, without the handler. Every
+// heartbeat, it resets the idle time of the entries in hand, so no other
+// consumer's CLAIM takes them. When ctx ends it stops reading, cancels the ctx
 // the handlers got and returns once the last outcome is applied, deleting this
 // consumer from both groups. A retry(postgres) on either stream does the same,
 // keeping the consumer, and returns ports.ErrConsumerPaused, unless ctx ended
-// too. A Redis error on a read or an outcome does the same and returns it: the
+// too. A Redis error on a read, a heartbeat or an outcome does the same and returns it: the
 // entries without an outcome stay in the PEL.
 // ponytail: mesmo prefetch nos dois streams; prefetch próprio da bulk se o head-of-line do S4 pedir.
 func (b *Broker) Consume(ctx context.Context, handler func(ctx context.Context, body []byte) domain.Outcome) error {
@@ -127,8 +153,15 @@ func (b *Broker) Consume(ctx context.Context, handler func(ctx context.Context, 
 		}
 		stopReading()
 	}
-	var readers, inFlight sync.WaitGroup
+	var readers, inFlight, beating sync.WaitGroup
+	handled := make(chan struct{}) // closed once the last handler finished: the heartbeat stops
 	for _, q := range queues {
+		inHand := &held{ids: map[string]bool{}}
+		beating.Go(func() {
+			if err := b.beat(q, inHand, handled); err != nil {
+				stop(err)
+			}
+		})
 		readers.Go(func() {
 			b.consuming.Add(1)
 			defer b.consuming.Add(-1)
@@ -145,16 +178,25 @@ func (b *Broker) Consume(ctx context.Context, handler func(ctx context.Context, 
 					free++
 				}
 				entries, err := b.read(q, free)
+				inHand.add(entries)
 				for range free - len(entries) {
 					<-slots
 				}
 				for _, e := range entries {
 					inFlight.Go(func() {
 						defer func() { <-slots }()
-						out := handler(reading, e.body)
-						if err := b.apply(q, e.id, e.body, out); err != nil {
-							stop(err)
+						poison := e.delivered > deliveryLimit
+						out := domain.DeadLetter(domain.ReasonDeliveryLimit)
+						if !poison {
+							out = handler(reading, e.body)
 						}
+						err := b.apply(q, e.id, e.body, out)
+						if err != nil {
+							stop(err)
+						} else if poison { // the adapter never reads the body: no project nor id
+							slog.Warn("publication dead-lettered", "reason", domain.ReasonDeliveryLimit, "queue", q)
+						}
+						inHand.drop(e.id)
 						if out == domain.RetryPostgres {
 							paused.Store(true)
 							stop(nil)
@@ -169,6 +211,8 @@ func (b *Broker) Consume(ctx context.Context, handler func(ctx context.Context, 
 	}
 	readers.Wait()
 	inFlight.Wait()
+	close(handled)
+	beating.Wait() // before lost is read, and before a late XCLAIM could bring back the deleted consumer
 	switch {
 	case lost != nil:
 		return lost
@@ -191,20 +235,72 @@ func (b *Broker) Consume(ctx context.Context, handler func(ctx context.Context, 
 // true only while both streams are read inside Consume.
 func (b *Broker) Consuming() bool { return b.consuming.Load() == int32(len(queues)) }
 
-// entry is a read entry: its id and its body field.
+// entry is a read entry: its id, its body field and how many times it was
+// delivered before.
 type entry struct {
-	id   string
-	body []byte
+	id        string
+	body      []byte
+	delivered int64
 }
 
-// read reads up to count new entries of queue's stream for this consumer,
-// waiting up to block for one. Neither a SIGTERM nor a pause cancels it: the
+// held is the ids of the entries in hand on a stream: read, without an
+// outcome applied yet.
+type held struct {
+	sync.Mutex
+	ids map[string]bool
+}
+
+func (h *held) add(entries []entry) {
+	h.Lock()
+	defer h.Unlock()
+	for _, e := range entries {
+		h.ids[e.id] = true
+	}
+}
+
+func (h *held) drop(id string) {
+	h.Lock()
+	defer h.Unlock()
+	delete(h.ids, id)
+}
+
+// beat resets, every heartbeat until done closes, the idle time of the entries
+// in hand on queue's stream, so no read's CLAIM takes them while a handler
+// runs, however long. JUSTID leaves the delivery counter alone. A Redis error
+// is returned: the connection is lost.
+func (b *Broker) beat(queue domain.Queue, inHand *held, done <-chan struct{}) error {
+	tick := time.NewTicker(b.heartbeat)
+	defer tick.Stop()
+	for {
+		select {
+		case <-done:
+			return nil
+		case <-tick.C:
+		}
+		inHand.Lock()
+		ids := slices.Collect(maps.Keys(inHand.ids))
+		inHand.Unlock()
+		if len(ids) == 0 { // an XCLAIM without ids is a syntax error
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), settleTimeout)
+		err := b.client.XClaimJustID(ctx, &goredis.XClaimArgs{Stream: b.name(queue), Group: group, Consumer: b.consumer, Messages: ids}).Err()
+		cancel()
+		if err != nil {
+			return err
+		}
+	}
+}
+
+// read reads up to count entries of queue's stream for this consumer: first
+// those idle for claimMinIdle in any consumer's PEL, then new ones, waiting up
+// to block for one. Neither a SIGTERM nor a pause cancels it: the
 // entries it read are in the PEL, and each must get an outcome.
 func (b *Broker) read(queue domain.Queue, count int) ([]entry, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), b.block+settleTimeout)
 	defer cancel()
 	streams, err := b.client.XReadGroup(ctx, &goredis.XReadGroupArgs{Group: group, Consumer: b.consumer,
-		Streams: []string{b.name(queue), ">"}, Count: int64(count), Block: b.block}).Result()
+		Streams: []string{b.name(queue), ">"}, Count: int64(count), Block: b.block, Claim: b.claimMinIdle}).Result()
 	if errors.Is(err, goredis.Nil) { // no entry within block
 		return nil, nil
 	}
@@ -212,7 +308,7 @@ func (b *Broker) read(queue domain.Queue, count int) ([]entry, error) {
 	for _, s := range streams {
 		for _, m := range s.Messages {
 			body, _ := m.Values["body"].(string)
-			entries = append(entries, entry{id: m.ID, body: []byte(body)})
+			entries = append(entries, entry{id: m.ID, body: []byte(body), delivered: m.DeliveredCount})
 		}
 	}
 	return entries, err

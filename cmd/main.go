@@ -356,7 +356,7 @@ type publisher interface {
 func dialPublisher(ctx context.Context, cfg serveConfig) (publisher, error) {
 	switch cfg.broker {
 	case "redis":
-		return redis.Dial(ctx, cfg.brokerURL, cfg.queue, domain.RetryMinDelay, domain.RetryMaxDelay)
+		return redis.Dial(ctx, cfg.brokerURL, cfg.queue, domain.RetryMinDelay, domain.RetryMaxDelay, redis.ClaimMinIdle, redis.HeartbeatInterval)
 	default:
 		return rabbitmq.Dial(cfg.brokerURL, cfg.queue, domain.RetryMinDelay, domain.RetryMaxDelay, rabbitmq.DeliveryLimit)
 	}
@@ -376,7 +376,7 @@ type consumer interface {
 func dialConsumer(ctx context.Context, cfg workConfig) (consumer, error) {
 	switch cfg.broker {
 	case "redis":
-		b, err := redis.Dial(ctx, cfg.brokerURL, cfg.queue, domain.RetryMinDelay, domain.RetryMaxDelay)
+		b, err := redis.Dial(ctx, cfg.brokerURL, cfg.queue, domain.RetryMinDelay, domain.RetryMaxDelay, redis.ClaimMinIdle, redis.HeartbeatInterval)
 		if err != nil {
 			return nil, err
 		}

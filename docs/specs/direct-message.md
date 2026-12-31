@@ -161,6 +161,7 @@ Enum fechado em `internal/domain`, o mesmo valor no header `x-dispatcher-reason`
 | `invalid` | a validação estrutural falhou; os erros vão no `detail` |
 | `unknown_project` | o `project` não existe |
 | `out_of_window` | `occurred_at` fora da janela |
+| `delivery_limit` | só no Redis: a entrada foi entregue mais de 20 vezes, por quedas do worker, e o adapter a manda para a `.dead` sem chamar o handler ([`redis-broker`](redis-broker.md#reclaim-e-poison)). Nunca vai para `rejected_publications`. No RabbitMQ, o poison é do broker, com `x-death` `delivery_limit`, e não passa pelo enum |
 
 ## Worker: o handler da Direct message
 
@@ -389,7 +390,6 @@ Saem `RESEND_API_KEY` e `EMAIL_FROM`. As variáveis do teste do Resend (`RESEND_
 | O quê | Spec dona |
 |---|---|
 | `delivery_report`, colunas `*_at` e a referência opaca no `Send` | `delivery-reports` |
-| Adapter Redis Streams de `Consumer` e `Publisher` | `redis-broker` |
 
 Fora do v2: guardar o conteúdo ou o payload, busca pelo valor do Address, retenção por Project, reprocessar a dead-letter pela API e tracing.
 

@@ -1,6 +1,6 @@
 # Spec: redis-broker
 
-Status: planejada
+Status: implementada
 
 Última das 12 specs do v2, depois de [`flows`](flows.md). Ela traz o Redis Streams como broker alternativo ao RabbitMQ, atrás dos mesmos ports e sem mudar o pipeline:
 - a escolha do broker por `BROKER`, com cada broker num arquivo Compose próprio;
@@ -42,7 +42,12 @@ O épico começa depois do épico de `flows`, porque o adapter já nasce com as 
 
 3. **Reclaim e poison**, bloqueado pelo 2: o heartbeat das mensagens em mãos, o `CLAIM` na leitura, o limite de entregas e o motivo `delivery_limit`.
 
-Entre o 2 e o 3, uma réplica que cai deixa as mensagens que tinha em mãos presas no PEL. Isso só acontece na branch de integração `spec/redis-broker`, que entra na `main` inteira. Cada ticket atualiza as docs que muda (ver [Docs que mudam junto](#docs-que-mudam-junto)).
+**Ticket 3, como foi feito:**
+- **O `claimMinIdle` e o intervalo do heartbeat entram pelo `Dial`**, depois dos atrasos, e o `cmd/main.go` passa as constantes exportadas do adapter, `ClaimMinIdle` (60 s) e `HeartbeatInterval` (20 s), como o `rabbitmq.DeliveryLimit`. O limite de entregas fica constante interna: o teste forja o contador com `XCLAIM … RETRYCOUNT`.
+- **O heartbeat de cada stream roda até o último handler terminar**, não só até a leitura parar, e o `Consume` o espera antes de devolver o erro e do `XGROUP DELCONSUMER`: um `XCLAIM` atrasado recriaria o consumer apagado. Sem id em mãos, ele não chama o Redis.
+- **O poison loga `publication dead-lettered`**, a mesma mensagem da dead-letter do handler, em `warn`, só depois do `EXEC`.
+
+Entre o 2 e o 3, uma réplica que caía deixava as mensagens que tinha em mãos presas no PEL. Isso só aconteceu na branch de integração `spec/redis-broker`, que entrou na `main` inteira. Cada ticket atualiza as docs que muda (ver [Docs que mudam junto](#docs-que-mudam-junto)).
 
 ## Escolha do broker
 
@@ -122,7 +127,7 @@ A assinatura não muda, e o handler é o mesmo do RabbitMQ.
 
 - **Uma goroutine por stream**, as duas em paralelo, como os dois canais do RabbitMQ em [`flows`](flows.md#port-consumer).
 - Cada uma roda em laço `XREADGROUP GROUP dispatcher <consumer> COUNT <livres> BLOCK 5000 CLAIM <claimMinIdle> STREAMS <stream> >`, em que `<livres>` é o que falta para o **`prefetch`** de 400 handlers em andamento naquele stream. O `prefetch` é a mesma constante do RabbitMQ, calibrada no S1. Sem vaga, a goroutine espera um handler terminar antes de ler.
-- O `CLAIM` é do [reclaim](#reclaim-e-poison), ticket 3. Até lá, a leitura é sem ele.
+- O `CLAIM` é do [reclaim](#reclaim-e-poison).
 - Cada entrada vira um handler numa goroutine, com o `body` da entrada.
 - **Nome do consumer**: o `os.Hostname()`, que no Compose é o id do container. Ele é estável num restart e muda quando o container é recriado. O reclaim não depende dele.
 
@@ -211,7 +216,7 @@ E num Docker Compose v5.6:
 - com `BROKER=redis` e `COMPOSE_FILE=compose.yml:compose.${BROKER}.yml` no `.env`, o `config` carrega só o `compose.redis.yml` e não cobra a `RABBITMQ_PASSWORD`. Um `BROKER=rabbitmq` no shell vence o do `.env` e troca o arquivo;
 - `${REDIS_URL:-redis://:${REDIS_PASSWORD:?}@redis:6379/0}` monta a URL com a senha, aceita a `REDIS_URL` do ambiente sem pedir a senha e, sem as duas, falha o `config`.
 
-O ticket 3 reconfere o contador do `CLAIM` no go-redis (`XMessage.DeliveredCount`), que a [pesquisa](https://github.com/felipemaejima/message-dispatcher/blob/research/redis-streams-vs-rabbitmq/docs/research/redis-streams-vs-rabbitmq.md#clientes-go) diz vir só com `CLAIM`.
+E no go-redis v9.24, no ticket 3: o contador vem em `XMessage.DeliveredCount`, preenchido só quando a entrada da reply traz os quatro elementos, o que só o `CLAIM` faz, como dizia a [pesquisa](https://github.com/felipemaejima/message-dispatcher/blob/research/redis-streams-vs-rabbitmq/docs/research/redis-streams-vs-rabbitmq.md#clientes-go). O teste de integração prova a fronteira: com 20 entregas anteriores a entrada chega ao handler, e com 21 vai para a `.dead`.
 
 ## CI
 
