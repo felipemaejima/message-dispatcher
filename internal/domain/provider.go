@@ -67,6 +67,8 @@ func checkFields(object string, declared []Field, values map[string]any) FieldEr
 			}
 		case !f.Kind.holds(v):
 			errs = append(errs, FieldError{Field: object + "." + f.Name, Rule: "kind"})
+		case hasNul(v):
+			errs = append(errs, FieldError{Field: object + "." + f.Name, Rule: "nul"})
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(values)) {

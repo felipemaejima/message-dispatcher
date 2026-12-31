@@ -165,15 +165,16 @@ func fieldErrors(t *testing.T, w *httptest.ResponseRecorder) []string {
 
 func TestIntegratedSystemCreatingAChannelOutOfTheRulesGets400ListingEachFieldAndNothingStored(t *testing.T) {
 	for body, want := range map[string][]string{
-		`{"name": "E-mail", "provider": "resend", "address_label": "email"}`:                               {"name pattern"},
-		`{"name": "", "provider": "resend", "address_label": "email"}`:                                     {"name pattern"},
-		`{"name": "` + strings.Repeat("a", 65) + `", "provider": "resend", "address_label": "email"}`:      {"name pattern"},
-		`{"name": "email", "provider": "resend", "address_label": "e-mail"}`:                               {"address_label pattern"},
-		`{"name": "email", "provider": "resend", "address_label": "1email"}`:                               {"address_label pattern"},
-		`{"name": "email", "provider": "resend"}`:                                                          {"address_label pattern"},
-		`{"name": "email", "provider": "resend", "address_label": "email", "rate_limit": 0}`:               {"rate_limit gt"},
-		`{"name": "email", "provider": "resend", "address_label": "email", "rate_limit": -1}`:              {"rate_limit gt"},
-		`{"name": "a/b", "provider": "nope", "address_label": "A", "rate_limit": 0, "settings": {"x": 1}}`: {"name pattern", "address_label pattern", "rate_limit gt"},
+		`{"name": "E-mail", "provider": "resend", "address_label": "email"}`:                                {"name pattern"},
+		`{"name": "", "provider": "resend", "address_label": "email"}`:                                      {"name pattern"},
+		`{"name": "` + strings.Repeat("a", 65) + `", "provider": "resend", "address_label": "email"}`:       {"name pattern"},
+		`{"name": "email", "provider": "resend", "address_label": "e-mail"}`:                                {"address_label pattern"},
+		`{"name": "email", "provider": "resend", "address_label": "1email"}`:                                {"address_label pattern"},
+		`{"name": "email", "provider": "resend"}`:                                                           {"address_label pattern"},
+		`{"name": "email", "provider": "resend", "address_label": "email", "rate_limit": 0}`:                {"rate_limit gt"},
+		`{"name": "email", "provider": "resend", "address_label": "email", "rate_limit": -1}`:               {"rate_limit gt"},
+		`{"name": "a/b", "provider": "nope", "address_label": "A", "rate_limit": 0, "settings": {"x": 1}}`:  {"name pattern", "address_label pattern", "rate_limit gt"},
+		`{"name": "load", "provider": "bare", "address_label": "email", "settings": {"latency_ms": 1e999}}`: {"<nil> json"},
 	} {
 		channels := &portstest.Channels{}
 
@@ -194,10 +195,11 @@ func TestIntegratedSystemCreatingAChannelOutOfTheRulesGets400ListingEachFieldAnd
 
 func TestIntegratedSystemCreatingAChannelTheProviderRefusesGets422ListingEachFieldAndNothingStored(t *testing.T) {
 	for body, want := range map[string][]string{
-		`{"name": "load", "provider": "fake", "address_label": "email"}`:                                                                              {"provider unknown"},
-		`{"name": "load", "address_label": "email"}`:                                                                                                  {"provider unknown"},
-		`{"name": "email", "provider": "resend", "address_label": "email"}`:                                                                           {"settings.from required", "credentials.api_key required"},
-		`{"name": "email", "provider": "resend", "address_label": "email", "settings": {"from": 1, "reply_to": "x"}, "credentials": {"api_key": ""}}`: {"settings.from kind", "settings.reply_to unknown", "credentials.api_key required"},
+		`{"name": "load", "provider": "fake", "address_label": "email"}`:                                                                                               {"provider unknown"},
+		`{"name": "load", "address_label": "email"}`:                                                                                                                   {"provider unknown"},
+		`{"name": "email", "provider": "resend", "address_label": "email"}`:                                                                                            {"settings.from required", "credentials.api_key required"},
+		`{"name": "email", "provider": "resend", "address_label": "email", "settings": {"from": 1, "reply_to": "x"}, "credentials": {"api_key": ""}}`:                  {"settings.from kind", "settings.reply_to unknown", "credentials.api_key required"},
+		`{"name": "email", "provider": "resend", "address_label": "email", "settings": {"from": "no\u0000reply", "x\u0000": 1}, "credentials": {"api_key": "\u0000"}}`: {"settings.from nul", "settings.x\x00 unknown", "credentials.api_key nul"},
 	} {
 		channels := &portstest.Channels{}
 
@@ -558,6 +560,8 @@ func TestIntegratedSystemPatchingIsCheckedByTheProviderOverTheResult(t *testing.
 		`{"settings": {"from": "x@y", "cc": 1}}`:                               "settings.cc unknown",
 		`{"provider": "bare", "settings": {"from": "x@y"}, "credentials": {}}`: "settings.from unknown",
 		`{"provider": "", "settings": {}, "credentials": {}}`:                  "provider unknown",
+		`{"settings": {"from": "no\u0000reply"}}`:                              "settings.from nul",
+		`{"credentials": {"api_key": "re_\u0000"}}`:                            "credentials.api_key nul",
 	} {
 		channels := &portstest.Channels{Stored: []domain.Channel{storedChannel("acme", "email")}}
 

@@ -63,3 +63,20 @@ func TestProjectSendingNullAListOrAnEmptyStringOutsideAStringFieldBreaksItsKind(
 		t.Errorf("got %v, want %v", got, want)
 	}
 }
+
+func TestProjectSendingANulInADeclaredStringOfSettingsOrCredentialsBreaksItsNulRule(t *testing.T) {
+	got := mailLike.Check(
+		map[string]any{"from": "a\x00@x.com", "retries": "\x00", "zeta\x00": "x"},
+		map[string]any{"api_key": "\x00"},
+	)
+
+	want := FieldErrors{
+		{Field: "settings.from", Rule: "nul"},
+		{Field: "settings.retries", Rule: "kind"},
+		{Field: "settings.zeta\x00", Rule: "unknown"},
+		{Field: "credentials.api_key", Rule: "nul"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
