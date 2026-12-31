@@ -115,7 +115,7 @@ func (h *FlowBatches) handle(ctx context.Context, b domain.FlowBatch, err error)
 			return failed(log, err)
 		}
 	}
-	required := withPrefix(version.Required, "recipient.") // the data.* were met in the expansion
+	required := withPrefix(version.Required, "recipient.")                    // the data.* were met in the expansion
 	shared := domain.TemplateData(b.Data, domain.TemplateRecipient{})["data"] // converted once per lot, read only by the templates
 	for i, r := range b.Recipients {
 		reg, found := registered[r.ExternalID]
