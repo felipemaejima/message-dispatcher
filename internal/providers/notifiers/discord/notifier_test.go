@@ -43,25 +43,25 @@ func TestProjectConfiguringADiscordChannelWithAWebhookURLOfDiscordIsAccepted(t *
 
 func TestProjectConfiguringADiscordChannelWithAWebhookURLElsewhereIsRefused(t *testing.T) {
 	for name, url := range map[string]string{
-		"an internal host":        "https://postgres:5432/api/webhooks/1/t",
+		"an internal host":                     "https://postgres:5432/api/webhooks/1/t",
 		"a host that only ends in discord.com": "https://evil-discord.com/api/webhooks/1/t",
 		"a host that only starts with it":      "https://discord.com.evil.net/api/webhooks/1/t",
 		// U+0130 lowercases to "i" under Unicode folding, but net/http dials
 		// xn--discord-7he.com, a registrable domain of someone else's.
-		"a host that folds onto it":            "https://d\u0130scord.com/api/webhooks/1/t",
-		"the same host percent-encoded":        "https://d%C4%B0scord.com/api/webhooks/1/t",
-		"plain http":                           "http://discord.com/api/webhooks/1/t",
-		"another path":                         "https://discord.com/api/channels/1/messages",
-		"an id that is not digits":             "https://discord.com/api/webhooks/abc/t",
-		"an empty token":                       "https://discord.com/api/webhooks/1/",
-		"a token with a path after it":         "https://discord.com/api/webhooks/1/t/messages/2",
-		"a query string":                       "https://discord.com/api/webhooks/1/t?wait=false",
-		"a bare ?, which would eat the wait":   "https://discord.com/api/webhooks/1/t?",
-		"a bare #, which would eat it too":     "https://discord.com/api/webhooks/1/t#",
-		"a fragment":                           "https://discord.com/api/webhooks/1/t#x",
-		"credentials in the URL":               "https://user:pass@discord.com/api/webhooks/1/t",
-		"not a URL":                            "://",
-		"empty":                                "",
+		"a host that folds onto it":          "https://d\u0130scord.com/api/webhooks/1/t",
+		"the same host percent-encoded":      "https://d%C4%B0scord.com/api/webhooks/1/t",
+		"plain http":                         "http://discord.com/api/webhooks/1/t",
+		"another path":                       "https://discord.com/api/channels/1/messages",
+		"an id that is not digits":           "https://discord.com/api/webhooks/abc/t",
+		"an empty token":                     "https://discord.com/api/webhooks/1/",
+		"a token with a path after it":       "https://discord.com/api/webhooks/1/t/messages/2",
+		"a query string":                     "https://discord.com/api/webhooks/1/t?wait=false",
+		"a bare ?, which would eat the wait": "https://discord.com/api/webhooks/1/t?",
+		"a bare #, which would eat it too":   "https://discord.com/api/webhooks/1/t#",
+		"a fragment":                         "https://discord.com/api/webhooks/1/t#x",
+		"credentials in the URL":             "https://user:pass@discord.com/api/webhooks/1/t",
+		"not a URL":                          "://",
+		"empty":                              "",
 	} {
 		err := NewNotifier().ValidateChannel(nil, map[string]any{"webhook_url": url})
 
@@ -127,7 +127,7 @@ func TestRecipientWithADiscordAddressIsMentionedInTheChannelsMessage(t *testing.
 	if r.Method != http.MethodPost || r.URL.Path != "/api/webhooks/1/tok" || r.URL.Query().Get("wait") != "true" {
 		t.Errorf("%s %s, want POST on the webhook with wait=true", r.Method, r.URL)
 	}
-	want := `{"allowed_mentions":{"users":["111222333444555666"]},"content":"\u003c@111222333444555666\u003e o servidor caiu"}`
+	want := `{"allowed_mentions":{"parse":[],"users":["111222333444555666"]},"content":"\u003c@111222333444555666\u003e o servidor caiu"}`
 	if body := string((*bodies)[0]); body != want {
 		t.Errorf("body\n%s\nwant\n%s", body, want)
 	}
@@ -148,13 +148,14 @@ func TestRecipientWithoutADiscordAddressGetsTheMessageWithoutAMention(t *testing
 }
 
 func TestEveryoneWrittenByATemplateVariableNeverNotifiesTheWholeServer(t *testing.T) {
-	// Discord documents two shapes, for parse "is mutually exclusive with the
-	// other fields": users alone allows only that id, an empty parse allows none.
+	// An empty parse is what the doc calls "completely suppress all mentions";
+	// users beside it names the only id that may be mentioned, the shape
+	// discord.py sends for "only this user".
 	for name, c := range map[string]struct {
 		address string
 		want    string
 	}{
-		"with a Recipient to mention": {"111222333444555666", `"allowed_mentions":{"users":["111222333444555666"]}`},
+		"with a Recipient to mention": {"111222333444555666", `"allowed_mentions":{"parse":[],"users":["111222333444555666"]}`},
 		"without one":                 {"", `"allowed_mentions":{"parse":[]}`},
 	} {
 		n, ch, _, bodies := serving(t, accepted)
@@ -231,12 +232,12 @@ func TestDiscordRefusingTheSendClassifiesEachAnswer(t *testing.T) {
 		code   string
 	}{
 		"a deleted webhook, which must never be retried": {http.StatusNotFound, `{"message":"Unknown Webhook","code":10015}`, domain.ClassPermanent, "10015"},
-		"an invalid token":                               {http.StatusUnauthorized, `{"message":"401: Unauthorized","code":0}`, domain.ClassPermanent, "0"},
-		"a forbidden webhook":                            {http.StatusForbidden, `{"message":"Invalid Webhook Token","code":50027}`, domain.ClassPermanent, "50027"},
-		"a body Discord refuses":                         {http.StatusBadRequest, `{"message":"Cannot send an empty message","code":50006}`, domain.ClassPermanent, "50006"},
-		"the rate limit":                                 {http.StatusTooManyRequests, `{"message":"You are being rate limited.","retry_after":0.75,"global":false}`, domain.ClassRateLimited, ""},
-		"Discord failing":                                {http.StatusBadGateway, `<html>502</html>`, domain.ClassTransient, ""},
-		"an answer with no body":                         {http.StatusServiceUnavailable, ``, domain.ClassTransient, ""},
+		"an invalid token":       {http.StatusUnauthorized, `{"message":"401: Unauthorized","code":0}`, domain.ClassPermanent, "0"},
+		"a forbidden webhook":    {http.StatusForbidden, `{"message":"Invalid Webhook Token","code":50027}`, domain.ClassPermanent, "50027"},
+		"a body Discord refuses": {http.StatusBadRequest, `{"message":"Cannot send an empty message","code":50006}`, domain.ClassPermanent, "50006"},
+		"the rate limit":         {http.StatusTooManyRequests, `{"message":"You are being rate limited.","retry_after":0.75,"global":false}`, domain.ClassRateLimited, ""},
+		"Discord failing":        {http.StatusBadGateway, `<html>502</html>`, domain.ClassTransient, ""},
+		"an answer with no body": {http.StatusServiceUnavailable, ``, domain.ClassTransient, ""},
 	} {
 		n, ch, _, _ := serving(t, func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(c.status)

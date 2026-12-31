@@ -537,8 +537,15 @@ com `<@id> ` e menciona a pessoa; sem ele, a mensagem vai do mesmo jeito, sem me
 (`address_optional`). Um Address que não seja um id do Discord (17 a 20 dígitos) ou um
 conteúdo acima de 2000 caracteres falham a Delivery como erro permanente, sem chamar o
 Discord. Nenhum `@everyone`, `@here` ou menção de cargo escrito no conteúdo notifica
-ninguém: o envio manda `allowed_mentions` com só o id do Recipient em `users`, ou com `parse`
-vazio quando não há menção.
+ninguém: o envio manda `allowed_mentions` com `parse` vazio, que suprime todos os tipos, e o id
+do Recipient em `users` como o único que pode ser mencionado.
+
+**Todo Recipient do Channel posta no mesmo webhook**, e o `rate_limit` do Channel é ilimitado
+por padrão: num Project que dispara para muitos Recipients de uma vez, defina um `rate_limit`
+(req/s por réplica) para não bater no limite do Discord. E, como a rota do Discord não tem nada
+como o `Idempotency-Key` do Resend, a janela de duplicata do
+[ADR 0004](docs/adr/0004-application-owned-retry.md) (worker derrubado, ou timeout depois de o
+Discord já ter gravado) posta a mensagem duas vezes no canal.
 
 Um Channel `discord` **não recebe Delivery reports** (o Discord não avisa nada depois de
 aceitar a mensagem): a rota de webhook responde 404 para ele. Todo 4xx do Discord fora o 429 é permanente e nunca é

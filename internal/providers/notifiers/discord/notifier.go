@@ -47,16 +47,19 @@ var snowflake = regexp.MustCompile(`^[0-9]{17,20}$`)
 // maxContent is what Discord takes in content, in characters.
 const maxContent = 2000
 
-// mentions is allowed_mentions, in the two shapes Discord documents, for parse
-// "is mutually exclusive with the other fields": users alone, the only id the
-// message may mention, or an empty parse, which allows none. Either way an
-// @everyone, @here or role mention a Template variable wrote notifies nobody.
+// mentions is allowed_mentions. An empty parse is what Discord documents as
+// "completely suppress all mentions", so an @everyone, @here or role mention a
+// Template variable wrote notifies nobody; users then names the only id the
+// message may mention, the Recipient's. The doc calls parse "mutually
+// exclusive with the other fields", but its one invalid example is parse
+// naming the same type as the explicit list (parse: ["users"] with users), and
+// discord.py sends exactly this shape for "only this user", always with parse.
 type mentions map[string][]string
 
 // allowNone allows no mention at all; allowOnly, only the id it carries.
 var allowNone = mentions{"parse": {}}
 
-func allowOnly(id string) mentions { return mentions{"users": {id}} }
+func allowOnly(id string) mentions { return mentions{"parse": {}, "users": {id}} }
 
 // message is the Execute Webhook body.
 type message struct {

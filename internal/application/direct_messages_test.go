@@ -36,10 +36,10 @@ var mailFields = domain.ProviderFields{Content: []domain.Field{
 type recordingNotifier struct {
 	maxAttempts     int  // what it declares
 	addressOptional bool // what it declares: it reaches the Recipient without an Address
-	mu          sync.Mutex
-	sent        []domain.OutboundDelivery
-	fail        func(domain.OutboundDelivery) error
-	onSend      func(ctx context.Context) // runs inside Send, before it returns
+	mu              sync.Mutex
+	sent            []domain.OutboundDelivery
+	fail            func(domain.OutboundDelivery) error
+	onSend          func(ctx context.Context) // runs inside Send, before it returns
 }
 
 func (n *recordingNotifier) Fields() domain.ProviderFields {
