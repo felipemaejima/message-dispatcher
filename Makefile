@@ -34,6 +34,9 @@ up: ## Sobe infra, migrate, api e worker, construidos do fonte
 down: ## Derruba o ambiente (os volumes ficam)
 	$(COMPOSE) down
 
+down-v: ## Derruba o ambiente e apaga os volumes
+	$(COMPOSE) down -v
+
 logs: ## Acompanha os logs dos servicos
 	$(COMPOSE) logs -f
 
@@ -101,4 +104,4 @@ shell: ## Abre um shell no container Go
 clean: ## Limpa binarios e cache de build
 	rm -rf bin .cache
 
-.PHONY: help up down logs bench migrate instance-key rotate-credentials sqlc test test-integration vet tidy deps build shell clean
+.PHONY: help up down down-v logs bench migrate instance-key rotate-credentials sqlc test test-integration vet tidy deps build shell clean
