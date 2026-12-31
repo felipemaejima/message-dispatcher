@@ -75,13 +75,14 @@ Valem para toda rota pública que as specs seguintes criarem. Nesta spec, a úni
 | Status | Quando |
 |---|---|
 | 400 | forma ou invariante estrutural: binding, `internal/domain`, campo desconhecido, JSON malformado, cursor inválido |
-| 401 | sem chave, ou chave inválida ou revogada, com `WWW-Authenticate: Bearer` (`tenancy`) |
+| 401 | sem chave, ou chave inválida ou revogada, com `WWW-Authenticate: Bearer` (`tenancy`); na rota de webhook, a assinatura do Provider inválida, sem `WWW-Authenticate` (`delivery-reports`) |
 | 403 | escopo insuficiente ou tipo de chave errado para a rota (`tenancy`) |
 | 404 | não existe, rota inexistente, ou existe em outro Project |
 | 409 | conflito com o estado |
 | 413 | corpo acima de 1 MiB |
 | 422 | JSON bem formado que a configuração atual recusa |
 | 500 | falha interna |
+| 503 | uma dependência fora, e repetir depois resolve, com `unavailable` (`delivery-reports`) |
 
 - **`type`s desta spec** em `docs/api/problems.md`: `validation` (400), `not-found` (404, inclusive rota inexistente via `NoRoute`), `payload-too-large` (413) e `internal` (500). As specs seguintes acrescentam os delas no mesmo arquivo.
 

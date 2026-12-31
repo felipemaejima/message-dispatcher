@@ -18,6 +18,9 @@ func (declaring) ValidateChannel(_, _ map[string]any) error { return nil }
 func (declaring) Send(context.Context, domain.ChannelConfig, domain.OutboundDelivery) (string, error) {
 	return "", nil
 }
+func (declaring) ParseReports(domain.ChannelConfig, http.Header, []byte) ([]domain.DeliveryReport, error) {
+	return nil, domain.ErrNoReports
+}
 
 // withNotifiers returns a router whose Provider registry is notifiers.
 func withNotifiers(notifiers map[string]ports.Notifier) *gin.Engine {

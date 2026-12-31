@@ -30,6 +30,7 @@ const (
 	slugPayloadTooLarge   slug = "payload-too-large"
 	slugInvalidConfig     slug = "invalid-configuration"
 	slugInternal          slug = "internal"
+	slugUnavailable       slug = "unavailable"
 	slugKeyReused         slug = "idempotency-key-reused"
 	slugKeyInFlight       slug = "idempotency-key-in-flight"
 	slugUnknownRecipients slug = "unknown-recipients"

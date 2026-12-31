@@ -58,6 +58,23 @@ const (
 	ReportRejected   ReportType = "rejected"
 )
 
+// DeliveryReport is one report a Provider's webhook carried: the reference
+// it echoed, raw, the Type and when the Provider says it happened.
+type DeliveryReport struct {
+	Ref        string
+	Type       ReportType
+	ReportedAt time.Time
+}
+
+var (
+	// ErrNoReports is a Channel that takes no reports: its Provider emits none,
+	// or the Channel lacks the webhook secret.
+	ErrNoReports = errors.New("the channel takes no delivery reports")
+	// ErrInvalidSignature is a webhook request whose signature is missing,
+	// wrong or out of the time window.
+	ErrInvalidSignature = errors.New("invalid webhook signature")
+)
+
 // ReportResult is what recording a report did: recorded when it filled its
 // column, ignored when it touched no row.
 type ReportResult string

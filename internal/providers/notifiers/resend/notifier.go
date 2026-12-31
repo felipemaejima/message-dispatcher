@@ -3,11 +3,16 @@ package resend
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/mail"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
@@ -19,7 +24,7 @@ const sendTimeout = 15 * time.Second
 
 var fields = domain.ProviderFields{
 	Settings:    []domain.Field{{Name: "from", Kind: domain.KindString, Required: true}},
-	Credentials: []domain.Field{{Name: "api_key", Kind: domain.KindString, Required: true}},
+	Credentials: []domain.Field{{Name: "api_key", Kind: domain.KindString, Required: true}, {Name: "webhook_secret", Kind: domain.KindString}},
 	Content: []domain.Field{
 		{Name: "subject", Kind: domain.KindLine, Required: true},
 		{Name: "html", Kind: domain.KindHTML, Required: true},
@@ -32,20 +37,28 @@ var fields = domain.ProviderFields{
 type Notifier struct {
 	http    *http.Client
 	baseURL string
+	now     func() time.Time // the clock the webhook's timestamp is held against
 }
 
 func NewNotifier() *Notifier {
-	return &Notifier{http: &http.Client{Timeout: sendTimeout}, baseURL: "https://api.resend.com"}
+	return &Notifier{http: &http.Client{Timeout: sendTimeout}, baseURL: "https://api.resend.com", now: time.Now}
 }
 
 func (n *Notifier) Fields() domain.ProviderFields { return fields }
 
-// ValidateChannel refuses a from net/mail cannot parse. Its error never
-// carries a value, so no credential leaks into the API's response.
-func (n *Notifier) ValidateChannel(settings, _ map[string]any) error {
+// ValidateChannel refuses a from net/mail cannot parse and a webhook_secret,
+// when present, other than whsec_ and a non-empty key in standard base64. Its
+// error never carries a value, so no credential leaks into the API's response.
+func (n *Notifier) ValidateChannel(settings, credentials map[string]any) error {
 	from, _ := settings["from"].(string)
 	if _, err := mail.ParseAddress(from); err != nil {
 		return errors.New("settings.from is not a valid e-mail address")
+	}
+	if secret, present := credentials["webhook_secret"]; present {
+		s, _ := secret.(string)
+		if _, ok := webhookKey(s); !ok {
+			return errors.New("credentials.webhook_secret must be whsec_ followed by the key in standard base64")
+		}
 	}
 	return nil
 }
@@ -102,4 +115,87 @@ func (n *Notifier) Send(ctx context.Context, channel domain.ChannelConfig, deliv
 		answer.Message = resp.Status
 	}
 	return "", &domain.ProviderError{Class: class, HTTPStatus: resp.StatusCode, Code: answer.Name, Message: answer.Message}
+}
+
+// signatureWindow is how far, both ways, svix-timestamp may be from the clock.
+const signatureWindow = 5 * 60 // seconds
+
+// ParseReports checks the Svix signature Resend sends, with the Channel's
+// webhook_secret, then translates the event
+// (docs/specs/delivery-reports.md#resend). Without webhook_secret, the
+// Channel takes no reports.
+func (n *Notifier) ParseReports(channel domain.ChannelConfig, header http.Header, body []byte) ([]domain.DeliveryReport, error) {
+	secret, _ := channel.Credentials["webhook_secret"].(string)
+	key, ok := webhookKey(secret)
+	if !ok {
+		return nil, domain.ErrNoReports
+	}
+	id, timestamp, signatures := header.Get("svix-id"), header.Get("svix-timestamp"), header.Get("svix-signature")
+	unix, err := strconv.ParseInt(timestamp, 10, 64)
+	if id == "" || signatures == "" || err != nil {
+		return nil, domain.ErrInvalidSignature
+	}
+	if d := n.now().Unix() - unix; d > signatureWindow || d < -signatureWindow {
+		return nil, domain.ErrInvalidSignature
+	}
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(id + "." + timestamp + "."))
+	mac.Write(body)
+	want := []byte(base64.StdEncoding.EncodeToString(mac.Sum(nil)))
+	valid := false
+	for _, entry := range strings.Fields(signatures) {
+		version, signature, _ := strings.Cut(entry, ",")
+		valid = valid || version == "v1" && hmac.Equal([]byte(signature), want)
+	}
+	if !valid {
+		return nil, domain.ErrInvalidSignature
+	}
+	return translate(body)
+}
+
+// webhookKey is the HMAC key of a webhook_secret: whsec_ then a non-empty
+// key in standard base64.
+func webhookKey(secret string) ([]byte, bool) {
+	encoded, ok := strings.CutPrefix(secret, "whsec_")
+	key, err := base64.StdEncoding.DecodeString(encoded)
+	return key, ok && err == nil && len(key) > 0
+}
+
+// reportTypes translates the type of a Resend event; the others carry no report.
+var reportTypes = map[string]domain.ReportType{
+	"email.delivered":  domain.ReportDelivered,
+	"email.bounced":    domain.ReportBounced, // any bounce: its kind is not kept
+	"email.complained": domain.ReportComplained,
+	"email.failed":     domain.ReportRejected,
+	"email.suppressed": domain.ReportRejected,
+}
+
+// errUnreadable is a signed body that is not a Resend event; it never quotes the body.
+var errUnreadable = errors.New("resend: the webhook body is not an e-mail event")
+
+// translate is the report of a Resend event, {type, created_at, data}, or none
+// for a type out of reportTypes: Ref from data.tags.dispatcher_ref, ReportedAt
+// from the top-level created_at, the event's time.
+func translate(body []byte) ([]domain.DeliveryReport, error) {
+	var event struct {
+		Type      string          `json:"type"`
+		CreatedAt string          `json:"created_at"`
+		Data      json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(body, &event); err != nil {
+		return nil, errUnreadable
+	}
+	typ, ok := reportTypes[event.Type]
+	if !ok {
+		return nil, nil
+	}
+	reportedAt, err := time.Parse(time.RFC3339Nano, event.CreatedAt)
+	var data struct {
+		Tags map[string]any `json:"tags"`
+	}
+	if err != nil || json.Unmarshal(event.Data, &data) != nil {
+		return nil, errUnreadable
+	}
+	ref, _ := data.Tags["dispatcher_ref"].(string)
+	return []domain.DeliveryReport{{Ref: ref, Type: typ, ReportedAt: reportedAt.UTC()}}, nil
 }

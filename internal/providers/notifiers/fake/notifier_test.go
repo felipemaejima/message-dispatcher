@@ -3,6 +3,7 @@ package fake
 import (
 	"context"
 	"errors"
+	"net/http"
 	"reflect"
 	"testing"
 	"time"
@@ -104,5 +105,13 @@ func TestIntegratedSystemReadsWhatTheFakeDeclares(t *testing.T) {
 
 	if got := NewNotifier().Fields(); !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestProviderCallingTheWebhookOfAFakeChannelFindsNoReports(t *testing.T) {
+	reports, err := NewNotifier().ParseReports(channel(nil), http.Header{"Svix-Id": {"msg_1"}}, []byte(`{"type": "email.delivered"}`))
+
+	if !errors.Is(err, domain.ErrNoReports) || reports != nil {
+		t.Errorf("got %v, %v, want ErrNoReports", reports, err)
 	}
 }

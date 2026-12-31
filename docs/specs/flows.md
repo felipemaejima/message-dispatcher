@@ -135,7 +135,7 @@ Todas sob `/v1`, com as regras gerais de [`foundation`](foundation.md#api-regras
 Como no [ADR 0004](../adr/0004-application-owned-retry.md): o volumoso anda numa segunda fila, consumida em paralelo com a normal, sem prioridade.
 
 - **Nome**: `<MESSAGES_QUEUE>.bulk`, derivado, sem env var nova. A dead-letter continua uma só, `<MESSAGES_QUEUE>.dead`.
-- **Quem vai para ela**: os `flow_batch` de páginas de Group, e depois o `delivery_report` de `delivery-reports`. Ficam na normal o Event, o `flow_batch` do `to` e a Direct message. Quem publica direto na fila cai na normal. Não há campo na API nem no payload.
+- **Quem vai para ela**: os `flow_batch` de páginas de Group e o [`delivery_report`](delivery-reports.md#delivery_report-na-fila) que a rota de webhook publica. Ficam na normal o Event, o `flow_batch` do `to` e a Direct message. Quem publica direto na fila cai na normal. Não há campo na API nem no payload.
 - **Um Flow para um Group pequeno também vai para a `bulk`**. `// ponytail: nível inferido pela origem; um Group de 3 admins anda na bulk. Campo de nível se o S4 mostrar atraso que importa.`
 
 ### Topologia
@@ -392,7 +392,6 @@ Sem mudança no `GLOSSARY.md`, nos ADRs nem no `payload.json`: o lote e a fila `
 
 | O quê | Spec dona |
 |---|---|
-| `delivery_report` publicado na fila `bulk` | `delivery-reports` |
 | Adapter Redis Streams com as duas filas como dois streams, e o sorted set do atraso guardando o stream de origem | `redis-broker` |
 | S3 e S4: o salto extra do lote, o Group de 100k e de 1M, o tamanho do lote, o `data` repetido e o head-of-line da `bulk` | `benchmark` |
 

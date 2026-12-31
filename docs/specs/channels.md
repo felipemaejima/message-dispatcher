@@ -48,6 +48,7 @@ type Notifier interface {
 	Fields() domain.ProviderFields
 	ValidateChannel(settings, credentials map[string]any) error
 	Send(ctx context.Context, channel domain.ChannelConfig, delivery domain.OutboundDelivery) (providerMessageID string, err error) // desde direct-message
+	ParseReports(channel domain.ChannelConfig, header http.Header, body []byte) ([]domain.DeliveryReport, error) // desde delivery-reports
 }
 ```
 
@@ -85,6 +86,10 @@ Omitir `settings` ou `credentials` equivale a `{}`, o que basta para um Provider
 - A assinatura é a de [`direct-message`](direct-message.md#classificação-do-send): `Send(ctx, domain.ChannelConfig, domain.OutboundDelivery) (providerMessageID string, err error)`, com a Delivery (id, [referência opaca](delivery-reports.md#referência-opaca-da-delivery), Address, conteúdo) e o erro classificado em `*domain.ProviderError` (`permanent`/`transient`/`rate_limited`).
 - O adapter pode guardar clientes por credencial internamente. A factory por Channel foi rejeitada, porque seria uma interface sem segunda implementação.
 
+### `ParseReports`
+
+`ParseReports(channel domain.ChannelConfig, header http.Header, body []byte) ([]domain.DeliveryReport, error)` verifica a assinatura do webhook do Provider com o segredo do Channel e traduz o corpo para os Delivery reports, sem I/O. `domain.ErrNoReports` é o Channel que não recebe reports, e `domain.ErrInvalidSignature`, a assinatura recusada. O contrato, os erros e a rota que o chama são de [`delivery-reports`](delivery-reports.md#o-port-notifier-parsereports).
+
 ### Registro de Providers
 
 - Uma função de `cmd/main.go` monta o `map[string]ports.Notifier`, usada igual por `serve` e `work`. A chave é o nome do Provider (`resend`, `fake`).
@@ -100,12 +105,12 @@ Só o Resend e o `fake`, como decidido em [Novos Providers concretos no v2](http
 | Lista | Campos |
 |---|---|
 | `settings` | `from` (`string`, obrigatório) |
-| `credentials` | `api_key` (`string`, obrigatório) |
+| `credentials` | `api_key` (`string`, obrigatório), `webhook_secret` (`string`, opcional) |
 | `content` | `subject` (`line`, obrigatório), `html` (`html`, obrigatório), `text` (`text`, opcional) |
 
-- `ValidateChannel` recusa um `from` que `net/mail.ParseAddress` não aceita.
+- `ValidateChannel` recusa um `from` que `net/mail.ParseAddress` não aceita e, presente, um `webhook_secret` fora de `whsec_` seguido de uma chave não vazia em base64 padrão.
 - O adapter não lê mais env var. Ele tem um `http.Client` único, com timeout constante de **15 s**, abaixo dos 20 s decididos e dentro do `stop_grace_period` de 30 s do worker. O cliente do SDK é criado com esse `http.Client` e a `api_key` do Channel (`resend.NewCustomClient`), e o `Send` passa o `ctx` adiante.
-- O segredo de webhook entra em `credentials` com `delivery-reports`, que também traz o `ParseReports`.
+- O `webhook_secret` é o segredo de assinatura do webhook do Resend: com ele, o `ParseReports` verifica a assinatura Svix e traduz os eventos ([`delivery-reports`](delivery-reports.md#resend)). Sem ele, o Channel não recebe reports.
 
 ### `fake`
 
@@ -120,7 +125,7 @@ Um Provider de verdade em `internal/providers/notifiers/fake`, em processo e sem
 - O conteúdo igual ao do Resend permite que um Template sirva aos dois e que o benchmark renderize o mesmo que um envio real.
 - `ValidateChannel` exige `latency_ms` e `jitter_ms` inteiros de 0 a 60000 (um minuto), e `error_rate` entre 0 e 1. O teto mantém a espera do `Send` dentro de um `time.Duration` e de um tempo que um benchmark usa.
 - `Send` espera `latency_ms` ± um valor uniforme em `jitter_ms`, nunca abaixo de 0, e respeita o cancelamento do `ctx`. Com probabilidade `error_rate`, devolve um erro. A classificação desse erro como `transient` é de `direct-message`.
-- Não emite Delivery reports. A rota de webhook de `delivery-reports` responde 404 para um Channel dele.
+- Não emite Delivery reports: `ParseReports` devolve sempre `domain.ErrNoReports`, e a [rota de webhook](delivery-reports.md#fake) responde 404 para um Channel dele.
 
 ## Rotas
 
@@ -260,7 +265,6 @@ O v1 saiu em [`direct-message`](direct-message.md#remoção-do-v1), com `RESEND_
 | O quê | Spec dona |
 |---|---|
 | Conferir o `content` da Direct message no worker, `Send` com a Delivery e o retorno classificado, ligar o cache, `channel_not_configured`, pool do `work` e remoção de `RESEND_API_KEY`/`EMAIL_FROM` | `direct-message` |
-| Segredo de webhook em `credentials`, `ParseReports` e a rota de webhook | `delivery-reports` |
 
 Fora do v2: testar a credencial no cadastro, fallback para um Channel da instância, roteamento automático entre Channels, Vault/KMS e outros Providers (SMTP, SMS, push, WhatsApp).
 
