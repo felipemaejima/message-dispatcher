@@ -9,6 +9,7 @@ import (
 
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
 	"github.com/felipemaejima/message-dispatcher/internal/ports"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -144,12 +145,13 @@ func TestIntegratedSystemDeletingAGroupRecreatedSinceItsReadAuditsTheGroupItDele
 		t.Fatalf("erro apagando: %v", err)
 	}
 
-	var before []string
-	rows, _ := pool.Query(ctx, `SELECT coalesce(before::text, 'NULL') FROM audit_log WHERE action = 'delete' ORDER BY id`)
-	for rows.Next() {
-		var s string
-		_ = rows.Scan(&s)
-		before = append(before, s)
+	rows, err := pool.Query(ctx, `SELECT coalesce(before::text, 'NULL') FROM audit_log WHERE action = 'delete' ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
 	}
 	if want := []string{`{"key": "vip", "created_at": "2026-01-02T03:04:05.123456Z"}`, `{"key": "vip", "created_at": "2026-01-02T04:04:05.123456Z"}`}; !slices.Equal(before, want) {
 		t.Errorf("befores %q, quer %q: cada um o Group que apagou", before, want)

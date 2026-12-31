@@ -31,14 +31,14 @@ func (g *Groups) Group(ctx context.Context, project, key string) (domain.Group, 
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Group{}, ports.ErrNotFound
 	}
-	return domain.Group{Project: row.Project, Key: row.Key, CreatedAt: row.CreatedAt.Time}, err
+	return groupOf(row), err
 }
 
 func (g *Groups) ListGroups(ctx context.Context, project, after string, limit int) ([]domain.Group, error) {
 	rows, err := db.New(g.pool).ListGroups(ctx, db.ListGroupsParams{Project: project, After: after, MaxRows: int32(limit)})
 	out := make([]domain.Group, len(rows))
 	for i, row := range rows {
-		out[i] = domain.Group{Project: row.Project, Key: row.Key, CreatedAt: row.CreatedAt.Time}
+		out[i] = groupOf(row)
 	}
 	return out, err
 }
@@ -64,13 +64,20 @@ func (g *Groups) DeleteGroup(ctx context.Context, project, key string, audit dom
 			if errors.Is(err, pgx.ErrNoRows) {
 				return audit, ports.ErrNotFound
 			}
-			audit.Before = domain.Group{Project: row.Project, Key: row.Key, CreatedAt: row.CreatedAt.Time}
-			return audit, err
+			if err != nil {
+				return audit, err
+			}
+			audit.Before = groupOf(row)
+			return audit, nil
 		})
 		if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.ConstraintName != "flow_groups_group" {
 			return err
 		}
 	}
+}
+
+func groupOf(row db.Group) domain.Group {
+	return domain.Group{Project: row.Project, Key: row.Key, CreatedAt: row.CreatedAt.Time}
 }
 
 func (g *Groups) AddMembers(ctx context.Context, project, key string, externalIDs []string, audit domain.AuditEntry) error {
