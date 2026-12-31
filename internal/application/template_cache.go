@@ -13,8 +13,8 @@ import (
 // ponytail: cache sem teto; versões acumulam enquanto o processo vive. LRU se a memória do work crescer com o número de versões enviadas.
 type TemplateCache struct {
 	notifiers map[string]ports.Notifier // the Provider registry, by Provider name
-	mu        sync.Mutex
-	entries   map[templateKey]compiledTemplate
+	mu        sync.Mutex                // guards entries only: each entry compiles on its own
+	entries   map[templateKey]func() (domain.CompiledContent, domain.FieldErrors)
 }
 
 type templateKey struct {
@@ -23,31 +23,26 @@ type templateKey struct {
 	channel, provider string
 }
 
-// compiledTemplate is a compilation: errs, a failed check, cached as well.
-type compiledTemplate struct {
-	content domain.CompiledContent
-	errs    domain.FieldErrors
-}
-
 func NewTemplateCache(notifiers map[string]ports.Notifier) *TemplateCache {
-	return &TemplateCache{notifiers: notifiers, entries: map[templateKey]compiledTemplate{}}
+	return &TemplateCache{notifiers: notifiers, entries: map[templateKey]func() (domain.CompiledContent, domain.FieldErrors){}}
 }
 
 // Content is t's content for channel compiled as compile does against
 // provider, the Channel's current Provider. Only the first call per (project,
 // key, version, channel, provider) compiles, and a failed check is cached as
-// well. The errors carry source: never log them.
+// well; a compilation of one key never waits for another's. The errors carry
+// source: never log them.
 func (c *TemplateCache) Content(t domain.Template, channel, provider string) (domain.CompiledContent, domain.FieldErrors) {
 	k := templateKey{t.Project, t.Key, t.Version, channel, provider}
-	// ponytail: compila sob a trava; misses de chaves diferentes esperam um ao outro. Trava por chave se o benchmark acusar.
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	e, ok := c.entries[k]
 	if !ok {
-		e.content, e.errs = compile(c.notifiers, provider, t.Content[channel])
+		content := t.Content[channel]
+		e = sync.OnceValues(func() (domain.CompiledContent, domain.FieldErrors) { return compile(c.notifiers, provider, content) })
 		c.entries[k] = e
 	}
-	return e.content, e.errs
+	c.mu.Unlock()
+	return e()
 }
 
 // compile is content compiled by domain.CompileContent against the content

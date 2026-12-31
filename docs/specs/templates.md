@@ -173,6 +173,7 @@ Esta seção é entregue como funções de `internal/domain` e um cache em `inte
 - O Provider entra na chave porque o envio compila contra o Provider **atual** do Channel: um Channel repontado depois da expansão recompila, e a checagem declarativa roda de novo contra o Provider novo.
 - O cache recebe o registro de Providers e só o nome do Provider: os campos contra os quais compila vêm do registro, então a chave e a compilação nunca descasam. Um Provider fora do registro dá `unknown` no próprio Channel, como no cadastro.
 - Uma checagem que falha também fica no cache, para não recompilar a cada Delivery. `flows` a grava como `failed` com `invalid_content` naquele Channel.
+- Cada chave compila uma vez, mesmo sob envios concorrentes, e a compilação de uma chave não espera a de outra.
 - `// ponytail: cache sem teto; versões acumulam enquanto o processo vive. LRU se a memória do work crescer com o número de versões enviadas.`
 - O `serve` não usa o cache: ele compila uma vez por escrita.
 
