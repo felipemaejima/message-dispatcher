@@ -200,6 +200,7 @@ O handler do Event só expande: ele não chama Provider. Ele faz o `save`, resol
   ```
 
   A memória fica numa página. Um Flow sem Group e com `to` vazio fica `expanded` com 0 Recipients e não emite nada.
+- **No port**: o `Audience` do port `Groups` entrega as páginas a um callback, que publica cada lote, e o adapter é dono da transação do snapshot; o erro do callback (o lote não publicado) volta como veio, separado de uma falha de Postgres.
 - **Congelado na expansão**: o conjunto de Flows, os membros dos Groups (o lote leva os `external_id`) e a versão do Template. **Lido em cada lote**: os Addresses e os `attributes` do Recipient e o Channel.
 - **Um snapshot para as páginas**: as páginas de um Flow são lidas numa transação só leitura `REPEATABLE READ`, aberta durante a emissão dos lotes dele. Assim quem entra num Group durante a paginação não recebe, e quem sai recebe, como decidido. O custo é uma conexão do pool e um snapshot presos enquanto os lotes do Flow são publicados, alguns segundos para um Group de 1M.
 - **Head-of-line**: um Group de 1M gera cerca de 16 min de lotes na `bulk` a 1.000 Deliveries/s por réplica. Os Events urgentes andam na fila normal e não esperam por eles. Dois volumosos, de Projects diferentes ou não, continuam em FIFO entre si.
@@ -239,7 +240,7 @@ Objeto interno da fila, fora do contrato público. Quem pode forjá-lo já está
 
 ### `too_large` por tipo
 
-Em [`direct-message`](direct-message.md#motivos-de-dead-letter), o `too_large` vem antes de ler o corpo. Agora o worker lê o `type` primeiro, e o teto de 1 MiB vale só para `direct_message` e `event`. Um corpo que não é objeto JSON continua `malformed`, e o `too_large` continua sem linha em `rejected_publications`.
+Em [`direct-message`](direct-message.md#motivos-de-dead-letter), o `too_large` vem antes de ler o corpo. Até o ticket 4, isso segue assim, e na branch de integração um lote acima de 1 MiB vai para a dead-letter com `too_large`, não com `unknown_type`. Com o ticket 4, o worker lê o `type` primeiro, e o teto de 1 MiB vale só para `direct_message` e `event`. Um corpo que não é objeto JSON continua `malformed`, e o `too_large` continua sem linha em `rejected_publications`.
 
 ## Worker: o `flow_batch`
 

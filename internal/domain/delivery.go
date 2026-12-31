@@ -135,7 +135,7 @@ type Outcome struct {
 
 var (
 	Ack            = Outcome{Kind: OutcomeAck}
-	Requeue        = Outcome{Kind: OutcomeRequeue} // what SIGTERM left unsent
+	Requeue        = Outcome{Kind: OutcomeRequeue} // what SIGTERM left unsent, or an Event whose lot the broker did not take
 	RetryRateLimit = Outcome{Kind: OutcomeRetry, Cause: CauseRateLimit}
 	RetryPostgres  = Outcome{Kind: OutcomeRetry, Cause: CausePostgres}
 )

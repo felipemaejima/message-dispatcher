@@ -54,7 +54,8 @@ message-dispatcher/
 │   ├── application/
 │   │   ├── channel_cache.go                # Cache de Channels do worker: 30 s por réplica, uma query por miss, bucket e semáforo
 │   │   ├── channels.go                     # Cria, altera e apaga (com a linha de auditoria), lê e lista os Channels
-│   │   ├── direct_messages.go              # Handler da Direct message no worker: Deliveries, envio e histórico
+│   │   ├── direct_messages.go              # Handler da Direct message no worker: Deliveries, envio e histórico; despacho por type
+│   │   ├── events.go                       # Handler do Event no worker: save, Publication, Flows, lotes e Flow runs
 │   │   ├── flows.go                        # Cria, altera e apaga (com a linha de auditoria), lê e lista os Flows
 │   │   ├── groups.go                       # Cria e apaga Groups, adiciona e remove membros em lote (com a linha de auditoria), lê e lista
 │   │   ├── instance_keys.go                # Cria, lista e revoga Instance keys
