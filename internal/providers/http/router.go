@@ -53,8 +53,8 @@ type Services struct {
 	Groups          *application.Groups
 	Flows           *application.Flows
 	Notifiers       map[string]ports.Notifier // the Provider registry, keyed by Provider name
-	Publisher       ports.Publisher           // the broker POST /v1/direct-messages publishes to
-	IdempotencyKeys ports.IdempotencyKeys     // the Idempotency-Key of POST /v1/direct-messages
+	Publisher       ports.Publisher           // the broker POST /v1/direct-messages and POST /v1/events publish to
+	IdempotencyKeys ports.IdempotencyKeys     // the Idempotency-Key of POST /v1/direct-messages and POST /v1/events
 	HistoryReader   ports.HistoryReader
 }
 
@@ -112,6 +112,7 @@ func router(logger *slog.Logger, s Services) *gin.Engine {
 	flows.DELETE("/:key", deleteFlow(s.Flows))
 	v1.GET("/providers", authenticate(s.Keys), projectKeyCovering(domain.ScopeManage), listProviders(s.Notifiers))
 	v1.POST("/direct-messages", authenticate(s.Keys), projectKeyCovering(domain.ScopePublish), createDirectMessage(s.Publisher, s.IdempotencyKeys))
+	v1.POST("/events", authenticate(s.Keys), projectKeyCovering(domain.ScopePublish), createEvent(s.Publisher, s.IdempotencyKeys))
 	v1.GET("/publications/:id", authenticate(s.Keys), projectKeyCovering(domain.ScopePublish, domain.ScopeManage), getPublication(s.HistoryReader))
 	v1.GET("/publications/:id/deliveries", authenticate(s.Keys), projectKeyCovering(domain.ScopePublish, domain.ScopeManage), listPublicationDeliveries(s.HistoryReader))
 	v1.GET("/deliveries", authenticate(s.Keys), projectKeyCovering(domain.ScopeManage), listDeliveries(s.HistoryReader))

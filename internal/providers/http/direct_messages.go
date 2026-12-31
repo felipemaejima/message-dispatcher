@@ -34,61 +34,107 @@ type recipientBody struct {
 	Save       json.RawMessage `json:"save,omitempty"`
 }
 
-// createDirectMessage is POST /v1/direct-messages: it stamps version, type,
-// the key's Project, a new id and occurred_at, validates the result with the
-// worker's own function and publishes exactly those bytes. 202 once the broker
-// confirmed; the worker has not consumed it yet. With an Idempotency-Key, a
-// replay of the same body republishes the stamp the key holds.
+// createDirectMessage is POST /v1/direct-messages: createPublication of a
+// Direct message.
 func createDirectMessage(publisher ports.Publisher, idempotencyKeys ports.IdempotencyKeys) gin.HandlerFunc {
+	return createPublication(domain.TypeDirectMessage, publisher, idempotencyKeys, func(c *gin.Context) (*string, any, error) {
+		var body struct {
+			Project *string         `json:"project"`
+			Content json.RawMessage `json:"content,omitempty"`
+			To      []recipientBody `json:"to"`
+		}
+		err := bind(c, &body)
+		return body.Project, struct {
+			Content json.RawMessage `json:"content,omitempty"`
+			To      []recipientBody `json:"to"`
+		}{body.Content, body.To}, err
+	}, func(b []byte) (domain.Envelope, error) {
+		m, err := domain.ParseDirectMessage(b)
+		return m.Envelope, err
+	})
+}
+
+// createEvent is POST /v1/events: createPublication of an Event. The API
+// resolves no Flow: the queue does not go through it.
+func createEvent(publisher ports.Publisher, idempotencyKeys ports.IdempotencyKeys) gin.HandlerFunc {
+	return createPublication(domain.TypeEvent, publisher, idempotencyKeys, func(c *gin.Context) (*string, any, error) {
+		var body struct {
+			Project *string         `json:"project"`
+			Name    json.RawMessage `json:"name,omitempty"`
+			Data    json.RawMessage `json:"data,omitempty"`
+			To      []recipientBody `json:"to,omitempty"`
+		}
+		err := bind(c, &body)
+		return body.Project, struct {
+			Name json.RawMessage `json:"name,omitempty"`
+			Data json.RawMessage `json:"data,omitempty"`
+			To   []recipientBody `json:"to,omitempty"`
+		}{body.Name, body.Data, body.To}, err
+	}, func(b []byte) (domain.Envelope, error) {
+		e, err := domain.ParseEvent(b)
+		return e.Envelope, err
+	})
+}
+
+// createPublication is a POST that publishes a Publication of type typ: read
+// binds the body, returning its project and the fields it publishes; the
+// handler stamps version, typ, the key's Project, a new id and occurred_at,
+// validates the result with the worker's own function, parse, and publishes
+// exactly those bytes to the normal queue. 202 once the broker confirmed; the
+// worker has not consumed it yet. With an Idempotency-Key, a replay of the
+// same body republishes the stamp the key holds.
+func createPublication(typ string, publisher ports.Publisher, idempotencyKeys ports.IdempotencyKeys,
+	read func(c *gin.Context) (project *string, fields any, err error), parse func([]byte) (domain.Envelope, error)) gin.HandlerFunc {
 	return handle(func(c *gin.Context) error {
 		raw, err := io.ReadAll(c.Request.Body)
 		if err != nil {
 			return err
 		}
 		c.Request.Body = io.NopCloser(bytes.NewReader(raw))
-		var body struct {
-			Project *string         `json:"project"`
-			Content json.RawMessage `json:"content,omitempty"`
-			To      []recipientBody `json:"to"`
-		}
-		if err := bind(c, &body); err != nil {
+		project, fields, err := read(c)
+		if err != nil {
 			return err
 		}
 		k, _ := principal(c)
 		var errs domain.FieldErrors
-		if body.Project != nil && *body.Project != k.Project {
+		if project != nil && *project != k.Project {
 			errs = append(errs, domain.FieldError{Field: "project", Rule: "eq"})
 		}
 		key, hasKey, valid := idempotencyKey(c.Request.Header)
 		if !valid {
 			errs = append(errs, domain.FieldError{Field: "Idempotency-Key", Rule: "pattern"})
 		}
-		// stamp is the Publication with id and occurredAt, as published, read back by the worker's function.
-		stamp := func(id uuid.UUID, occurredAt time.Time) ([]byte, domain.DirectMessage, error) {
-			// SetEscapeHTML(false): the html content goes as sent, not 6 bytes per < > &.
-			var buf bytes.Buffer
-			enc := json.NewEncoder(&buf)
-			enc.SetEscapeHTML(false)
-			err := enc.Encode(struct {
-				Version    int             `json:"version"`
-				Type       string          `json:"type"`
-				Project    string          `json:"project"`
-				ID         uuid.UUID       `json:"id"`
-				OccurredAt string          `json:"occurred_at"`
-				Content    json.RawMessage `json:"content,omitempty"`
-				To         []recipientBody `json:"to"`
-			}{2, domain.TypeDirectMessage, k.Project, id, occurredAt.UTC().Format(occurredAtLayout), body.Content, body.To})
-			if err != nil {
-				return nil, domain.DirectMessage{}, err
-			}
-			stamped := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
-			m, err := domain.ParseDirectMessage(stamped)
-			if r := (*domain.Rejection)(nil); errors.As(err, &r) && r.Reason == domain.ReasonTooLarge {
-				return nil, m, newProblem(http.StatusRequestEntityTooLarge, slugPayloadTooLarge, "the Publication, once stamped, passes 1 MiB")
-			}
-			return stamped, m, err
+		// SetEscapeHTML(false): the html content goes as sent, not 6 bytes per < > &.
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(fields); err != nil {
+			return err
 		}
-		stamped, m, err := stamp(uuid.New(), time.Now().UTC().Truncate(time.Microsecond))
+		body := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
+		// stamp is the Publication with id and occurredAt, as published, read back by the worker's function.
+		stamp := func(id uuid.UUID, occurredAt time.Time) ([]byte, domain.Envelope, error) {
+			head, err := json.Marshal(struct {
+				Version    int       `json:"version"`
+				Type       string    `json:"type"`
+				Project    string    `json:"project"`
+				ID         uuid.UUID `json:"id"`
+				OccurredAt string    `json:"occurred_at"`
+			}{2, typ, k.Project, id, occurredAt.UTC().Format(occurredAtLayout)})
+			if err != nil {
+				return nil, domain.Envelope{}, err
+			}
+			stamped := head
+			if len(body) > 2 { // fields after the envelope's: } then , and body without its {
+				stamped = append(append(head[:len(head)-1:len(head)-1], ','), body[1:]...)
+			}
+			e, err := parse(stamped)
+			if r := (*domain.Rejection)(nil); errors.As(err, &r) && r.Reason == domain.ReasonTooLarge {
+				return nil, e, newProblem(http.StatusRequestEntityTooLarge, slugPayloadTooLarge, "the Publication, once stamped, passes 1 MiB")
+			}
+			return stamped, e, err
+		}
+		stamped, e, err := stamp(uuid.New(), time.Now().UTC().Truncate(time.Microsecond))
 		var r *domain.Rejection
 		switch {
 		case errors.As(err, &r):
@@ -101,12 +147,12 @@ func createDirectMessage(publisher ports.Publisher, idempotencyKeys ports.Idempo
 		}
 		replayed := false
 		if hasKey {
-			fingerprint := sha256.Sum256(append([]byte(domain.TypeDirectMessage+"\x00"), raw...))
+			fingerprint := sha256.Sum256(append([]byte(typ+"\x00"), raw...))
 			var id uuid.UUID
 			var occurredAt time.Time
 			takenAt := time.Now()
 			id, occurredAt, replayed, err = idempotencyKeys.Take(c.Request.Context(), ports.IdempotencyKey{Project: k.Project, Key: key,
-				Fingerprint: fingerprint[:], ID: m.ID, OccurredAt: m.OccurredAt}, takenAt)
+				Fingerprint: fingerprint[:], ID: e.ID, OccurredAt: e.OccurredAt}, takenAt)
 			if err != nil {
 				return err
 			}
@@ -119,7 +165,7 @@ func createDirectMessage(publisher ports.Publisher, idempotencyKeys ports.Idempo
 				}
 			}()
 			if replayed {
-				if stamped, m, err = stamp(id, occurredAt); err != nil {
+				if stamped, e, err = stamp(id, occurredAt); err != nil {
 					return err
 				}
 			}
@@ -132,9 +178,9 @@ func createDirectMessage(publisher ports.Publisher, idempotencyKeys ports.Idempo
 		if replayed {
 			c.Header("Idempotent-Replayed", "true")
 		}
-		occurredAt := m.OccurredAt.Format(time.RFC3339Nano)
-		c.Header("Location", "/v1/publications/"+m.ID.String()+"?occurred_at="+url.QueryEscape(occurredAt))
-		c.JSON(http.StatusAccepted, gin.H{"id": m.ID, "occurred_at": occurredAt})
+		occurredAt := e.OccurredAt.Format(time.RFC3339Nano)
+		c.Header("Location", "/v1/publications/"+e.ID.String()+"?occurred_at="+url.QueryEscape(occurredAt))
+		c.JSON(http.StatusAccepted, gin.H{"id": e.ID, "occurred_at": occurredAt})
 		return nil
 	})
 }
