@@ -990,11 +990,12 @@ O worker trata cada Publication assim:
 Com `postgres_error`, o log `error` `postgres failed` do worker traz o erro do Postgres: corrija a
 causa (crie a partição que falta, por exemplo) e republique a mensagem da `.dead` na fila. O
 histórico parcial fica como estava, e a reentrega retoma dele, sem reenviar as Deliveries finais.
+Um worker que roda antes do `migrate` manda as mensagens para a `.dead` assim (`42P01`, tabela inexistente): rode o `migrate` e republique-as.
 
 Antes da dead-letter, o worker grava a recusa em `rejected_publications` se o `project` do
 corpo existe, para quem publicou ver por quê: o `id` (se veio), o `reason` e, em `invalid`, os
-erros `{field, rule}`, nunca o corpo. `malformed`, `too_large` e `unknown_project` não gravam
-nada, nem um `delivery_report` inválido (`invalid` ou `unsupported_version`), que não é
+erros `{field, rule}`, nunca o corpo. `malformed`, `too_large`, `unknown_project`, `delivery_limit` e
+`postgres_error` não gravam nada, nem um `delivery_report` inválido (`invalid` ou `unsupported_version`), que não é
 Publication. Uma reentrega da mesma mensagem pode gravar uma segunda linha, e uma falha do Postgres
 ao gravar devolve a mensagem à fila e pausa o worker se for uma pane (ver abaixo), ou a manda para
 a `.dead` como `postgres_error` se o Postgres recusou os dados. A listagem, com uma Project key `publish`, `manage` ou
