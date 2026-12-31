@@ -73,7 +73,7 @@ func ready(t *testing.T, ch *amqp.Channel, queue string, want int) int {
 func TestAPIPublishingGetsTheMessageOnTheQuorumQueueWithItsDeadLetter(t *testing.T) {
 	b, ch, queue := brokerOn(t, DeliveryLimit)
 
-	if err := b.Publish(context.Background(), []byte(`{"version":2}`)); err != nil {
+	if err := b.Publish(context.Background(), domain.QueueDefault, []byte(`{"version":2}`)); err != nil {
 		t.Fatalf("erro no publish: %v", err)
 	}
 
@@ -95,7 +95,7 @@ func TestAPIHealthPingingADroppedConnectionReopensIt(t *testing.T) {
 	if err := b.Ping(context.Background()); err != nil {
 		t.Fatalf("Ping: %v, want the connection reopened", err)
 	}
-	if err := b.Publish(context.Background(), []byte(`{}`)); err != nil || ready(t, ch, queue, 1) != 1 {
+	if err := b.Publish(context.Background(), domain.QueueDefault, []byte(`{}`)); err != nil || ready(t, ch, queue, 1) != 1 {
 		t.Errorf("Publish after Ping: %v, want the message on the queue", err)
 	}
 }
@@ -115,7 +115,7 @@ func TestAPIPublishingWithoutARouteGetsAnError(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := b.Publish(context.Background(), []byte(`{}`)); err == nil {
+	if err := b.Publish(context.Background(), domain.QueueDefault, []byte(`{}`)); err == nil {
 		t.Error("publish sem rota voltou nil, quer erro")
 	}
 }
@@ -130,7 +130,7 @@ func TestWorkerDeadLetteringAMessagePutsItOnTheDeadQueueWithTheReason(t *testing
 		})
 	}()
 
-	if err := b.Publish(context.Background(), []byte(`{"channel":"resend"}`)); err != nil {
+	if err := b.Publish(context.Background(), domain.QueueDefault, []byte(`{"channel":"resend"}`)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -153,7 +153,7 @@ func TestWorkerDeadLetteringAMessagePutsItOnTheDeadQueueWithTheReason(t *testing
 func TestWorkerStoppingFinishesTheMessagesInFlightAndLeavesTheRestQueued(t *testing.T) {
 	b, ch, queue := brokerOn(t, DeliveryLimit)
 	for range 3 {
-		if err := b.Publish(context.Background(), []byte(`{}`)); err != nil {
+		if err := b.Publish(context.Background(), domain.QueueDefault, []byte(`{}`)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -201,7 +201,7 @@ func TestWorkerStoppingFinishesTheMessagesInFlightAndLeavesTheRestQueued(t *test
 func TestWorkerHittingAPostgresFailureCancelsTheMessagesInFlightAsASIGTERMPausesAndResumesWhenCalledAgain(t *testing.T) {
 	b, ch, queue := brokerOn(t, DeliveryLimit)
 	for range 3 {
-		if err := b.Publish(context.Background(), []byte(`{}`)); err != nil {
+		if err := b.Publish(context.Background(), domain.QueueDefault, []byte(`{}`)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -248,7 +248,7 @@ func TestWorkerHittingAPostgresFailureCancelsTheMessagesInFlightAsASIGTERMPauses
 	}
 
 	// Called again, as work does once Postgres answers, it consumes.
-	if err := b.Publish(context.Background(), []byte(`{}`)); err != nil {
+	if err := b.Publish(context.Background(), domain.QueueDefault, []byte(`{}`)); err != nil {
 		t.Fatal(err)
 	}
 	handleOnce(t, b, domain.Ack)
@@ -256,7 +256,7 @@ func TestWorkerHittingAPostgresFailureCancelsTheMessagesInFlightAsASIGTERMPauses
 
 func TestWorkerLosingTheBrokerCancelsTheMessagesInFlightAndReturnsTheLoss(t *testing.T) {
 	b, _, _ := brokerOn(t, DeliveryLimit)
-	if err := b.Publish(context.Background(), []byte(`{}`)); err != nil {
+	if err := b.Publish(context.Background(), domain.QueueDefault, []byte(`{}`)); err != nil {
 		t.Fatal(err)
 	}
 	inFlight := make(chan struct{})
@@ -289,7 +289,7 @@ func TestWorkerLosingTheBrokerCancelsTheMessagesInFlightAndReturnsTheLoss(t *tes
 func TestWorkerPausingWithAFullPrefetchReturnsEveryMessageUncounted(t *testing.T) {
 	b, ch, queue := brokerOn(t, DeliveryLimit)
 	for range prefetch + 1 { // the last one comes when the first is nacked, around the cancel
-		if err := b.Publish(context.Background(), []byte(`{}`)); err != nil {
+		if err := b.Publish(context.Background(), domain.QueueDefault, []byte(`{}`)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -379,7 +379,7 @@ func getBack(t *testing.T, ch *amqp.Channel, queue string) amqp.Delivery {
 
 func TestWorkerRetryingTheFirstAttemptGetsTheMessageBackAfterTheMinDelayCounted(t *testing.T) {
 	b, ch, queue := brokerOn(t, DeliveryLimit)
-	if err := b.Publish(context.Background(), []byte(`{}`)); err != nil {
+	if err := b.Publish(context.Background(), domain.QueueDefault, []byte(`{}`)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -396,7 +396,7 @@ func TestWorkerRetryingTheFirstAttemptGetsTheMessageBackAfterTheMinDelayCounted(
 
 func TestWorkerDeferringANewMessageGetsItBackAfterTheMinDelayUncounted(t *testing.T) {
 	b, ch, queue := brokerOn(t, DeliveryLimit)
-	if err := b.Publish(context.Background(), []byte(`{}`)); err != nil {
+	if err := b.Publish(context.Background(), domain.QueueDefault, []byte(`{}`)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -421,7 +421,7 @@ func TestWorkerRetryingPastTheDeliveryLimitHasTheBrokerDeadLetterTheMessage(t *t
 			return domain.RetryAttempt(int(n.Add(1))) // always above the count: a reject
 		})
 	}()
-	if err := b.Publish(context.Background(), []byte(`{"poison":true}`)); err != nil {
+	if err := b.Publish(context.Background(), domain.QueueDefault, []byte(`{"poison":true}`)); err != nil {
 		t.Fatal(err)
 	}
 

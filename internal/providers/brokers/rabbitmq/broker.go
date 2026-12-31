@@ -118,11 +118,19 @@ func (b *Broker) Ping(context.Context) error {
 	return err
 }
 
-// Publish puts body on the queue, persistent, and waits for the broker's
+// Publish puts body on queue, persistent, and waits for the broker's
 // confirm: an error if there is no route, the confirm is negative or ctx ends.
 // A dropped connection is reopened first.
-func (b *Broker) Publish(ctx context.Context, body []byte) error {
-	return b.publish(ctx, b.queue, body, nil)
+func (b *Broker) Publish(ctx context.Context, queue domain.Queue, body []byte) error {
+	return b.publish(ctx, b.name(queue), body, nil)
+}
+
+// name is the queue's name on the broker: MESSAGES_QUEUE, or MESSAGES_QUEUE.bulk.
+func (b *Broker) name(queue domain.Queue) string {
+	if queue == domain.QueueBulk {
+		return b.queue + ".bulk"
+	}
+	return b.queue
 }
 
 // publish sends with mandatory on a channel of its own, so a basic.return is
