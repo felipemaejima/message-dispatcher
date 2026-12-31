@@ -1,6 +1,7 @@
 -- Medidas do S8 no fim da rodada (docs/specs/benchmark.md, S8 e S9), somadas ao report.txt. Pelo stdin:
 --   psql -X -U app -d app -v project=bench -v lsn0=<pg_current_wal_lsn depois da semente> < bench/sql/s8-report.sql
--- O pg_stat_statements foi zerado depois da semente: o DELETE das chaves vencidas que ele mostra e o do tick.
+-- O pg_stat_statements foi zerado depois da semente: o DELETE das chaves vencidas que ele mostra e o do tick,
+-- uma chamada por lote; delete_ms e deleted somam os lotes.
 \set ON_ERROR_STOP on
 \set QUIET on
 \pset footer off

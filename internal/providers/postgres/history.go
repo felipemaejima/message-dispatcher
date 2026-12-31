@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 	"uuid"
@@ -437,9 +438,10 @@ var (
 // from today − retentionDays to today + domain.DaysAhead + 1, then drops the
 // ones of the days before that window, under an advisory lock: with wait, a
 // replica arriving later waits for the first; without, it skips while another
-// holds it. After the partitions it deletes, in one statement, the
-// idempotency_keys older than 24 h. It returns how many partitions it created
-// and dropped and how many keys it deleted. The day past
+// holds it. After the partitions, only without wait (the hourly tick, not the
+// boot), it releases the lock and deletes the idempotency_keys older than
+// 24 h in batches (deleteStaleIdempotencyKeys). It returns how many
+// partitions it created and dropped and how many keys it deleted. The day past
 // domain.DaysAhead covers the hour after midnight UTC, before the next tick,
 // when now + DaysAhead already falls on it.
 func RunPartitionJob(ctx context.Context, pool *pgxpool.Pool, retentionDays int, now time.Time, wait bool) (created, dropped, deleted int, err error) {
@@ -459,7 +461,14 @@ func RunPartitionJob(ctx context.Context, pool *pgxpool.Pool, retentionDays int,
 	if err != nil {
 		return 0, 0, 0, err
 	}
-	defer conn.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock($1)`, partitionsLock)
+	unlock := sync.OnceFunc(func() {
+		if _, err := conn.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock($1)`, partitionsLock); err != nil {
+			// The lock dies with the session: Release destroys a closed connection
+			// instead of pooling one that still holds it.
+			conn.Conn().Close(context.WithoutCancel(ctx))
+		}
+	})
+	defer unlock()
 	today := now.UTC().Truncate(24 * time.Hour)
 	first := today.AddDate(0, 0, -retentionDays)
 	for day := first; !day.After(today.AddDate(0, 0, domain.DaysAhead+1)); day = day.AddDate(0, 0, 1) {
@@ -499,9 +508,39 @@ func RunPartitionJob(ctx context.Context, pool *pgxpool.Pool, retentionDays int,
 			dropped++
 		}
 	}
-	// ponytail: DELETE único por tick; em lotes se o S8 acusar.
-	tag, err := conn.Exec(ctx, `DELETE FROM idempotency_keys WHERE created_at < $1`, now.Add(-idempotencyKeyTTL))
-	return created, dropped, int(tag.RowsAffected()), err
+	if wait {
+		return created, dropped, 0, nil
+	}
+	// A replica booting waits for the lock: it must not wait for a backlog of keys.
+	// The batches go through the pool: a failed unlock has closed conn.
+	unlock()
+	deleted, err = deleteStaleIdempotencyKeys(ctx, pool, now.Add(-idempotencyKeyTTL))
+	return created, dropped, deleted, err
+}
+
+// idempotencyKeysBatch is how many keys each commit of deleteStaleIdempotencyKeys deletes at most.
+const idempotencyKeysBatch = 10_000
+
+// deleteStaleIdempotencyKeys deletes the idempotency_keys created before
+// cutoff, one commit per batch, until a batch deletes fewer than a full one:
+// a day of keys is no long transaction holding back the vacuum of the other
+// tables. The outer filter spares a key the INSERT took over after the
+// subquery chose it. A failing batch stops it; the committed ones stay, and
+// it returns how many they deleted.
+func deleteStaleIdempotencyKeys(ctx context.Context, pool *pgxpool.Pool, cutoff time.Time) (int, error) {
+	deleted := 0
+	for {
+		tag, err := pool.Exec(ctx, `DELETE FROM idempotency_keys WHERE (project, key) IN (
+				SELECT project, key FROM idempotency_keys WHERE created_at < $1 ORDER BY created_at LIMIT $2)
+			AND created_at < $1`, cutoff, idempotencyKeysBatch)
+		if err != nil {
+			return deleted, err
+		}
+		deleted += int(tag.RowsAffected())
+		if tag.RowsAffected() < idempotencyKeysBatch {
+			return deleted, nil
+		}
+	}
 }
 
 // underLockTimeout runs sql in its own transaction under the 5 s lock_timeout,
