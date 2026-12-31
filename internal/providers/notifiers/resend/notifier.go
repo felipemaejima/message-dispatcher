@@ -174,13 +174,14 @@ var reportTypes = map[string]domain.ReportType{
 var errUnreadable = errors.New("resend: the webhook body is not an e-mail event")
 
 // translate is the report of a Resend event, {type, created_at, data}, or none
-// for a type out of reportTypes: Ref from data.tags.dispatcher_ref, ReportedAt
-// from the top-level created_at, the event's time.
+// for a type out of reportTypes: Ref from data.tags.dispatcher_ref, empty
+// when absent (data included), ReportedAt from the top-level created_at, the
+// event's time, which must be there.
 func translate(body []byte) ([]domain.DeliveryReport, error) {
 	var event struct {
 		Type      string          `json:"type"`
 		CreatedAt string          `json:"created_at"`
-		Data      json.RawMessage `json:"data"`
+		Data      json.RawMessage `json:"data"` // read only for an event of reportTypes
 	}
 	if err := json.Unmarshal(body, &event); err != nil {
 		return nil, errUnreadable
@@ -193,7 +194,7 @@ func translate(body []byte) ([]domain.DeliveryReport, error) {
 	var data struct {
 		Tags map[string]any `json:"tags"`
 	}
-	if err != nil || json.Unmarshal(event.Data, &data) != nil {
+	if err != nil || len(event.Data) > 0 && json.Unmarshal(event.Data, &data) != nil { // data absent or null: no tags
 		return nil, errUnreadable
 	}
 	ref, _ := data.Tags["dispatcher_ref"].(string)

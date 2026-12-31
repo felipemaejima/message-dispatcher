@@ -14,7 +14,10 @@ import (
 // UPDATE by it never fails in Postgres.
 var maxRefMicros = time.Date(9999, 12, 31, 23, 59, 59, 999999000, time.UTC).UnixMicro()
 
-// refLen is the length of a reference: 24 bytes in base64url without padding.
+// refBytes is the length of a decoded reference: occurred_at's 8 bytes then the id's 16.
+const refBytes = 24
+
+// refLen is the length of a reference: refBytes in base64url without padding.
 const refLen = 32
 
 // ErrInvalidRef is a reference DecodeDeliveryRef refuses.
@@ -26,7 +29,7 @@ var ErrInvalidRef = errors.New("invalid delivery reference")
 // the 16 bytes of id, in base64url without padding, always 32 characters
 // (docs/specs/delivery-reports.md#referência-opaca-da-delivery).
 func EncodeDeliveryRef(id uuid.UUID, occurredAt time.Time) string {
-	b := binary.BigEndian.AppendUint64(make([]byte, 0, 24), uint64(occurredAt.UnixMicro()))
+	b := binary.BigEndian.AppendUint64(make([]byte, 0, refBytes), uint64(occurredAt.UnixMicro()))
 	return base64.RawURLEncoding.EncodeToString(append(b, id[:]...))
 }
 
@@ -38,7 +41,7 @@ func DecodeDeliveryRef(ref string) (uuid.UUID, time.Time, error) {
 		return uuid.UUID{}, time.Time{}, ErrInvalidRef
 	}
 	b, err := base64.RawURLEncoding.DecodeString(ref)
-	if err != nil || len(b) != 24 { // the decoder skips \r and \n: 32 characters with one decode to fewer bytes
+	if err != nil || len(b) != refBytes { // the decoder skips \r and \n: 32 characters with one decode to fewer bytes
 		return uuid.UUID{}, time.Time{}, ErrInvalidRef
 	}
 	micros := int64(binary.BigEndian.Uint64(b))
@@ -57,6 +60,11 @@ const (
 	ReportComplained ReportType = "complained"
 	ReportRejected   ReportType = "rejected"
 )
+
+// Valid is whether t is in the enum.
+func (t ReportType) Valid() bool {
+	return t == ReportDelivered || t == ReportBounced || t == ReportComplained || t == ReportRejected
+}
 
 // DeliveryReport is one report a Provider's webhook carried: the reference
 // it echoed, raw, the Type and when the Provider says it happened.
@@ -84,6 +92,14 @@ const (
 	ReportIgnored  ReportResult = "ignored"
 )
 
+// ReportResultOf is the result of a recording that filled its column, or not.
+func ReportResultOf(recorded bool) ReportResult {
+	if recorded {
+		return ReportRecorded
+	}
+	return ReportIgnored
+}
+
 // ReportRecord is a Delivery report as the worker records it: the Project and
 // Channel of the webhook's URL, the Channel's Provider, the Delivery id and
 // occurred_at its reference carried, and the Provider's Type and time.
@@ -95,6 +111,24 @@ type ReportRecord struct {
 	OccurredAt time.Time
 	Type       ReportType
 	ReportedAt time.Time
+}
+
+// Encode is r on the queue as a delivery_report, its Delivery id and
+// occurred_at back in the reference
+// (docs/specs/delivery-reports.md#delivery_report-na-fila).
+func (r ReportRecord) Encode() []byte {
+	// Plain fields always encode.
+	b, _ := json.Marshal(struct {
+		Version    int        `json:"version"`
+		Type       string     `json:"type"`
+		Project    string     `json:"project"`
+		Channel    string     `json:"channel"`
+		Provider   string     `json:"provider"`
+		Ref        string     `json:"ref"`
+		ReportType ReportType `json:"report_type"`
+		ReportedAt time.Time  `json:"reported_at"`
+	}{2, TypeDeliveryReport, r.Project, r.Channel, r.Provider, EncodeDeliveryRef(r.DeliveryID, r.OccurredAt), r.Type, r.ReportedAt})
+	return b
 }
 
 // readReport is the delivery_report of raw, validated, or, refused, the
@@ -130,7 +164,7 @@ func readReport(raw map[string]any) (ReportRecord, error) {
 	})
 	str("report_type", "oneof", func(s string) bool {
 		r.Type = ReportType(s)
-		return r.Type == ReportDelivered || r.Type == ReportBounced || r.Type == ReportComplained || r.Type == ReportRejected
+		return r.Type.Valid()
 	})
 	str("reported_at", "rfc3339", func(s string) bool {
 		t, err := time.Parse(time.RFC3339Nano, s)

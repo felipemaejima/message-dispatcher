@@ -100,8 +100,9 @@ type Notifier interface {
 | `email.failed`, `email.suppressed` | `rejected` |
 | os demais (`email.sent`, `email.delivery_delayed`, `email.opened`, `email.clicked`, `email.scheduled`, `email.received`, eventos que não são de e-mail) | lista vazia |
 
-  - `Ref` = `data.tags.dispatcher_ref`, vazio se ausente.
+  - `Ref` = `data.tags.dispatcher_ref`, vazio se ausente, inclusive com `data` ausente ou `null`.
   - `ReportedAt` = o `created_at` do nível de cima, o horário do evento. O `data.created_at` é o da criação do e-mail.
+  - **Corpo não entendido** (o "outro erro" da tabela acima: 204 e log `warn`): corpo que não é um objeto JSON e, num evento do enum, `created_at` ausente ou fora do RFC 3339, `data` que não é objeto nem `null`, ou `data.tags` que não é objeto nem `null`. Sem `created_at` não há o horário do evento para gravar, e um `data` de outro formato é o formato do Resend que mudou.
 - **Um webhook é da conta do Resend, não do Channel.** Dois Channels na mesma conta recebem os reports um do outro, e cada um grava só os seus (ver [Gravação](#worker-o-delivery_report)). O operador pode filtrar por evento no painel do Resend, mas não por Channel.
 
 ### `fake`
@@ -175,7 +176,7 @@ Objeto interno da fila, fora do contrato público, como o `flow_batch`. Não é 
 
 ### Ordem
 
-1. **Validação** com a função de `internal/domain`, inclusive o `DecodeDeliveryRef` com o intervalo do `occurred_at`. Falhou: `dead_letter(invalid)`, ou `unsupported_version`, com os motivos de [`direct-message`](direct-message.md#motivos-de-dead-letter). Não há linha em `rejected_publications`: não é Publication, e quem o publicou foi a própria API. Como a API já valida, só um `delivery_report` publicado direto na fila chega aqui inválido.
+1. **Validação** com a função de `internal/domain`, inclusive o `DecodeDeliveryRef` com o intervalo do `occurred_at`. Falhou: `dead_letter(invalid)`, ou `unsupported_version`, com os motivos de [`direct-message`](direct-message.md#motivos-de-dead-letter). Não há linha em `rejected_publications`: não é Publication, e quem o publicou foi a própria API. O log `warn` é `delivery report dead-lettered`, com o `reason`, e não o da Publication. Como a API já valida, só um `delivery_report` publicado direto na fila chega aqui inválido.
 2. **Gravação**: `RecordReport` do port `History`.
 3. **Desfecho**: `ack`. Uma falha de Postgres devolve `retry(postgres)`, que pausa o consumo como em [`delivery-guarantees`](delivery-guarantees.md#pausa-por-pane-de-postgres).
 

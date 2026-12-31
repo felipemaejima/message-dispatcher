@@ -104,11 +104,16 @@ func TestSomeonePublishingAnInvalidDeliveryReportStraightToTheQueueHasItDeadLett
 		"empty report_type":           {func(m map[string]any) { m["report_type"] = "" }, domain.ReasonInvalid},
 		"empty reported_at":           {func(m map[string]any) { m["reported_at"] = "" }, domain.ReasonInvalid},
 	} {
+		r.logs.Reset()
 		out := r.handler(context.Background(), r.report(t, tc.change))
 
 		if out != domain.DeadLetter(tc.want) || len(r.history.Reports) != 0 || len(r.history.Rejected) != 0 {
 			t.Errorf("%s: outcome %+v, reports %+v, rejections %+v, want dead_letter(%s) with nothing recorded nor rejected",
 				name, out, r.history.Reports, r.history.Rejected, tc.want)
+		}
+		attrs := map[string]any{"level": "WARN", "project": "acme", "reason": string(tc.want)}
+		if lines := r.lines(t, "delivery report dead-lettered"); len(lines) != 1 || !has(lines[0], attrs) || len(r.lines(t, "publication dead-lettered")) != 0 {
+			t.Errorf("%s: log %s, want one delivery report dead-lettered line with %v and no publication's", name, r.logs, attrs)
 		}
 	}
 }
