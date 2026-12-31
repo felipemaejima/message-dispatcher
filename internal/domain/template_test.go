@@ -57,7 +57,7 @@ func TestProjectRegisteringATemplateTheEngineRefusesSeesTheFieldAndTheRule(t *te
 		`{{$n := 5}}{{range $n}}x{{end}}`:                  "forbidden",
 		`{{range $}}x{{end}}`:                              "forbidden",
 		`{{range (index .data "x")}}x{{end}}`:              "forbidden",
-		`{{range .data.a}}{{range .b}}{{range .c}}x{{end}}{{end}}{{end}}`: "forbidden",
+		`{{range .data.a}}{{range .b}}{{range .c}}x{{end}}{{end}}{{end}}`:     "forbidden",
 		strings.Repeat(`{{range .data.a}}{{range .data.a}}{{end}}{{end}}`, 3): "forbidden", // 3 × 1.000 × 1.000 iterations
 		strings.Repeat(`{{range .data.a}}{{end}}`, MaxItems+1):                "forbidden",
 		`{{range .data.a}}{{range .b}}{{end}}{{range .c}}{{end}}{{end}}`:      "forbidden",

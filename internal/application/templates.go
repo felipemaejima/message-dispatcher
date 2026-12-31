@@ -33,7 +33,7 @@ func (s *Templates) Create(ctx context.Context, actor domain.Key, t domain.Templ
 	if !domain.ValidSlug(t.Key) {
 		broken = append(broken, domain.FieldError{Field: "key", Rule: "pattern"})
 	}
-	if err := s.check(ctx, &t, broken); err != nil {
+	if err := s.prepare(ctx, &t, broken); err != nil {
 		return domain.Template{}, err
 	}
 	return s.templates.CreateTemplate(ctx, t, s.audit(actor, t, domain.ActionCreate, t.CreatedAt))
@@ -46,7 +46,7 @@ func (s *Templates) Update(ctx context.Context, actor domain.Key, t domain.Templ
 	if !domain.ValidSlug(t.Key) {
 		return domain.Template{}, ports.ErrNotFound
 	}
-	if err := s.check(ctx, &t, nil); err != nil {
+	if err := s.prepare(ctx, &t, nil); err != nil {
 		return domain.Template{}, err
 	}
 	return s.templates.UpdateTemplate(ctx, t, s.audit(actor, t, domain.ActionUpdate, t.CreatedAt))
@@ -92,10 +92,10 @@ func (s *Templates) Version(ctx context.Context, project, key string, version in
 	return s.templates.TemplateVersion(ctx, project, key, version)
 }
 
-// check holds t against the shape, after the broken fields already found, then
-// compiles each content against the current Provider of its Channel. It leaves
-// t's Required a list and its CreatedAt now.
-func (s *Templates) check(ctx context.Context, t *domain.Template, broken domain.FieldErrors) error {
+// prepare readies t for the store: it holds t against the shape, after the
+// broken fields already found, compiles each content against the current
+// Provider of its Channel, and leaves t's Required a list and its CreatedAt now.
+func (s *Templates) prepare(ctx context.Context, t *domain.Template, broken domain.FieldErrors) error {
 	if len(t.Content) == 0 {
 		broken = append(broken, domain.FieldError{Field: "content", Rule: "min"})
 	}
@@ -124,17 +124,13 @@ func (s *Templates) check(ctx context.Context, t *domain.Template, broken domain
 	var refused domain.InvalidConfiguration
 	var detail []string
 	for _, name := range names {
-		var notifier ports.Notifier
+		provider := "" // no Channel: no Provider
 		if i := slices.IndexFunc(channels, func(c domain.Channel) bool { return c.Name == name }); i >= 0 {
-			notifier = s.notifiers[channels[i].Provider]
+			provider = channels[i].Provider
 		}
-		if notifier == nil {
-			refused.Errors = append(refused.Errors, domain.FieldError{Field: "content." + name, Rule: "unknown"})
-			continue
-		}
-		_, errs := domain.CompileContent(t.Content[name], notifier.Fields().Content)
+		_, errs := compile(s.notifiers, provider, t.Content[name])
 		for _, e := range errs {
-			e.Field = "content." + name + "." + e.Field
+			e.Field = strings.TrimSuffix("content."+name+"."+e.Field, ".") // "": the Channel's own
 			refused.Errors = append(refused.Errors, e)
 			if e.Message != "" {
 				detail = append(detail, e.Field+": "+e.Message)

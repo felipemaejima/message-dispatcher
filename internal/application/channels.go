@@ -182,9 +182,8 @@ func (s *Channels) updateOnce(ctx context.Context, actor domain.Key, project, na
 		}
 	}
 	if swap {
-		content := s.notifiers[channel.Provider].Fields().Content
 		if err := s.inUse(ctx, project, name, func(t domain.Template) bool {
-			_, errs := domain.CompileContent(t.Content[name], content)
+			_, errs := compile(s.notifiers, channel.Provider, t.Content[name])
 			return errs != nil
 		}); err != nil {
 			return domain.Channel{}, err

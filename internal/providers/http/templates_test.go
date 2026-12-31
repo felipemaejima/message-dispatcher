@@ -179,14 +179,14 @@ func TestIntegratedSystemWithAPublishKeyCannotReachTheTemplates(t *testing.T) {
 
 func TestIntegratedSystemSendingATemplateOutOfShapeGets400ListingEachFieldAndNothingStored(t *testing.T) {
 	for body, want := range map[string][]string{
-		`{"key": "Welcome", "content": {"email": {"subject": "s", "html": "h"}}}`:             {"key pattern"},
-		`{"key": "welcome", "content": {}}`:                                                   {"content min"},
-		`{"key": "welcome"}`:                                                                  {"content min"},
-		`{"key": "welcome", "content": {"E-mail": {"subject": "s"}}}`:                         {"content.E-mail pattern"},
-		`{"key": "welcome", "content": {"email": {"subject": "s", "html": "a\u0000b"}}}`:      {"content.email.html control"},
-		`{"key": "welcome", "content": {"email": {"subject": 1}}}`:                            {"<nil> json"},
-		`{"key": "welcome", "content": ["email"]}`:                                            {"<nil> json"},
-		`{"key": "welcome", "content": {"email": null}}`:                                      {"content.email type"},
+		`{"key": "Welcome", "content": {"email": {"subject": "s", "html": "h"}}}`:        {"key pattern"},
+		`{"key": "welcome", "content": {}}`:                                              {"content min"},
+		`{"key": "welcome"}`:                                                             {"content min"},
+		`{"key": "welcome", "content": {"E-mail": {"subject": "s"}}}`:                    {"content.E-mail pattern"},
+		`{"key": "welcome", "content": {"email": {"subject": "s", "html": "a\u0000b"}}}`: {"content.email.html control"},
+		`{"key": "welcome", "content": {"email": {"subject": 1}}}`:                       {"<nil> json"},
+		`{"key": "welcome", "content": ["email"]}`:                                       {"<nil> json"},
+		`{"key": "welcome", "content": {"email": null}}`:                                 {"content.email type"},
 		`{"key": "welcome", "content": {"email": {"subject": null, "html": "h", "text": null}}}`: {
 			"content.email.subject type", "content.email.text type"},
 		`{"key": "welcome", "content": {"email": {"subject": "s", "html": "h"}}, "extra": 1}`: {"<nil> unknown"},

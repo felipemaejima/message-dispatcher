@@ -50,7 +50,7 @@ type templateItem struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-func items(rows []domain.Template) []templateItem {
+func templateItems(rows []domain.Template) []templateItem {
 	out := make([]templateItem, len(rows))
 	for i, r := range rows {
 		out[i] = templateItem{r.Key, r.Version, r.CreatedAt}
@@ -100,7 +100,7 @@ func listTemplates(templates *application.Templates) gin.HandlerFunc {
 		if err != nil {
 			return err
 		}
-		p, err := newPage(c, items(rows), limit, func(i templateItem) any { return i.Key })
+		p, err := newPage(c, templateItems(rows), limit, func(i templateItem) any { return i.Key })
 		if err != nil {
 			return err
 		}
@@ -171,7 +171,7 @@ func listTemplateVersions(templates *application.Templates) gin.HandlerFunc {
 		if err != nil {
 			return err
 		}
-		p, err := newPage(c, items(rows), limit, func(i templateItem) any { return i.Version })
+		p, err := newPage(c, templateItems(rows), limit, func(i templateItem) any { return i.Version })
 		if err != nil {
 			return err
 		}

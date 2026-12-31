@@ -171,15 +171,16 @@ Esta seção é entregue como funções de `internal/domain` e um cache em `inte
 
 - Um cache em memória por réplica do `work`, com a chave (`project`, `key`, `version`, nome do Channel, Provider) e o `CompiledContent` como valor. A versão é imutável, então o cache não expira nem invalida.
 - O Provider entra na chave porque o envio compila contra o Provider **atual** do Channel: um Channel repontado depois da expansão recompila, e a checagem declarativa roda de novo contra o Provider novo.
+- O cache recebe o registro de Providers e só o nome do Provider: os campos contra os quais compila vêm do registro, então a chave e a compilação nunca descasam. Um Provider fora do registro dá `unknown` no próprio Channel, como no cadastro.
 - Uma checagem que falha também fica no cache, para não recompilar a cada Delivery. `flows` a grava como `failed` com `invalid_content` naquele Channel.
 - `// ponytail: cache sem teto; versões acumulam enquanto o processo vive. LRU se a memória do work crescer com o número de versões enviadas.`
 - O `serve` não usa o cache: ele compila uma vez por escrita.
 
 ## Teto de elementos
 
-Nenhum array e nenhum objeto, em qualquer profundidade, passa de **1.000** elementos ou chaves. A função `domain.CheckItemLimit(value)` devolve o caminho da violação, com a regra `too_many_items`.
+Nenhum array e nenhum objeto, em qualquer profundidade, passa de **1.000** elementos ou chaves. A função `domain.CheckItemLimit(value, at)` devolve o caminho da violação, colado a `at` (o caminho do próprio valor), com a regra `too_many_items`.
 
-- **O caminho** é relativo ao valor e vai colado ao campo dele: `""` para o próprio valor, depois `.chave` e `[i]`. Nos `attributes` de um Recipient, um objeto de 1.001 chaves na raiz dá `to[0].attributes` (ou `attributes` nas rotas de Recipient), e um array de 1.001 em `tags` dá `to[0].attributes.tags`.
+- **O caminho** é o `at` seguido do caminho dentro do valor: nada para o próprio valor, depois `.chave` e `[i]`. Nos `attributes` de um Recipient, um objeto de 1.001 chaves na raiz dá `to[0].attributes` (ou `attributes` nas rotas de Recipient), e um array de 1.001 em `tags` dá `to[0].attributes.tags`.
 - **Só a primeira violação**, em profundidade e por chave em ordem de bytes. As chaves são dados de quem publica, sem teto de tamanho, e cada caminho repete as chaves acima dele: listar todas as violações faria uma chave de 500 KiB sobre 250 arrays estourados virar ~100 MB de `errors[]` no 400 e na linha de `rejected_publications`. Com uma só, o caminho nunca passa do tamanho do próprio valor. Uma regra `nul` ou `range` (`domain.AttributesRule`) nos mesmos `attributes` vem sozinha, sem a conferência do teto, porque um NUL numa chave iria para o caminho.
 
 - **Por quê**: o `range` itera arrays e mapas, e o `text/template` não aceita `context` nem gancho por iteração. Medido no Go 1.26: 16 ns por iteração vazia. Dois `range` aninhados sobre um array de 500 mil elementos (cabe em 1 MiB) levariam cerca de 1 h de CPU por Delivery, sem escrever nada, então o teto de saída não os para. Com o teto e o [orçamento de `range`](#regras-estruturais), o pior caso cai para 1.000 × 1.000 iterações, cerca de 16 ms por campo, custo que o autor escolhe e que o benchmark mede. A garantia vale para o que entra depois do teto: um Recipient gravado antes dele pode continuar acima, porque o teto só é conferido quando o patch traz `attributes` (ver abaixo), até um `PATCH` ou `save` com `attributes`. `flows` renderiza sobre esses dados como estão, com o custo de um `range` sobre eles fora do pior caso acima.

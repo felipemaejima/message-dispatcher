@@ -19,11 +19,12 @@ import (
 
 // Template is a version of a Template, as the API reads it: CreatedAt is the
 // version's. Content maps each Channel's name to its content, field to source.
+// A listing leaves Required and Content nil.
 type Template struct {
 	Project   string                       `json:"-"`
 	Key       string                       `json:"key"`
 	Version   int                          `json:"version"`
-	Required  []string                     `json:"required"` // never nil
+	Required  []string                     `json:"required"` // never nil in a version read whole
 	Content   map[string]map[string]string `json:"content"`
 	CreatedAt time.Time                    `json:"created_at"`
 }
