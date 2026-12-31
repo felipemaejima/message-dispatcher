@@ -131,4 +131,4 @@ Em `POST /v1/flows` e `PATCH /v1/flows/{key}`, todos juntos, com `rule` `unknown
 
 ## unavailable
 
-**503.** Uma dependência de que o pedido precisa está fora, e repetir depois resolve. Na rota de webhook, o broker não confirmou a publicação de um report (fora, confirm negativo, sem rota ou sem resposta em 5 s): o Provider refaz, e os reports já publicados no mesmo pedido voltam sem dano, porque o primeiro de cada tipo vence. A causa fica no log, como no `internal`.
+**503.** Uma dependência de que o pedido precisa está fora, e repetir depois resolve. Em `POST /v1/direct-messages` e `POST /v1/events`, o broker não confirmou a publicação (fora, confirm negativo, sem rota ou sem resposta em 5 s): repita com o mesmo `Idempotency-Key`, que republica o mesmo `id`. Na rota de webhook, o broker não confirmou a publicação de um report (fora, confirm negativo, sem rota ou sem resposta em 5 s): o Provider refaz, e os reports já publicados no mesmo pedido voltam sem dano, porque o primeiro de cada tipo vence. A causa fica no log, como no `internal`.

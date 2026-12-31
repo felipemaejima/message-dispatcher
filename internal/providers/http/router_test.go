@@ -249,9 +249,9 @@ func TestOperatorReadingTheRequestLogNeverSeesTheKeyTheIdempotencyKeyTheRecipien
 		send(http.MethodGet, "/v1/recipients/u-carol%40example.com", manageKey, ""),                       // 404
 	}
 	publisher.Err = errors.New("amqp: no route")
-	codes = append(codes, send(http.MethodPost, "/v1/direct-messages", publishKey, message)) // 500, the replay that fails to publish
+	codes = append(codes, send(http.MethodPost, "/v1/direct-messages", publishKey, message)) // 503, the replay that fails to publish
 
-	if want := []int{202, 200, 404, 404, 500}; !slices.Equal(codes, want) {
+	if want := []int{202, 200, 404, 404, 503}; !slices.Equal(codes, want) {
 		t.Fatalf("statuses %v, want %v", codes, want)
 	}
 	for _, secret := range []string{publishKey[4:], instanceKey[4:], manageKey[4:], "Bearer", "order-carol", "u-carol", "carol@example.com",

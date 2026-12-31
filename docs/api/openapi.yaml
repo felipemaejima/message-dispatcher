@@ -1373,9 +1373,9 @@ paths:
         violacao: to[i].attributes.tags), required num
         Address vazio, external_id em save true sem external_id, e required no Recipient
         sem external_id nem addresses. 413 payload-too-large para um body acima de 1 MiB ou um
-        objeto carimbado acima de 1 MiB. 500 internal se o broker nao confirma em 5 s, recusa
-        ou nao tem rota, ou se o Postgres das Idempotency-Keys esta fora: repetir e seguro para
-        o broker, mas, sem Idempotency-Key, pode duplicar a Publication.
+        objeto carimbado acima de 1 MiB. 503 unavailable se o broker nao confirma em 5 s, recusa
+        ou nao tem rota, e 500 internal se o Postgres das Idempotency-Keys esta fora: repetir e
+        seguro para o broker, mas, sem Idempotency-Key, pode duplicar a Publication.
 
         Idempotency-Key (draft IETF httpapi-idempotency-key-header), opcional: a chave vale
         24 h a partir da primeira requisicao, no Project da chave. Depois da validacao (400) e
@@ -1464,6 +1464,8 @@ paths:
           $ref: "#/components/responses/Problem"
         "500":
           $ref: "#/components/responses/Problem"
+        "503":
+          $ref: "#/components/responses/Problem"
   /events:
     post:
       summary: Publica um Event no Project da chave
@@ -1482,8 +1484,8 @@ paths:
         e objeto (type), data com array ou objeto acima de 1000 elementos ou chaves
         (too_many_items, com o caminho da primeira violacao: data.items), to acima de 1000
         Recipients (max), e as regras de Recipient de POST /v1/direct-messages. 413
-        payload-too-large para um body ou um objeto carimbado acima de 1 MiB. 500 internal como
-        em POST /v1/direct-messages.
+        payload-too-large para um body ou um objeto carimbado acima de 1 MiB. 503 unavailable e 500
+        internal como em POST /v1/direct-messages.
 
         Idempotency-Key: o mecanismo de POST /v1/direct-messages, com a impressao digital sobre
         event, um NUL e os bytes crus do body. O replay republica o mesmo objeto, e o worker
@@ -1560,6 +1562,8 @@ paths:
         "422":
           $ref: "#/components/responses/Problem"
         "500":
+          $ref: "#/components/responses/Problem"
+        "503":
           $ref: "#/components/responses/Problem"
   /rejected-publications:
     get:

@@ -82,7 +82,7 @@ Valem para toda rota pública que as specs seguintes criarem. Nesta spec, a úni
 | 413 | corpo acima de 1 MiB |
 | 422 | JSON bem formado que a configuração atual recusa |
 | 500 | falha interna |
-| 503 | uma dependência fora, e repetir depois resolve, com `unavailable` (`delivery-reports`) |
+| 503 | uma dependência fora, e repetir depois resolve, com `unavailable` (a falha ao publicar no broker, em `POST /v1/direct-messages`, `POST /v1/events` e na rota de webhook de `delivery-reports`) |
 
 - **`type`s desta spec** em `docs/api/problems.md`: `validation` (400), `not-found` (404, inclusive rota inexistente via `NoRoute`), `payload-too-large` (413) e `internal` (500). As specs seguintes acrescentam os delas no mesmo arquivo.
 

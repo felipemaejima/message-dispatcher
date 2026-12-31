@@ -848,7 +848,7 @@ uma vez, com o caminho JSON (`to[3].external_id`) e a regra (`required`, `type`,
 `save` sem `external_id`). Um objeto
 que passa de 1 MiB depois do carimbo responde 413. A API não confere os Channels nem o
 conteúdo: isso é do worker, porque a configuração pode mudar até a entrega. Se o broker cair,
-recusar ou não confirmar em 5 s, a resposta é 500 `internal`, e o resto da API segue de pé; a
+recusar ou não confirmar em 5 s, a resposta é 503 `unavailable`, e o resto da API segue de pé; a
 conexão reabre no publish seguinte.
 
 **`Idempotency-Key`**: repita um POST só depois de um 5xx ou de um timeout, e sempre com o

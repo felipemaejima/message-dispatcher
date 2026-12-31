@@ -87,14 +87,14 @@ Só Project key `publish` ou `admin`, com as regras gerais de [`foundation`](fou
 - **Tamanho depois do carimbo**: se o objeto carimbado passar de 1 MiB, responde 413. Assim um body de quase 1 MiB não é aceito pela API e mandado para a dead-letter pelo worker.
 - **Sem pré-checagem de Channel**: a API não confere se os Channels existem nem o conteúdo. A configuração pode mudar entre aceitar e entregar, e isso é do worker.
 - **Resposta**: `202 {"id", "occurred_at"}` com `Location: /v1/publications/{id}?occurred_at=…` (URL-escaped). O GET pode responder 404 até o worker consumir a Publication.
-- **Falha ao publicar** (broker fora, confirm negativo, mensagem sem rota, timeout de 5 s no confirm): 500 `internal`, sem detalhe. O cliente pode repetir: com o [`Idempotency-Key`](delivery-guarantees.md#idempotency-key), a repetição republica o mesmo `id`; sem ele, pode duplicar, e o README avisa.
+- **Falha ao publicar** (broker fora, confirm negativo, mensagem sem rota, timeout de 5 s no confirm): 503 `unavailable`, como na [rota de webhook](delivery-reports.md#rota-de-webhook): é uma dependência fora, e repetir depois resolve. A causa fica no log. O cliente pode repetir: com o [`Idempotency-Key`](delivery-guarantees.md#idempotency-key), a repetição republica o mesmo `id`; sem ele, pode duplicar, e o README avisa.
 
 | Caso | Status | `type` |
 |---|---|---|
 | forma, validação estrutural, `project` divergente, `id`/`occurred_at`/`version`/`type` no body | 400 | `validation` |
 | chave sem escopo `publish` | 403 | `forbidden` |
 | body acima de 1 MiB, ou objeto carimbado acima de 1 MiB | 413 | `payload-too-large` |
-| falha ao publicar | 500 | `internal` |
+| falha ao publicar | 503 | `unavailable` |
 
 ## Broker
 
@@ -108,7 +108,7 @@ Só Project key `publish` ou `admin`, com as regras gerais de [`foundation`](fou
 - **Argumentos mudam a fila**: o RabbitMQ recusa redeclarar uma fila com argumentos diferentes. Um volume de dev com a fila declarada por `foundation` precisa de `docker compose down -v`, como `foundation` já previa. Não há release antes da `v2.0.0`.
 - **Pasta**: `internal/providers/consumers/rabbitmq/` vira `internal/providers/brokers/rabbitmq/`, com `Consumer` e `Publisher`, como decidido em [Topologia](https://github.com/felipemaejima/message-dispatcher/issues/11).
 - **Conexão**: uma por processo, aberta no boot. Sem broker no boot, o processo não sobe, e o `restart: unless-stopped` tenta de novo.
-  - **`serve`**: se a conexão cair, o publish seguinte reabre a conexão antes de publicar. Enquanto o broker não volta, `POST /v1/direct-messages` responde 500, e o resto da API segue de pé. O [`/health`](telemetry.md#health) de `telemetry` mostra o broker como falho.
+  - **`serve`**: se a conexão cair, o publish seguinte reabre a conexão antes de publicar. Enquanto o broker não volta, `POST /v1/direct-messages` responde 503, e o resto da API segue de pé. O [`/health`](telemetry.md#health) de `telemetry` mostra o broker como falho.
   - **`work`**: se a conexão cair, o consumo para e os handlers seguem o caminho do SIGTERM (terminam as chamadas em andamento e gravam a segunda transação), sem ack possível: o broker devolve as mensagens à fila. Depois o processo loga `error` e sai com 1, e o Compose o sobe de novo. `// ponytail: work sai e o restart reconecta; reconectar no adapter se o restart pesar.`
 
 ### Port `Publisher`
