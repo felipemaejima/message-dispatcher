@@ -73,6 +73,59 @@ func (q *Queries) DeleteFlowGroups(ctx context.Context, flowID int64) error {
 	return err
 }
 
+const eventFlows = `-- name: EventFlows :many
+SELECT f.id, f.key, v.key AS template_key, v.version AS template_version, v.required,
+       array(SELECT g.group_key FROM flow_groups g WHERE g.flow_id = f.id ORDER BY g.group_key)::text[] AS groups
+FROM flows f
+JOIN templates t ON t.id = f.template_id
+JOIN template_versions v ON v.project = t.project AND v.key = t.key AND v.version = t.current_version
+WHERE f.project = $1 AND f.event = $2
+ORDER BY f.key
+`
+
+type EventFlowsParams struct {
+	Project string
+	Event   string
+}
+
+type EventFlowsRow struct {
+	ID              int64
+	Key             string
+	TemplateKey     string
+	TemplateVersion int32
+	Required        []string
+	Groups          []string
+}
+
+// By flows_project_event. A cited Template is never deleted, so the join finds
+// the live one and its current version.
+func (q *Queries) EventFlows(ctx context.Context, arg EventFlowsParams) ([]EventFlowsRow, error) {
+	rows, err := q.db.Query(ctx, eventFlows, arg.Project, arg.Event)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []EventFlowsRow
+	for rows.Next() {
+		var i EventFlowsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Key,
+			&i.TemplateKey,
+			&i.TemplateVersion,
+			&i.Required,
+			&i.Groups,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const flow = `-- name: Flow :one
 SELECT f.key, f.event, t.key AS template, f.created_at, f.updated_at,
        array(SELECT g.group_key FROM flow_groups g WHERE g.flow_id = f.id ORDER BY g.group_key)::text[] AS groups

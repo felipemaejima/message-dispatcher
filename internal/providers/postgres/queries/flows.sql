@@ -74,3 +74,14 @@ FROM flow_groups g
 JOIN flows f ON f.id = g.flow_id
 WHERE g.project = $1 AND g.group_key = $2
 ORDER BY f.key;
+
+-- name: EventFlows :many
+-- By flows_project_event. A cited Template is never deleted, so the join finds
+-- the live one and its current version.
+SELECT f.id, f.key, v.key AS template_key, v.version AS template_version, v.required,
+       array(SELECT g.group_key FROM flow_groups g WHERE g.flow_id = f.id ORDER BY g.group_key)::text[] AS groups
+FROM flows f
+JOIN templates t ON t.id = f.template_id
+JOIN template_versions v ON v.project = t.project AND v.key = t.key AND v.version = t.current_version
+WHERE f.project = $1 AND f.event = $2
+ORDER BY f.key;
