@@ -15,12 +15,6 @@ import (
 	amqp "github.com/rabbitmq/amqp091-go"
 )
 
-// The Consumer's metrics, shared with the other broker adapters.
-var (
-	consumerOutcomes     = metrics.ConsumerOutcomes
-	rejectedPublications = metrics.RejectedPublications
-)
-
 // prefetch is how many messages a replica handles at once, one goroutine each.
 // Calibrated on benchmark S1: docs/benchmarks/2026-12-29-s1-prefetch.md.
 const prefetch = 400
@@ -320,35 +314,31 @@ func connectionLost(err *amqp.Error) error {
 // (docs/specs/telemetry.md#consumer).
 func apply(d amqp.Delivery, queue domain.Queue, out domain.Outcome, deadLetter func(context.Context, []byte, domain.Reason) error) {
 	var err error
-	outcome := "requeued"
+	outcome := metrics.OutcomeLabel(out)
 	switch {
 	case out.Kind == domain.OutcomeAck:
-		outcome, err = "ack", d.Ack(false)
+		err = d.Ack(false)
 	case out.Kind == domain.OutcomeDeadLetter:
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if deadLetter(ctx, d.Body, out.Reason) != nil {
-			err = d.Nack(false, true)
+			outcome, err = "requeued", d.Nack(false, true)
 			break
 		}
 		if err = d.Ack(false); err == nil {
-			rejectedPublications.WithLabelValues(string(out.Reason), string(queue)).Inc()
+			metrics.RejectedPublications.WithLabelValues(string(out.Reason), string(queue)).Inc()
 		}
-		outcome = "dead_letter"
 	case out.Kind == domain.OutcomeRetry && out.Cause == domain.CauseAttempt:
-		outcome = "retry"
 		if int64(out.Attempt) > deliveryCount(d) {
 			err = d.Reject(true)
 		} else {
 			err = d.Nack(false, true)
 		}
-	case out.Kind == domain.OutcomeRetry && out.Cause == domain.CauseRateLimit:
-		outcome, err = "deferred", d.Nack(false, true)
 	default:
 		err = d.Nack(false, true)
 	}
 	if err == nil {
-		consumerOutcomes.WithLabelValues(outcome, string(queue)).Inc()
+		metrics.ConsumerOutcomes.WithLabelValues(outcome, string(queue)).Inc()
 	}
 }
 
