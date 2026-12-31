@@ -137,3 +137,20 @@ func TestServeProbingTheBrokerGetsNilWithRedisUp(t *testing.T) {
 		t.Errorf("Ping: %v", err)
 	}
 }
+
+func TestAPIPublishingWhileRedisTakesOver3sStillGetsTheConfirmWithinItsFiveSeconds(t *testing.T) {
+	b, client, queue := brokerOn(t)
+	// The write waits out the pause, as it would a slow fsync.
+	if err := client.ClientPause(context.Background(), 3500*time.Millisecond).Err(); err != nil {
+		t.Fatalf("CLIENT PAUSE: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	if err := b.Publish(ctx, domain.QueueDefault, []byte(`{"slow":true}`)); err != nil {
+		t.Fatalf("publish com 5 s de prazo falhou numa espera de 3,5 s: %v", err)
+	}
+	if got := bodies(t, client, queue); len(got) != 1 {
+		t.Errorf("stream %s: %q, want a mensagem", queue, got)
+	}
+}
