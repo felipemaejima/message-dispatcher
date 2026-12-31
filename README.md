@@ -1162,7 +1162,11 @@ Os valores de `status`, `reason`, `result` e `type` são os do histórico, nunca
   e voltou para a fila); `dead_letter`. O settle que o canal já fechado recusa não conta.
 - **`reason`**: uma unidade por dead-letter aplicada (publish na `.dead` confirmado e `ack` na
   original), com o `x-dispatcher-reason` de [Direct messages](#direct-messages), inclusive
-  `malformed` e `too_large`, que não ganham linha em `GET /v1/rejected-publications`.
+  `malformed` e `too_large`, que não ganham linha em `GET /v1/rejected-publications`. Conta
+  toda dead-letter que o worker decide, inclusive a de um lote de Flow ou de um
+  `delivery_report` inválido, que não são Publications: assim a profundidade da `.dead` menos
+  a soma da métrica continua sendo o poison. O log separa o report (`delivery report
+  dead-lettered`).
 - **`queue`**: a fila de onde a mensagem veio, `default` (`MESSAGES_QUEUE`) ou `bulk`.
 - **`route`**: o template da rota (`/v1/publications/:id`), nunca o caminho com os valores; uma
   rota inexistente é `unmatched`. **`method`**: um dos nove métodos padrão, ou `other`.
