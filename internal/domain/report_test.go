@@ -61,3 +61,15 @@ func TestSomeoneForgingAReferenceTheCoreCannotStoreHasItRefused(t *testing.T) {
 		}
 	}
 }
+
+func TestAPIPublishingADeliveryReportHasTheWorkerReadItBackAsIs(t *testing.T) {
+	r := ReportRecord{Project: "acme", Channel: "email", Provider: "resend", DeliveryID: uuid.New(),
+		OccurredAt: time.Date(2026, 12, 27, 14, 3, 5, 123456000, time.UTC), Type: ReportBounced,
+		ReportedAt: time.Date(2026, 12, 27, 14, 4, 0, 654321000, time.UTC)}
+
+	got, err := ParsePublication(r.Encode())
+
+	if err != nil || got != r {
+		t.Errorf("read back %+v (%v), want %+v", got, err, r)
+	}
+}

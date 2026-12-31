@@ -97,6 +97,24 @@ type ReportRecord struct {
 	ReportedAt time.Time
 }
 
+// Encode is r on the queue as a delivery_report, its Delivery id and
+// occurred_at back in the reference
+// (docs/specs/delivery-reports.md#delivery_report-na-fila).
+func (r ReportRecord) Encode() []byte {
+	// Plain fields always encode.
+	b, _ := json.Marshal(struct {
+		Version    int        `json:"version"`
+		Type       string     `json:"type"`
+		Project    string     `json:"project"`
+		Channel    string     `json:"channel"`
+		Provider   string     `json:"provider"`
+		Ref        string     `json:"ref"`
+		ReportType ReportType `json:"report_type"`
+		ReportedAt time.Time  `json:"reported_at"`
+	}{2, TypeDeliveryReport, r.Project, r.Channel, r.Provider, EncodeDeliveryRef(r.DeliveryID, r.OccurredAt), r.Type, r.ReportedAt})
+	return b
+}
+
 // readReport is the delivery_report of raw, validated, or, refused, the
 // project and channel it could read
 // (docs/specs/delivery-reports.md#delivery_report-na-fila).

@@ -2,12 +2,10 @@ package http
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
 	"net/http"
-	"time"
 
 	"github.com/felipemaejima/message-dispatcher/internal/application"
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
@@ -61,24 +59,14 @@ func receiveReports(logger *slog.Logger, channels *application.Channels, notifie
 			return nil
 		}
 		for _, r := range reports {
-			if _, _, err := domain.DecodeDeliveryRef(r.Ref); err != nil {
+			id, occurredAt, err := domain.DecodeDeliveryRef(r.Ref)
+			if err != nil {
 				// ponytail: descarte na API só no log debug; contador próprio se um Channel mal configurado precisar de alerta.
 				log.Debug("delivery report discarded")
 				continue
 			}
-			message, err := json.Marshal(struct {
-				Version    int               `json:"version"`
-				Type       string            `json:"type"`
-				Project    string            `json:"project"`
-				Channel    string            `json:"channel"`
-				Provider   string            `json:"provider"`
-				Ref        string            `json:"ref"`
-				ReportType domain.ReportType `json:"report_type"`
-				ReportedAt time.Time         `json:"reported_at"`
-			}{2, domain.TypeDeliveryReport, project, name, ch.Provider, r.Ref, r.Type, r.ReportedAt})
-			if err != nil {
-				return err
-			}
+			message := domain.ReportRecord{Project: project, Channel: name, Provider: ch.Provider, DeliveryID: id, OccurredAt: occurredAt,
+				Type: r.Type, ReportedAt: r.ReportedAt}.Encode()
 			ctx, cancel := context.WithTimeout(c.Request.Context(), publishTimeout)
 			err = publisher.Publish(ctx, domain.QueueBulk, message)
 			cancel()
