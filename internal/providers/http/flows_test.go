@@ -110,17 +110,17 @@ func TestPublisherReachingTheFlowsGets403(t *testing.T) {
 
 func TestManagerCreatingAFlowOutOfTheRulesGets400ListingEachFieldAndNothingStored(t *testing.T) {
 	for body, want := range map[string][]string{
-		`{"key": "Receipts", "event": "order.paid", "template": "receipt"}`:                            {"key pattern"},
-		`{"event": "order.paid", "template": "receipt"}`:                                               {"key pattern"},
-		`{"key": "receipts", "event": "Order.Paid", "template": "receipt"}`:                            {"event pattern"},
-		`{"key": "receipts", "event": ".paid", "template": "receipt"}`:                                 {"event pattern"},
-		`{"key": "receipts", "event": "` + strings.Repeat("a", 129) + `", "template": "receipt"}`:      {"event pattern"},
-		`{"key": "receipts", "template": "receipt"}`:                                                   {"event pattern"},
-		`{"key": "receipts", "event": "order.paid"}`:                                                   {"template required"},
-		`{"key": "receipts", "event": "order.paid", "template": "receipt", "groups": ["vip", "vip"]}`:  {"groups[1] unique"},
+		`{"key": "Receipts", "event": "order.paid", "template": "receipt"}`:                             {"key pattern"},
+		`{"event": "order.paid", "template": "receipt"}`:                                                {"key pattern"},
+		`{"key": "receipts", "event": "Order.Paid", "template": "receipt"}`:                             {"event pattern"},
+		`{"key": "receipts", "event": ".paid", "template": "receipt"}`:                                  {"event pattern"},
+		`{"key": "receipts", "event": "` + strings.Repeat("a", 129) + `", "template": "receipt"}`:       {"event pattern"},
+		`{"key": "receipts", "template": "receipt"}`:                                                    {"event pattern"},
+		`{"key": "receipts", "event": "order.paid"}`:                                                    {"template required"},
+		`{"key": "receipts", "event": "order.paid", "template": "receipt", "groups": ["vip", "vip"]}`:   {"groups[1] unique"},
 		`{"key": "receipts", "event": "order.paid", "template": "receipt", "groups": ["VIP", "staff"]}`: {"groups[0] pattern"},
-		`{"key": "R", "event": "", "template": "", "groups": ["a b"]}`:                                 {"key pattern", "event pattern", "template required", "groups[0] pattern"},
-		`{"key": "receipts", "event": "order.paid", "template": "receipt", "x": 1}`:                    {"<nil> unknown"},
+		`{"key": "R", "event": "", "template": "", "groups": ["a b"]}`:                                  {"key pattern", "event pattern", "template required", "groups[0] pattern"},
+		`{"key": "receipts", "event": "order.paid", "template": "receipt", "x": 1}`:                     {"<nil> unknown"},
 	} {
 		r, st := withFlows(t)
 

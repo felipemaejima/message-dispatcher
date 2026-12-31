@@ -37,7 +37,9 @@ type InUse struct {
 	Flows     []string
 }
 
-func (e InUse) Error() string { return fmt.Sprintf("in use by templates %v, flows %v", e.Templates, e.Flows) }
+func (e InUse) Error() string {
+	return fmt.Sprintf("in use by templates %v, flows %v", e.Templates, e.Flows)
+}
 
 // RecipientRefused is a save of several Recipients refused for the one
 // ExternalID: Errors are at its own fields (attributes.tags), and nothing was
