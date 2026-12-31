@@ -1057,7 +1057,8 @@ status HTTP, o código e a mensagem do Provider, até 1 KiB), `rejected_publicat
 `flow_runs` (um por Flow que um Event acionou), cada uma particionada por dia UTC.
 
 **Retenção.** O histórico guarda `HISTORY_RETENTION_DAYS` dias (padrão 30), para todos os
-Projects. O job de partições roda em todo `work`, sob um advisory lock: ao subir, antes de
+Projects. O job de partições roda em todo `work`, sob um advisory lock (menos a limpeza das
+`Idempotency-Key`s, que roda depois de soltá-lo, abaixo): ao subir, antes de
 consumir, esperando a réplica que já o roda (se a criação de partições falhar, o `work` não
 sobe), e depois a cada hora, pulando a hora em que outra réplica o tem. Ele cria as partições
 de `hoje − HISTORY_RETENTION_DAYS` até `hoje + 8` (um dia além da janela aceita, para a hora

@@ -295,7 +295,7 @@ type History interface {
 
 ### Job de partições e retenção
 
-Roda dentro de todo `work`, no boot e a cada hora, sob advisory lock ([Topologia](https://github.com/felipemaejima/message-dispatcher/issues/11)):
+Roda dentro de todo `work`, no boot e a cada hora, sob advisory lock ([Topologia](https://github.com/felipemaejima/message-dispatcher/issues/11)), menos o `DELETE` das `Idempotency-Key`s vencidas, que o tick roda depois de soltá-lo:
 
 - **No boot**, antes de consumir, com `pg_advisory_lock` (bloqueante): a réplica que chega depois espera a primeira terminar. Se a criação de partições falhar no boot, inclusive por desistir no `lock_timeout`, o `work` não sobe.
 - **A cada hora**, com `pg_try_advisory_lock`: se outra réplica tem o lock, pula o tick.

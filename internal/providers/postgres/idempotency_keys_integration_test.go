@@ -133,7 +133,7 @@ func TestIntegratedSystemReusingAKeyAfter24HoursPublishesANewPublication(t *test
 	}
 }
 
-func TestPartitionJobTickDeletesOnlyTheKeysOlderThan24HoursAndTheBootNone(t *testing.T) {
+func TestHourlyTickDeletesOnlyTheKeysOlderThan24HoursWhileTheBootDeletesNone(t *testing.T) {
 	keys, pool := idempotencyKeysOn(t)
 	ctx := context.Background()
 	now := time.Now()
@@ -175,7 +175,7 @@ func keysLeft(t *testing.T, pool *pgxpool.Pool, prefix string) int {
 	return n
 }
 
-func TestPartitionJobTickDeletesADayOfStaleKeysLargerThanABatchAndKeepsTheLiveOnes(t *testing.T) {
+func TestHourlyTickDeletesTensOfThousandsOfStaleKeysAndKeepsTheLiveOnes(t *testing.T) {
 	_, pool := idempotencyKeysOn(t)
 	ctx := context.Background()
 	now := time.Now()
@@ -192,7 +192,7 @@ func TestPartitionJobTickDeletesADayOfStaleKeysLargerThanABatchAndKeepsTheLiveOn
 	}
 }
 
-func TestPartitionJobTickFailingMidBatchesKeepsWhatItDeletedAndTheNextTickFinishes(t *testing.T) {
+func TestHourlyTickFailingHalfwayKeepsTheKeysItAlreadyDeletedAndTheNextTickFinishes(t *testing.T) {
 	_, pool := idempotencyKeysOn(t)
 	ctx := context.Background()
 	now := time.Now()
@@ -242,15 +242,22 @@ func TestReplicaBootingDoesNotWaitForAnotherReplicasTickStillDeletingKeys(t *tes
 		deleted int
 		err     error
 	}
-	tick := make(chan result)
+	tick := make(chan result, 1)
 	go func() {
 		_, _, deleted, err := RunPartitionJob(ctx, pool, 2, now, false)
 		tick <- result{deleted, err}
 	}()
-	for waiting := 0; waiting == 0; time.Sleep(10 * time.Millisecond) {
-		if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
-			WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting); err != nil {
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		var waiting bool
+		if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock')`).Scan(&waiting); err != nil {
 			t.Fatalf("erro olhando o tick: %v", err)
+		}
+		if waiting {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("o tick não chegou a esperar pela chave travada")
 		}
 	}
 

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 	"uuid"
@@ -458,13 +459,13 @@ func RunPartitionJob(ctx context.Context, pool *pgxpool.Pool, retentionDays int,
 	if err != nil {
 		return 0, 0, 0, err
 	}
-	locked := true
-	unlock := func() {
-		if locked {
-			locked = false
-			conn.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock($1)`, partitionsLock)
+	unlock := sync.OnceFunc(func() {
+		if _, err := conn.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock($1)`, partitionsLock); err != nil {
+			// The lock dies with the session: Release destroys a closed connection
+			// instead of pooling one that still holds it.
+			conn.Conn().Close(context.WithoutCancel(ctx))
 		}
-	}
+	})
 	defer unlock()
 	today := now.UTC().Truncate(24 * time.Hour)
 	first := today.AddDate(0, 0, -retentionDays)
