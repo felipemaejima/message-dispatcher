@@ -91,7 +91,7 @@ func (n *Notifier) ValidateChannel(_, credentials map[string]any) error {
 	// that belong nowhere near a webhook.
 	if err != nil || u.Scheme != "https" || !webhookHosts[lowerASCII(u.Host)] ||
 		!webhookPath.MatchString(u.Path) || strings.ContainsAny(raw, "?#") || u.User != nil {
-		return errors.New("credentials.webhook_url must be https://<discord.com, discordapp.com, canary.discord.com or ptb.discord.com>/api/webhooks/<id>/<token>, with no query")
+		return errors.New("credentials.webhook_url must be https://<discord.com, discordapp.com, canary.discord.com or ptb.discord.com>/api/webhooks/<id>/<token>, with no query or fragment")
 	}
 	return nil
 }
