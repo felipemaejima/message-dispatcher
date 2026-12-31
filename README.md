@@ -451,7 +451,7 @@ curl -X PATCH -H "Authorization: Bearer $project_key" \
   -d '{"credentials": {"api_key": "re_...", "webhook_secret": "whsec_..."}}' localhost:8080/v1/channels/email
 ```
 
-Um `webhook_secret` fora de `whsec_` seguido da chave em base64 padrão responde 422
+Um `webhook_secret` fora de `whsec_` seguido de uma chave não vazia em base64 padrão responde 422
 `invalid-configuration`. A rota não leva Bearer (um `Authorization` é ignorado): a única
 autenticação é a assinatura Svix que o Resend manda (`svix-id`, `svix-timestamp` a até 5 min do
 relógio da API e `svix-signature`), conferida com o `webhook_secret`. A API lê o Channel do
@@ -467,7 +467,7 @@ não por Channel.
 |---|---|
 | 204 | aceito: cada report vai para a fila `bulk` como `delivery_report`, e o worker o grava em segundos. Também o que nunca será gravado: evento fora da lista acima, e-mail enviado por fora do serviço (sem a tag `dispatcher_ref`) ou corpo assinado que a API não entende (log `warn`) |
 | 401 `unauthorized` | assinatura ausente ou errada, ou `svix-timestamp` fora de 5 min; sem `WWW-Authenticate` |
-| 404 `not-found` | Project ou Channel inexistente, Channel sem `webhook_secret`, Channel `fake` (que não emite reports), credencial que nenhuma chave decifra ou Provider fora do registro |
+| 404 `not-found` | `{project}` ou `{channel}` fora da regra (slug do Project, `name` do Channel), Project ou Channel inexistente, Channel sem `webhook_secret`, Channel `fake` (que não emite reports), credencial que nenhuma chave decifra ou Provider fora do registro |
 | 413 `payload-too-large` | corpo acima de 1 MiB |
 | 500 `internal` | Postgres fora |
 | 503 `unavailable` | o broker não confirmou: o Resend refaz, e o primeiro report de cada tipo vence |
