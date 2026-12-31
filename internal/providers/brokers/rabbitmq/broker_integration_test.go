@@ -48,6 +48,7 @@ func brokerOn(t *testing.T, deliveryLimit int) (*Broker, *amqp.Channel, string) 
 	}
 	t.Cleanup(func() {
 		ch.QueueDelete(queue, false, false, false)
+		ch.QueueDelete(queue+".bulk", false, false, false)
 		ch.QueueDelete(queue+".dead", false, false, false)
 		conn.Close()
 	})
@@ -81,10 +82,33 @@ func TestAPIPublishingGetsTheMessageOnTheQuorumQueueWithItsDeadLetter(t *testing
 		t.Errorf("%d mensagens na fila, quer 1", n)
 	}
 	// Redeclaring with the same arguments only succeeds if Dial declared exactly these.
-	args := amqp.Table{"x-queue-type": "quorum", "x-dead-letter-exchange": "", "x-dead-letter-routing-key": queue + ".dead",
-		"x-delayed-retry-type": "all", "x-delayed-retry-min": int64(1000), "x-delayed-retry-max": int64(2000), "x-delivery-limit": int64(20)}
-	if _, err := ch.QueueDeclare(queue, true, false, false, false, args); err != nil {
+	if _, err := ch.QueueDeclare(queue, true, false, false, false, queueArgs(queue)); err != nil {
 		t.Fatalf("fila com outros argumentos: %v", err)
+	}
+}
+
+// queueArgs are the arguments both queues of the topology are declared with.
+func queueArgs(queue string) amqp.Table {
+	return amqp.Table{"x-queue-type": "quorum", "x-dead-letter-exchange": "", "x-dead-letter-routing-key": queue + ".dead",
+		"x-delayed-retry-type": "all", "x-delayed-retry-min": int64(1000), "x-delayed-retry-max": int64(2000), "x-delivery-limit": int64(20)}
+}
+
+func TestOperatorStartingServeOrWorkGetsTheBulkQueueWithTheArgumentsOfTheNormalOne(t *testing.T) {
+	b, ch, queue := brokerOn(t, DeliveryLimit) // Dial is the topology serve and work both run
+
+	if err := b.Publish(context.Background(), domain.QueueBulk, []byte(`{}`)); err != nil {
+		t.Fatalf("erro no publish na bulk: %v", err)
+	}
+
+	if n := ready(t, ch, queue+".bulk", 1); n != 1 {
+		t.Errorf("%d mensagens na bulk, quer 1", n)
+	}
+	if n := ready(t, ch, queue, 0); n != 0 {
+		t.Errorf("%d mensagens na normal, quer 0", n)
+	}
+	// The same arguments as the normal queue, dead-lettering to the one .dead.
+	if _, err := ch.QueueDeclare(queue+".bulk", true, false, false, false, queueArgs(queue)); err != nil {
+		t.Fatalf("bulk com outros argumentos: %v", err)
 	}
 }
 

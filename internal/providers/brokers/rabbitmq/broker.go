@@ -40,6 +40,9 @@ const DeliveryLimit = 20
 // its channel: 50 times the margin measured on RabbitMQ 4.3 with prefetch settlements at once.
 const settleWait = time.Second
 
+// queues are the queues the topology declares and Consume consumes.
+var queues = []domain.Queue{domain.QueueDefault, domain.QueueBulk}
+
 // ReasonHeader carries the dead-letter reason on a message in <queue>.dead.
 const ReasonHeader = "x-dispatcher-reason"
 
@@ -58,9 +61,10 @@ var (
 	_ ports.Consumer  = (*Broker)(nil)
 )
 
-// Dial opens the connection and declares the topology, idempotently: queue and
-// queue.dead, both quorum, the first dead-lettering to the second, with
-// deliveryLimit and a delayed retry of every returned message: it waits
+// Dial opens the connection and declares the topology, idempotently: queue,
+// queue.bulk and queue.dead, all quorum, the first two with the same arguments,
+// dead-lettering to the one queue.dead, with deliveryLimit and a delayed retry
+// of every returned message: it waits
 // min(minDelay × max(1, delivery-count), maxDelay) before it is ready again.
 // Without the broker it fails, and the process does not start.
 func Dial(url, queue string, minDelay, maxDelay time.Duration, deliveryLimit int) (*Broker, error) {
@@ -77,11 +81,16 @@ func Dial(url, queue string, minDelay, maxDelay time.Duration, deliveryLimit int
 	if _, err := ch.QueueDeclare(queue+".dead", true, false, false, false, amqp.Table{"x-queue-type": "quorum"}); err != nil {
 		return nil, err
 	}
-	_, err = ch.QueueDeclare(queue, true, false, false, false, amqp.Table{"x-queue-type": "quorum",
+	args := amqp.Table{"x-queue-type": "quorum",
 		"x-dead-letter-exchange": "", "x-dead-letter-routing-key": queue + ".dead",
 		"x-delayed-retry-type": "all", "x-delayed-retry-min": minDelay.Milliseconds(), "x-delayed-retry-max": maxDelay.Milliseconds(),
-		"x-delivery-limit": int64(deliveryLimit)})
-	return b, err
+		"x-delivery-limit": int64(deliveryLimit)}
+	for _, q := range queues {
+		if _, err := ch.QueueDeclare(b.name(q), true, false, false, false, args); err != nil {
+			return nil, err
+		}
+	}
+	return b, nil
 }
 
 // Close closes the connection.
