@@ -109,8 +109,9 @@ const (
 	ReasonInvalid            Reason = "invalid"             // the structural validation failed
 	ReasonUnknownProject     Reason = "unknown_project"     // the project does not exist
 	ReasonOutOfWindow        Reason = "out_of_window"       // occurred_at outside the window
-	// ReasonDeliveryLimit is the Redis adapter's poison, never in rejected_publications:
-	// the entry crashed the replicas over the delivery limit.
+	// ReasonDeliveryLimit is the Redis adapter's poison: the entry crashed the
+	// replicas over the delivery limit. Never a row of the rejected_publications
+	// table, though the metric counts it.
 	ReasonDeliveryLimit Reason = "delivery_limit"
 )
 

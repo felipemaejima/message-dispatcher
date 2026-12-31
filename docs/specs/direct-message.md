@@ -161,7 +161,7 @@ Enum fechado em `internal/domain`, o mesmo valor no header `x-dispatcher-reason`
 | `invalid` | a validação estrutural falhou; os erros vão no `detail` |
 | `unknown_project` | o `project` não existe |
 | `out_of_window` | `occurred_at` fora da janela |
-| `delivery_limit` | só no Redis: a entrada foi entregue mais de 20 vezes, por quedas do worker, e o adapter a manda para a `.dead` sem chamar o handler ([`redis-broker`](redis-broker.md#reclaim-e-poison)). Nunca vai para `rejected_publications`. No RabbitMQ, o poison é do broker, com `x-death` `delivery_limit`, e não passa pelo enum |
+| `delivery_limit` | só no Redis: a entrada foi entregue mais de 20 vezes, por quedas do worker, e o adapter a manda para a `.dead` sem chamar o handler ([`redis-broker`](redis-broker.md#reclaim-e-poison)). Nunca ganha linha na tabela `rejected_publications`, mas conta na métrica. No RabbitMQ, o poison é do broker, com `x-death` `delivery_limit`, e não passa pelo enum |
 
 ## Worker: o handler da Direct message
 

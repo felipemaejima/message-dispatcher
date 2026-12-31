@@ -91,7 +91,7 @@ func TestAPIPublishingToAStreamThatDoesNotExistGetsAnErrorAndCreatesNothing(t *t
 	err := b.Publish(context.Background(), domain.QueueDefault, []byte(`{"version":2}`))
 
 	if err == nil {
-		t.Fatal("publish num stream inexistente voltou nil, want erro")
+		t.Fatal("publish num stream inexistente voltou nil, quer erro")
 	}
 	if n := client.Exists(context.Background(), queue).Val(); n != 0 {
 		t.Errorf("o publish criou o stream %s", queue)
@@ -109,10 +109,10 @@ func TestAPIPublishingPutsEachQueueOnItsOwnStreamWithTheBodyField(t *testing.T) 
 	}
 
 	if got := bodies(t, client, queue); len(got) != 1 || got[0] != `{"id":"default"}` {
-		t.Errorf("stream %s: %q, want só a mensagem da fila normal", queue, got)
+		t.Errorf("stream %s: %q, quer só a mensagem da fila normal", queue, got)
 	}
 	if got := bodies(t, client, queue+".bulk"); len(got) != 1 || got[0] != `{"id":"bulk"}` {
-		t.Errorf("stream %s.bulk: %q, want só a mensagem da bulk", queue, got)
+		t.Errorf("stream %s.bulk: %q, quer só a mensagem da bulk", queue, got)
 	}
 }
 
@@ -128,7 +128,7 @@ func TestServeAndWorkDeclaringTheTopologyBothGetOneDispatcherGroupPerStream(t *t
 	for _, stream := range []string{queue, queue + ".bulk"} {
 		groups, err := client.XInfoGroups(context.Background(), stream).Result()
 		if err != nil || len(groups) != 1 || groups[0].Name != "dispatcher" {
-			t.Errorf("stream %s: grupos %+v (%v), want só dispatcher", stream, groups, err)
+			t.Errorf("stream %s: grupos %+v (%v), quer só dispatcher", stream, groups, err)
 		}
 	}
 }
@@ -148,7 +148,7 @@ func TestSystemPublishingBeforeTheWorkerEverRanHasItsEntryReadByTheGroup(t *test
 
 	read, err := client.XReadGroup(ctx, &goredis.XReadGroupArgs{Group: "dispatcher", Consumer: "test", Streams: []string{queue, ">"}, Count: 10, Block: -1}).Result()
 	if err != nil || len(read) != 1 || len(read[0].Messages) != 1 || read[0].Messages[0].Values["body"] != `{"early":true}` {
-		t.Errorf("leitura do grupo: %+v (%v), want a entrada publicada antes do grupo", read, err)
+		t.Errorf("leitura do grupo: %+v (%v), quer a entrada publicada antes do grupo", read, err)
 	}
 }
 
@@ -173,7 +173,7 @@ func TestAPIPublishingWhileRedisTakesOver3sStillGetsTheConfirmWithinItsFiveSecon
 		t.Fatalf("publish com 5 s de prazo falhou numa espera de 3,5 s: %v", err)
 	}
 	if got := bodies(t, client, queue); len(got) != 1 {
-		t.Errorf("stream %s: %q, want a mensagem", queue, got)
+		t.Errorf("stream %s: %q, quer a mensagem", queue, got)
 	}
 }
 
@@ -241,7 +241,7 @@ func TestWorkerAckingAMessageLeavesTheStreamAndThePELEmpty(t *testing.T) {
 		t.Fatalf("Consume devolveu %v", err)
 	}
 	if n := pending(t, client, queue); n != 0 {
-		t.Errorf("PEL com %d entradas, want 0", n)
+		t.Errorf("PEL com %d entradas, quer 0", n)
 	}
 }
 
@@ -262,16 +262,16 @@ func TestWorkerDeadLetteringAMessagePutsItOnTheDeadStreamWithTheReasonAndTakesIt
 	}
 	dead, _ := client.XRange(context.Background(), queue+".dead", "-", "+").Result()
 	if len(dead) != 1 || dead[0].Values["body"] != `{"version":1}` || dead[0].Values["reason"] != "unsupported_version" {
-		t.Errorf("na .dead: %+v, want o body com reason unsupported_version", dead)
+		t.Errorf("na .dead: %+v, quer o body com reason unsupported_version", dead)
 	}
 	if n := client.XLen(context.Background(), queue+".bulk").Val(); n != 0 {
-		t.Errorf("%d entradas na bulk, want 0", n)
+		t.Errorf("%d entradas na bulk, quer 0", n)
 	}
 	if n := pending(t, client, queue+".bulk"); n != 0 {
-		t.Errorf("PEL da bulk com %d entradas, want 0", n)
+		t.Errorf("PEL da bulk com %d entradas, quer 0", n)
 	}
 	if got := testutil.ToFloat64(metrics.RejectedPublications.WithLabelValues("unsupported_version", "bulk")) - before; got != 1 {
-		t.Errorf("rejected_publications cresceu %v, want 1", got)
+		t.Errorf("rejected_publications cresceu %v, quer 1", got)
 	}
 }
 
@@ -325,18 +325,18 @@ func TestWorkerReturningAMessageGetsItBackOnItsStreamAfterTheDelayOfItsOutcome(t
 				t.Fatalf("Consume devolveu %v", err)
 			}
 			if n := client.XLen(context.Background(), stream).Val(); n != 0 {
-				t.Fatalf("%d entradas no stream logo após o desfecho, want 0: a mensagem espera no sorted set", n)
+				t.Fatalf("%d entradas no stream logo após o desfecho, quer 0: a mensagem espera no sorted set", n)
 			}
 			eventually(t, "a mensagem não voltou ao stream", func() bool { return client.XLen(context.Background(), stream).Val() == 1 })
 
 			if waited := time.Since(settled); waited < tc.min || waited > tc.max {
-				t.Errorf("voltou em %v, want entre %v e %v", waited, tc.min, tc.max)
+				t.Errorf("voltou em %v, quer entre %v e %v", waited, tc.min, tc.max)
 			}
 			if got := bodies(t, client, stream); got[0] != `{"back":true}` {
-				t.Errorf("voltou %q, want o mesmo body", got)
+				t.Errorf("voltou %q, quer o mesmo body", got)
 			}
 			if n := client.XLen(context.Background(), other).Val(); n != 0 {
-				t.Errorf("%d entradas no outro stream, want 0: volta ao stream de origem", n)
+				t.Errorf("%d entradas no outro stream, quer 0: volta ao stream de origem", n)
 			}
 		})
 	}
@@ -372,10 +372,10 @@ func TestTwoWorkersMovingTheSameDelayedMessagesAtOnceDeliverEachOnce(t *testing.
 		seen[body] = true
 	}
 	if len(got) != n || len(seen) != n {
-		t.Errorf("%d entradas no stream, %d distintas, want %d de cada", len(got), len(seen), n)
+		t.Errorf("%d entradas no stream, %d distintas, quer %d de cada", len(got), len(seen), n)
 	}
 	if left, _ := client.ZRange(context.Background(), queue+".delayed", 0, -1).Result(); len(left) != 1 || left[0] != `{"later":true}` {
-		t.Errorf("no sorted set ficou %q, want só a que ainda não venceu", left)
+		t.Errorf("no sorted set ficou %q, quer só a que ainda não venceu", left)
 	}
 }
 
@@ -420,7 +420,7 @@ func TestWorkerHittingAPostgresFailureOnOneStreamPausesBothOnceTheirHandlersFini
 	select {
 	case err := <-done:
 		if !errors.Is(err, ports.ErrConsumerPaused) {
-			t.Fatalf("Consume devolveu %v, want ports.ErrConsumerPaused", err)
+			t.Fatalf("Consume devolveu %v, quer ports.ErrConsumerPaused", err)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Consume não pausou")
@@ -429,13 +429,13 @@ func TestWorkerHittingAPostgresFailureOnOneStreamPausesBothOnceTheirHandlersFini
 		t.Error("Consume voltou antes do handler da fila normal terminar")
 	}
 	if b.Consuming() {
-		t.Error("Consuming() true na pausa, want false")
+		t.Error("Consuming() true na pausa, quer false")
 	}
 	if n := client.ZCard(context.Background(), queue+".delayed").Val() + client.ZCard(context.Background(), queue+".bulk.delayed").Val(); n != 2 {
-		t.Errorf("%d mensagens nos sorted sets, want as 2 devolvidas", n)
+		t.Errorf("%d mensagens nos sorted sets, quer as 2 devolvidas", n)
 	}
 	if len(consumers(t, client, queue)) != 1 {
-		t.Error("a pausa apagou o consumer, want ele mantido para a volta")
+		t.Error("a pausa apagou o consumer, quer ele mantido para a volta")
 	}
 }
 
@@ -464,7 +464,7 @@ func TestWorkerStoppingAppliesTheLeftoverAsRequeueAndLeavesTheGroup(t *testing.T
 		}
 	}
 	if !b.Consuming() {
-		t.Error("Consuming() false lendo os dois streams, want true")
+		t.Error("Consuming() false lendo os dois streams, quer true")
 	}
 
 	if err := stop(); err != nil {
@@ -472,17 +472,17 @@ func TestWorkerStoppingAppliesTheLeftoverAsRequeueAndLeavesTheGroup(t *testing.T
 	}
 
 	if handled.Load() != 3 {
-		t.Errorf("handler terminou %d vezes, want 3", handled.Load())
+		t.Errorf("handler terminou %d vezes, quer 3", handled.Load())
 	}
 	if n := client.ZCard(context.Background(), queue+".delayed").Val(); n != 2 {
-		t.Errorf("%d mensagens no sorted set, want as 2 da sobra", n)
+		t.Errorf("%d mensagens no sorted set, quer as 2 da sobra", n)
 	}
 	if n := client.XLen(context.Background(), queue).Val(); n != 0 {
-		t.Errorf("%d entradas no stream, want 0", n)
+		t.Errorf("%d entradas no stream, quer 0", n)
 	}
 	for _, stream := range []string{queue, queue + ".bulk"} {
 		if c := consumers(t, client, stream); len(c) != 0 {
-			t.Errorf("consumers em %s: %+v, want nenhum depois da saída limpa", stream, c)
+			t.Errorf("consumers em %s: %+v, quer nenhum depois da saída limpa", stream, c)
 		}
 	}
 }
@@ -504,7 +504,7 @@ func TestSystemPublishingAnEntryWithoutBodyHasItDeadLetteredAsMalformed(t *testi
 	}
 
 	if body := <-got; len(body) != 0 {
-		t.Errorf("handler recebeu %q, want o corpo vazio", body)
+		t.Errorf("handler recebeu %q, quer o corpo vazio", body)
 	}
 	eventually(t, "nada chegou à .dead", func() bool { return client.XLen(context.Background(), queue+".dead").Val() == 1 })
 	if err := stop(); err != nil {
@@ -512,7 +512,7 @@ func TestSystemPublishingAnEntryWithoutBodyHasItDeadLetteredAsMalformed(t *testi
 	}
 	dead, _ := client.XRange(context.Background(), queue+".dead", "-", "+").Result()
 	if dead[0].Values["body"] != "" || dead[0].Values["reason"] != "malformed" {
-		t.Errorf("na .dead: %+v, want body vazio com reason malformed", dead[0].Values)
+		t.Errorf("na .dead: %+v, quer body vazio com reason malformed", dead[0].Values)
 	}
 }
 
@@ -537,7 +537,7 @@ func TestWorkerLosingRedisCancelsTheMessagesInFlightAndReturnsTheLoss(t *testing
 	select {
 	case err := <-done:
 		if err == nil || errors.Is(err, ports.ErrConsumerPaused) {
-			t.Fatalf("Consume devolveu %v, want a perda da conexão", err)
+			t.Fatalf("Consume devolveu %v, quer a perda da conexão", err)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Consume não voltou: o handler não foi cancelado")
@@ -563,7 +563,7 @@ func TestWorkerWithEveryPrefetchSlotBusyReadsTheNextMessageOnlyOnceAHandlerFinis
 	time.Sleep(3 * b.block) // reads that would hand out the last one
 
 	if n := started.Load(); n != prefetch {
-		t.Errorf("%d handlers ao mesmo tempo, want %d", n, prefetch)
+		t.Errorf("%d handlers ao mesmo tempo, quer %d", n, prefetch)
 	}
 	close(release)
 	eventually(t, "o stream não esvaziou", func() bool { return client.XLen(context.Background(), queue).Val() == 0 })
@@ -571,7 +571,7 @@ func TestWorkerWithEveryPrefetchSlotBusyReadsTheNextMessageOnlyOnceAHandlerFinis
 		t.Fatalf("Consume devolveu %v", err)
 	}
 	if n := started.Load(); n != prefetch+1 {
-		t.Errorf("handler rodou %d vezes, want %d", n, prefetch+1)
+		t.Errorf("handler rodou %d vezes, quer %d", n, prefetch+1)
 	}
 }
 
@@ -607,7 +607,7 @@ func TestWorkerGetsTheMessageAReplicaThatCrashedHadInHandOnceClaimMinIdlePasses(
 	select {
 	case at := <-handled:
 		if waited := at.Sub(crashed); waited < claimMinIdle {
-			t.Errorf("tomada em %v, want depois do claimMinIdle de %v", waited, claimMinIdle)
+			t.Errorf("tomada em %v, quer depois do claimMinIdle de %v", waited, claimMinIdle)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("a mensagem da réplica que caiu nunca chegou ao handler")
@@ -617,7 +617,7 @@ func TestWorkerGetsTheMessageAReplicaThatCrashedHadInHandOnceClaimMinIdlePasses(
 		t.Fatalf("Consume devolveu %v", err)
 	}
 	if n := pending(t, client, queue); n != 0 {
-		t.Errorf("PEL com %d entradas, want 0", n)
+		t.Errorf("PEL com %d entradas, quer 0", n)
 	}
 }
 
@@ -666,7 +666,7 @@ func crashedTimes(t *testing.T, client *goredis.Client, stream string, delivered
 	}
 	p, err := client.XPendingExt(context.Background(), &goredis.XPendingExtArgs{Stream: stream, Group: "dispatcher", Start: "-", End: "+", Count: 1}).Result()
 	if err != nil || len(p) != 1 || p[0].RetryCount != int64(delivered) {
-		t.Fatalf("PEL forjado: %+v (%v), want %d entregas", p, err, delivered)
+		t.Fatalf("PEL forjado: %+v (%v), quer %d entregas", p, err, delivered)
 	}
 }
 
@@ -694,25 +694,25 @@ func TestWorkerGivenAMessageThatCrashedTheReplicasOver20TimesDeadLettersItWithou
 	}
 
 	if called.Load() {
-		t.Error("o handler recebeu o poison, want a .dead sem chamá-lo")
+		t.Error("o handler recebeu o poison, quer a .dead sem chamá-lo")
 	}
 	dead, _ := client.XRange(context.Background(), queue+".dead", "-", "+").Result()
 	if dead[0].Values["body"] != `{"poison":true}` || dead[0].Values["reason"] != "delivery_limit" {
-		t.Errorf("na .dead: %+v, want o body com reason delivery_limit", dead[0].Values)
+		t.Errorf("na .dead: %+v, quer o body com reason delivery_limit", dead[0].Values)
 	}
 	if n := client.XLen(context.Background(), queue).Val() + pending(t, client, queue); n != 0 {
 		t.Errorf("o poison ficou no stream ou no PEL (%d)", n)
 	}
 	if got := testutil.ToFloat64(metrics.ConsumerOutcomes.WithLabelValues("dead_letter", "default")) - outcomes; got != 1 {
-		t.Errorf("consumer_outcomes{dead_letter} cresceu %v, want 1", got)
+		t.Errorf("consumer_outcomes{dead_letter} cresceu %v, quer 1", got)
 	}
 	if got := testutil.ToFloat64(metrics.RejectedPublications.WithLabelValues("delivery_limit", "default")) - rejected; got != 1 {
-		t.Errorf("rejected_publications{delivery_limit} cresceu %v, want 1", got)
+		t.Errorf("rejected_publications{delivery_limit} cresceu %v, quer 1", got)
 	}
 	var line map[string]any
 	if err := json.Unmarshal(logs.Bytes(), &line); err != nil || line["level"] != "WARN" || line["reason"] != "delivery_limit" ||
 		line["queue"] != "default" || line["project"] != nil || line["publication_id"] != nil {
-		t.Errorf("log %s (%v), want um warn com reason e queue, sem project nem id", logs.Bytes(), err)
+		t.Errorf("log %s (%v), quer um warn com reason e queue, sem project nem id", logs.Bytes(), err)
 	}
 }
 
@@ -738,6 +738,6 @@ func TestWorkerGivenAMessageThatCrashedTheReplicas20TimesStillHandlesIt(t *testi
 		t.Fatalf("Consume devolveu %v", err)
 	}
 	if n := client.XLen(context.Background(), queue+".dead").Val(); n != 0 {
-		t.Errorf("%d entradas na .dead, want 0", n)
+		t.Errorf("%d entradas na .dead, quer 0", n)
 	}
 }

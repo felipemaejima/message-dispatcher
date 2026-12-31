@@ -226,7 +226,7 @@ Em nenhum nível:
 |---|---|
 | `debug` | request 2xx; Delivery `sent` ou `skipped`; cada Attempt |
 | `info` | boot (com as portas: `api started` com `addr` e `telemetry_addr`, `worker started` com `queue` e `telemetry_addr`), topologia declarada (`topology declared`, com `queue`, depois do `Dial` do broker em `serve` e `work`), desligamento; tick do job de partições que criou ou apagou algo, com as contagens; `rotate-credentials` com as contagens; retomada do consumo depois da pausa; request 4xx; Delivery que vai para `retrying` |
-| `warn` | Delivery `failed`; dead-letter, com `reason` e, quando existem, `project` e `publication_id`; adiamento por rate limit, com `project` e `channel`; Flow `blocked`, com `flow_run_id` e `missing`; lote que o broker não aceitou, com `flow_run_id` |
+| `warn` | Delivery `failed`; dead-letter, com `reason` e, quando existem, `project` e `publication_id`; adiamento por rate limit, com `project` e `channel`; Flow `blocked`, com `flow_run_id` e `missing`; lote que o broker não aceitou, com `flow_run_id`; script do mover do atraso do Redis que falhou, com `queue` e `error` ([`redis-broker`](redis-broker.md#mover-do-atraso)) |
 | `error` | Postgres ou broker fora, inclusive a checagem do `/health` que passa a falhar (`health check failed`, uma vez por entrada em falha, ver [`/health`](#health)), a pausa por pane de Postgres (uma vez por pausa) e a conexão do broker perdida; credencial que nenhuma chave decifra, com `project` e `channel`; request 5xx |
 
 - Sucesso por unidade só em `debug`. No padrão (`info`), o volume se vê pelas métricas.

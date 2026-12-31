@@ -80,7 +80,7 @@ Entre o 2 e o 3, uma réplica que caía deixava as mensagens que tinha em mãos 
   - volume nomeado `redis-data` em `/data`;
   - 6379 publicado em `${BROKER_BIND:-127.0.0.1}`, como o AMQP;
   - `logging` pela mesma âncora dos outros serviços. Âncora YAML não atravessa arquivos, então cada arquivo de broker repete o bloco de `logging`.
-- **`depends_on` no arquivo do broker**: o `depends_on` de `api` e `worker` no broker `healthy`, que o `compose.yml` tinha com `required: false` para o RabbitMQ gerenciado, vai para o arquivo de cada broker, sem `required: false`. O broker gerenciado não lê arquivo de broker, então `api` e `worker` não dependem dele, e o `restart: unless-stopped` cobre o broker fora no boot.
+- **Desvio do ticket 1: `depends_on` no arquivo do broker.** O plano dizia que `api` e `worker` continuavam sem `depends_on` do broker, mas o `compose.yml` já tinha o `depends_on` dos dois no `rabbitmq` `healthy`, com `required: false` para o RabbitMQ gerenciado. Esse `depends_on` vai junto com o serviço para o arquivo de cada broker, sem `required: false`. O broker gerenciado não lê arquivo de broker, então `api` e `worker` não dependem dele, e o `restart: unless-stopped` cobre o broker fora no boot.
 - **`Makefile`**: lê o `BROKER` do `.env` (padrão `rabbitmq`) e passa os arquivos com `-f`, que vence o `COMPOSE_FILE`: `compose.yml`, `compose.<BROKER>.yml`, `compose.dev.yml` e, se existir, `compose.<BROKER>.dev.yml`. Exporta `REDIS_PASSWORD` com padrão `app` quando o `.env` não a define, como já faz com as outras senhas. `BROKER=redis make up` troca o broker pelo shell, para o CI e o bench.
 - **`compose.dev.yml`**: perde o management, que vai para o `compose.rabbitmq.dev.yml`. O 6379 já sai no localhost pelo `BROKER_BIND`, então o Redis não tem arquivo de dev.
 
@@ -159,6 +159,7 @@ Os desfechos de [`delivery-guarantees`](delivery-guarantees.md#port-consumer), a
 - O script é atômico, então N réplicas rodando o mover ao mesmo tempo nunca movem o mesmo membro duas vezes.
 - O `XADD` do mover é sem `NOMKSTREAM`: um stream apagado é recriado, para que o membro nunca saia do sorted set sem chegar a um stream.
 - O mover roda também durante a pausa por Postgres: ele só move entre chaves do Redis. Para no SIGTERM.
+- Um script que falha é tentado de novo no tick seguinte, e cada falha loga `warn` `delayed messages not moved`, com `queue` e `error`, salvo quando o SIGTERM a causou: um mover que falha sempre não fica mudo enquanto o sorted set cresce.
 - "Agora" é o relógio do `work`, em milissegundos, o mesmo usado no `ZADD`. Uma diferença de segundos entre réplicas não pesa diante de atrasos de minutos.
 - Sem `work` no ar, nada volta do atraso, como no RabbitMQ sem consumidor.
 
@@ -181,7 +182,7 @@ O Redis não reentrega sozinho a mensagem de um consumer que caiu: ela fica no P
 - **Claim na leitura**: o `XREADGROUP` leva `CLAIM <claimMinIdle>`, com **`claimMinIdle` de 60 s**. Ele entrega primeiro as entradas de qualquer consumer do grupo ociosas há 60 s ou mais, depois as novas. Uma entrada só fica ociosa tanto tempo se o seu consumer parou de mandar heartbeat, ou seja, se caiu.
 - **Sem teto de duração do handler**: o heartbeat mantém a mensagem com quem está trabalhando nela, por mais que uma Publication grande num Channel lento demore. Um handler que fica 60 s sem heartbeat, travado ou sem rede, pode ter a mensagem tomada por outra réplica e ser processado duas vezes. É a janela de duplicata aceita no [ADR 0004](../adr/0004-application-owned-retry.md).
 - **Limite de entregas**: a reply do `CLAIM` traz quantas vezes a entrada já foi entregue antes, 0 numa entrada nova. Acima de **20**, o adapter manda a entrada para a `.dead` com `reason` `delivery_limit`, sem chamar o handler. O 20 é constante do adapter, o mesmo valor do `x-delivery-limit` do RabbitMQ. Como só um crash ou uma conexão perdida fazem o contador subir (ver [Desfechos](#desfechos)), só um poison que derruba o worker 20 vezes chega lá.
-- **Desvio: `delivery_limit` entra no enum de motivos de dead-letter** de [`direct-message`](direct-message.md#motivos-de-dead-letter), em `internal/domain`. É a única mudança no core. No RabbitMQ, o poison é dead-letterado pelo broker, com `x-death` `delivery_limit`, e não passa pelo enum. No Redis, quem decide é o adapter, e a métrica pede um `reason` do enum fechado ([`telemetry`](telemetry.md#consumer)). O valor nunca vai para `rejected_publications`, porque o adapter não lê o corpo nem sabe o `project`, como o poison do RabbitMQ.
+- **Desvio: `delivery_limit` entra no enum de motivos de dead-letter** de [`direct-message`](direct-message.md#motivos-de-dead-letter), em `internal/domain`. É a única mudança no core. No RabbitMQ, o poison é dead-letterado pelo broker, com `x-death` `delivery_limit`, e não passa pelo enum. No Redis, quem decide é o adapter, e a métrica pede um `reason` do enum fechado ([`telemetry`](telemetry.md#consumer)). O valor nunca vira linha da tabela `rejected_publications`, porque o adapter não lê o corpo nem sabe o `project`, como o poison do RabbitMQ.
 - **Fixado: heartbeat e claim, não nome estável**. A pesquisa sugeria um nome de consumer estável por réplica, para que um restart lesse o próprio PEL. Mas o `--scale worker=N` do Compose não dá nome estável. Além disso, a leitura do próprio PEL (ID `0`) não devolve o contador no go-redis, que só o preenche com `CLAIM`. Com o heartbeat, qualquer réplica recupera a mensagem em cerca de 60 s, e o contador sai da mesma reply.
 
 ## O que muda entre os brokers
@@ -236,8 +237,8 @@ O comentário de `BROKER_BIND` passa a citar o 6379, e o de `MESSAGES_QUEUE` cit
 
 ## Para o S1 no Redis
 
-O [S1 no Redis de `benchmark`](benchmark.md#s1-no-redis-ticket-8) deixa para esta spec a env var que troca o broker:
-- `BROKER=redis make bench S=…`, que empilha o `compose.redis.yml` no lugar do `compose.rabbitmq.yml`;
+O [S1 no Redis de `benchmark`](benchmark.md#s1-no-redis-ticket-8) deixa para esta spec a env var que troca o broker. Hoje o `make bench` recusa `BROKER=redis` e sai com 2 (o [desvio do ticket 1](#fatias)); o que segue é o que aquele ticket entrega:
+- `BROKER=redis make bench S=…`, que empilha o `compose.redis.yml` no lugar do `compose.rabbitmq.yml`, como o `make up` já faz;
 - a pré-carga do k6 faz `XADD messages * body <json>` pelo `sendCommand`;
 - a profundidade é `lag` + `pending` de `XINFO GROUPS messages`, mais o `ZCARD messages.delayed`, que no S1 fica em 0.
 

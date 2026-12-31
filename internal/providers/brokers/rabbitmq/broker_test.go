@@ -9,6 +9,7 @@ import (
 
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
 	"github.com/felipemaejima/message-dispatcher/internal/ports"
+	"github.com/felipemaejima/message-dispatcher/internal/providers/brokers/metrics"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	amqp "github.com/rabbitmq/amqp091-go"
 )
@@ -102,11 +103,11 @@ func TestOperatorCountsEachOutcomeTheWorkerAppliedToTheBroker(t *testing.T) {
 			if tc.count != nil {
 				d.Headers["x-delivery-count"] = tc.count
 			}
-			before := testutil.ToFloat64(consumerOutcomes.WithLabelValues(tc.want, string(queue)))
+			before := testutil.ToFloat64(metrics.ConsumerOutcomes.WithLabelValues(tc.want, string(queue)))
 
 			apply(d, queue, tc.out, tc.deadLetter)
 
-			if got := testutil.ToFloat64(consumerOutcomes.WithLabelValues(tc.want, string(queue))) - before; got != 1 {
+			if got := testutil.ToFloat64(metrics.ConsumerOutcomes.WithLabelValues(tc.want, string(queue))) - before; got != 1 {
 				t.Errorf("%s on %s: outcome %q grew by %v, want 1", tc.name, queue, tc.want, got)
 			}
 		}
@@ -116,11 +117,11 @@ func TestOperatorCountsEachOutcomeTheWorkerAppliedToTheBroker(t *testing.T) {
 func TestOperatorCountsEachPublicationTheWorkerDeadLetteredByItsReason(t *testing.T) {
 	for _, reason := range []domain.Reason{domain.ReasonMalformed, domain.ReasonTooLarge, domain.ReasonInvalid} {
 		for _, queue := range []domain.Queue{domain.QueueDefault, domain.QueueBulk} {
-			before := testutil.ToFloat64(rejectedPublications.WithLabelValues(string(reason), string(queue)))
+			before := testutil.ToFloat64(metrics.RejectedPublications.WithLabelValues(string(reason), string(queue)))
 
 			apply(amqp.Delivery{Acknowledger: &acknowledger{}}, queue, domain.DeadLetter(reason), deadLettered)
 
-			if got := testutil.ToFloat64(rejectedPublications.WithLabelValues(string(reason), string(queue))) - before; got != 1 {
+			if got := testutil.ToFloat64(metrics.RejectedPublications.WithLabelValues(string(reason), string(queue))) - before; got != 1 {
 				t.Errorf("rejected %q on %s grew by %v, want 1", reason, queue, got)
 			}
 		}
@@ -128,25 +129,25 @@ func TestOperatorCountsEachPublicationTheWorkerDeadLetteredByItsReason(t *testin
 }
 
 func TestOperatorDoesNotCountARejectionWhoseDeadLetterWentBackToTheQueue(t *testing.T) {
-	before := testutil.ToFloat64(rejectedPublications.WithLabelValues(string(domain.ReasonUnknownType), "default"))
+	before := testutil.ToFloat64(metrics.RejectedPublications.WithLabelValues(string(domain.ReasonUnknownType), "default"))
 
 	apply(amqp.Delivery{Acknowledger: &acknowledger{}}, domain.QueueDefault, domain.DeadLetter(domain.ReasonUnknownType), deadLetterRefused)
 
-	if got := testutil.ToFloat64(rejectedPublications.WithLabelValues(string(domain.ReasonUnknownType), "default")) - before; got != 0 {
+	if got := testutil.ToFloat64(metrics.RejectedPublications.WithLabelValues(string(domain.ReasonUnknownType), "default")) - before; got != 0 {
 		t.Errorf("rejected %q grew by %v, want 0", domain.ReasonUnknownType, got)
 	}
 }
 
 func TestOperatorDoesNotCountAnOutcomeTheBrokerNeverGotOnAClosedChannel(t *testing.T) {
-	before := testutil.ToFloat64(consumerOutcomes.WithLabelValues("dead_letter", "default"))
-	rejected := testutil.ToFloat64(rejectedPublications.WithLabelValues(string(domain.ReasonOutOfWindow), "default"))
+	before := testutil.ToFloat64(metrics.ConsumerOutcomes.WithLabelValues("dead_letter", "default"))
+	rejected := testutil.ToFloat64(metrics.RejectedPublications.WithLabelValues(string(domain.ReasonOutOfWindow), "default"))
 
 	apply(amqp.Delivery{Acknowledger: &acknowledger{failing: true}}, domain.QueueDefault, domain.DeadLetter(domain.ReasonOutOfWindow), deadLettered)
 
-	if got := testutil.ToFloat64(consumerOutcomes.WithLabelValues("dead_letter", "default")) - before; got != 0 {
+	if got := testutil.ToFloat64(metrics.ConsumerOutcomes.WithLabelValues("dead_letter", "default")) - before; got != 0 {
 		t.Errorf("outcome dead_letter grew by %v, want 0", got)
 	}
-	if got := testutil.ToFloat64(rejectedPublications.WithLabelValues(string(domain.ReasonOutOfWindow), "default")) - rejected; got != 0 {
+	if got := testutil.ToFloat64(metrics.RejectedPublications.WithLabelValues(string(domain.ReasonOutOfWindow), "default")) - rejected; got != 0 {
 		t.Errorf("rejected %q grew by %v, want 0", domain.ReasonOutOfWindow, got)
 	}
 }
@@ -217,8 +218,8 @@ func TestWorkerConsumesTheNormalAndTheBulkQueueIntoTheSameHandler(t *testing.T) 
 	normalAck, bulkAck := &acknowledger{}, &acknowledger{}
 	normal.deliveries <- amqp.Delivery{Acknowledger: normalAck, Body: []byte("direct message")}
 	bulk.deliveries <- amqp.Delivery{Acknowledger: bulkAck, Body: []byte("flow batch")}
-	ackedDefault := testutil.ToFloat64(consumerOutcomes.WithLabelValues("ack", "default"))
-	ackedBulk := testutil.ToFloat64(consumerOutcomes.WithLabelValues("ack", "bulk"))
+	ackedDefault := testutil.ToFloat64(metrics.ConsumerOutcomes.WithLabelValues("ack", "default"))
+	ackedBulk := testutil.ToFloat64(metrics.ConsumerOutcomes.WithLabelValues("ack", "bulk"))
 	handled := make(chan string, 2)
 	ctx, cancel := context.WithCancel(context.Background())
 
@@ -247,8 +248,8 @@ func TestWorkerConsumesTheNormalAndTheBulkQueueIntoTheSameHandler(t *testing.T) 
 	if normalAck.settled != "ack" || bulkAck.settled != "ack" {
 		t.Errorf("settled %q and %q, want each acked on its own channel", normalAck.settled, bulkAck.settled)
 	}
-	if testutil.ToFloat64(consumerOutcomes.WithLabelValues("ack", "default"))-ackedDefault != 1 ||
-		testutil.ToFloat64(consumerOutcomes.WithLabelValues("ack", "bulk"))-ackedBulk != 1 {
+	if testutil.ToFloat64(metrics.ConsumerOutcomes.WithLabelValues("ack", "default"))-ackedDefault != 1 ||
+		testutil.ToFloat64(metrics.ConsumerOutcomes.WithLabelValues("ack", "bulk"))-ackedBulk != 1 {
 		t.Error("ack outcome did not grow by 1 on each queue label")
 	}
 	if !normal.cancelled || !bulk.cancelled {

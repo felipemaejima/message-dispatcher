@@ -90,7 +90,7 @@ func Dial(ctx context.Context, url, queue string, minDelay, maxDelay, claimMinId
 	b := &Broker{client: goredis.NewClient(opt), queue: queue, minDelay: minDelay, maxDelay: maxDelay, consumer: consumer, block: 5 * time.Second,
 		claimMinIdle: claimMinIdle, heartbeat: heartbeat}
 	for _, q := range queues {
-		err := b.client.XGroupCreateMkStream(ctx, b.name(q), group, "0").Err()
+		err := b.client.XGroupCreateMkStream(ctx, b.stream(q), group, "0").Err()
 		if err != nil && !strings.HasPrefix(err.Error(), "BUSYGROUP") {
 			b.client.Close()
 			return nil, err
@@ -110,15 +110,15 @@ func (b *Broker) Ping(ctx context.Context) error { return b.client.Ping(ctx).Err
 // appendfsync always, Redis answers only after the fsync: the answer is the
 // confirm. A stream that does not exist is an error, never created.
 func (b *Broker) Publish(ctx context.Context, queue domain.Queue, body []byte) error {
-	err := b.client.XAdd(ctx, &goredis.XAddArgs{Stream: b.name(queue), NoMkStream: true, Values: []any{"body", body}}).Err()
+	err := b.client.XAdd(ctx, &goredis.XAddArgs{Stream: b.stream(queue), NoMkStream: true, Values: []any{"body", body}}).Err()
 	if errors.Is(err, goredis.Nil) {
-		return errors.New("redis: stream " + b.name(queue) + " does not exist")
+		return errors.New("redis: stream " + b.stream(queue) + " does not exist")
 	}
 	return err
 }
 
-// name is the queue's stream: MESSAGES_QUEUE, or MESSAGES_QUEUE.bulk.
-func (b *Broker) name(queue domain.Queue) string {
+// stream is the queue's stream: MESSAGES_QUEUE, or MESSAGES_QUEUE.bulk.
+func (b *Broker) stream(queue domain.Queue) string {
 	if queue == domain.QueueBulk {
 		return b.queue + ".bulk"
 	}
@@ -224,7 +224,7 @@ func (b *Broker) Consume(ctx context.Context, handler func(ctx context.Context, 
 	settle, cancel := context.WithTimeout(context.Background(), settleTimeout)
 	defer cancel()
 	for _, q := range queues {
-		if err := b.client.XGroupDelConsumer(settle, b.name(q), group, b.consumer).Err(); err != nil {
+		if err := b.client.XGroupDelConsumer(settle, b.stream(q), group, b.consumer).Err(); err != nil {
 			return err
 		}
 	}
@@ -284,7 +284,7 @@ func (b *Broker) beat(queue domain.Queue, inHand *held, done <-chan struct{}) er
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), settleTimeout)
-		err := b.client.XClaimJustID(ctx, &goredis.XClaimArgs{Stream: b.name(queue), Group: group, Consumer: b.consumer, Messages: ids}).Err()
+		err := b.client.XClaimJustID(ctx, &goredis.XClaimArgs{Stream: b.stream(queue), Group: group, Consumer: b.consumer, Messages: ids}).Err()
 		cancel()
 		if err != nil {
 			return err
@@ -300,7 +300,7 @@ func (b *Broker) read(queue domain.Queue, count int) ([]entry, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), b.block+settleTimeout)
 	defer cancel()
 	streams, err := b.client.XReadGroup(ctx, &goredis.XReadGroupArgs{Group: group, Consumer: b.consumer,
-		Streams: []string{b.name(queue), ">"}, Count: int64(count), Block: b.block, Claim: b.claimMinIdle}).Result()
+		Streams: []string{b.stream(queue), ">"}, Count: int64(count), Block: b.block, Claim: b.claimMinIdle}).Result()
 	if errors.Is(err, goredis.Nil) { // no entry within block
 		return nil, nil
 	}
@@ -323,7 +323,7 @@ func (b *Broker) read(queue domain.Queue, count int) ([]entry, error) {
 func (b *Broker) apply(queue domain.Queue, id string, body []byte, out domain.Outcome) error {
 	ctx, cancel := context.WithTimeout(context.Background(), settleTimeout)
 	defer cancel()
-	stream := b.name(queue)
+	stream := b.stream(queue)
 	// KEEPREF is Redis's default: go-redis asks for the mode.
 	ack := func(c goredis.Cmdable) error { return c.XAckDel(ctx, stream, group, "KEEPREF", id).Err() }
 	var err error
@@ -345,7 +345,7 @@ func (b *Broker) apply(queue domain.Queue, id string, body []byte, out domain.Ou
 	if err != nil {
 		return err
 	}
-	metrics.ConsumerOutcomes.WithLabelValues(outcomeLabel(out), string(queue)).Inc()
+	metrics.ConsumerOutcomes.WithLabelValues(metrics.OutcomeLabel(out), string(queue)).Inc()
 	if out.Kind == domain.OutcomeDeadLetter {
 		metrics.RejectedPublications.WithLabelValues(string(out.Reason), string(queue)).Inc()
 	}
@@ -359,21 +359,6 @@ func (b *Broker) delay(out domain.Outcome) time.Duration {
 		return min(b.minDelay*time.Duration(out.Attempt), b.maxDelay)
 	}
 	return b.minDelay
-}
-
-// outcomeLabel is the outcome label of out.
-func outcomeLabel(out domain.Outcome) string {
-	switch {
-	case out.Kind == domain.OutcomeAck:
-		return "ack"
-	case out.Kind == domain.OutcomeDeadLetter:
-		return "dead_letter"
-	case out.Cause == domain.CauseAttempt:
-		return "retry"
-	case out.Cause == domain.CauseRateLimit:
-		return "deferred"
-	}
-	return "requeued"
 }
 
 // moveBatch is the most members one run of moveScript moves.
@@ -394,7 +379,8 @@ return #due`)
 // MoveDelayed is work's mover, outside the Consumer port: every second until
 // ctx ends, it moves the due messages of each stream's sorted set back to the
 // stream, through the pauses, when Consume has returned. A failed move is
-// tried again on the next tick; a Redis down also fails Consume's read.
+// logged as a warn, unless ctx ended, and tried again on the next tick; a
+// Redis down also fails Consume's read.
 func (b *Broker) MoveDelayed(ctx context.Context) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
@@ -405,7 +391,9 @@ func (b *Broker) MoveDelayed(ctx context.Context) {
 		case <-tick.C:
 		}
 		for _, q := range queues {
-			b.moveDue(ctx, q)
+			if err := b.moveDue(ctx, q); err != nil && ctx.Err() == nil {
+				slog.Warn("delayed messages not moved", "queue", q, "error", err)
+			}
 		}
 	}
 }
@@ -413,7 +401,7 @@ func (b *Broker) MoveDelayed(ctx context.Context) {
 // moveDue moves the due messages of queue's sorted set, moveBatch per script,
 // until a script moves fewer. "Due" is this process's clock, as in apply.
 func (b *Broker) moveDue(ctx context.Context, queue domain.Queue) error {
-	stream := b.name(queue)
+	stream := b.stream(queue)
 	for {
 		n, err := moveScript.Run(ctx, b.client, []string{stream + ".delayed", stream}, time.Now().UnixMilli(), moveBatch).Int()
 		if err != nil || n < moveBatch {

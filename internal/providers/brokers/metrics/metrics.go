@@ -3,6 +3,7 @@
 package metrics
 
 import (
+	"github.com/felipemaejima/message-dispatcher/internal/domain"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
@@ -17,3 +18,19 @@ var (
 		Help: "Publications the worker dead-lettered, by reason and queue.",
 	}, []string{"reason", "queue"})
 )
+
+// OutcomeLabel is the outcome label of out in ConsumerOutcomes
+// (docs/specs/telemetry.md#consumer).
+func OutcomeLabel(out domain.Outcome) string {
+	switch {
+	case out.Kind == domain.OutcomeAck:
+		return "ack"
+	case out.Kind == domain.OutcomeDeadLetter:
+		return "dead_letter"
+	case out.Kind == domain.OutcomeRetry && out.Cause == domain.CauseAttempt:
+		return "retry"
+	case out.Kind == domain.OutcomeRetry && out.Cause == domain.CauseRateLimit:
+		return "deferred"
+	}
+	return "requeued"
+}

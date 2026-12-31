@@ -230,7 +230,9 @@ Cada broker mora num arquivo Compose próprio, e só o do escolhido é lido:
   publica direto não precisa de trim. A mensagem devolvida (retry, adiamento, pane de
   Postgres, sobra do SIGTERM) vai para o sorted set `<stream>.delayed`
   (`<MESSAGES_QUEUE>.delayed` ou `<MESSAGES_QUEUE>.bulk.delayed`), com o horário da volta, e
-  cada `work` a devolve ao stream de origem a cada 1 s, também durante a pausa. A dead-letter
+  cada `work` a devolve ao stream de origem a cada 1 s, também durante a pausa; uma volta que
+  falha é tentada no segundo seguinte e loga `warn` `delayed messages not moved`, com `queue` e
+  `error`. A dead-letter
   é o stream `<MESSAGES_QUEUE>.dead`, com os campos `body` e `reason`. Na saída limpa, o `work`
   sai do grupo (`XGROUP DELCONSUMER`). Um erro do Redis na leitura, no heartbeat ou num
   desfecho faz o `work` sair com 1, e o Compose o sobe de novo.
@@ -1330,7 +1332,7 @@ O `serve`, o `work`, o `instance-key` e o `rotate-credentials` abrem um `pgxpool
 |---|---|
 | `debug` | request 2xx; Delivery `sent` ou `skipped`; cada Attempt (`attempt`, com o `result`); Flow expandido, com `recipient_count` |
 | `info` | boot (`api started`, `worker started`, com as portas), `topology declared`, desligamento; rodada do job de partições que criou ou apagou algo; `rotate-credentials` com as contagens; `consumer resumed`; request 4xx; Delivery que vai para `retrying` |
-| `warn` | Delivery `failed`; dead-letter, com `reason`; adiamento por rate limit, com `project` e `channel`; Flow `blocked` (`flow blocked`, com `flow_run_id` e `missing`); lote que o broker não aceitou |
+| `warn` | Delivery `failed`; dead-letter, com `reason`; adiamento por rate limit, com `project` e `channel`; Flow `blocked` (`flow blocked`, com `flow_run_id` e `missing`); lote que o broker não aceitou; volta do atraso do Redis que falhou (`delayed messages not moved`, com `queue` e `error`) |
 | `error` | Postgres ou broker fora (`health check failed` uma vez por pane, `consumer paused` uma vez por pausa, a conexão do broker perdida); credencial que nenhuma chave decifra, com `project` e `channel`; request 5xx e panic |
 
 No padrão (`info`), o sucesso por unidade não aparece. Nunca entram em log, em nenhum nível: o
