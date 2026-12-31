@@ -1,5 +1,6 @@
-// Package metrics holds the Consumer's metrics, shared by the broker adapters:
-// the binary links them all, and one name registered twice would panic at boot.
+// Package metrics holds the Consumer's metrics and the outcome label, shared by
+// the broker adapters: the binary links them all, and one name registered twice
+// would panic at boot.
 package metrics
 
 import (

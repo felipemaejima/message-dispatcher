@@ -100,7 +100,7 @@ message-dispatcher/
 │       ├── http/                           # A API (Gin), subcomando serve
 │       ├── telemetry/                      # Porta interna de serve e work: /metrics e /health
 │       ├── brokers/
-│       │   ├── metrics/                    # As métricas do Consumer, as mesmas nos dois brokers
+│       │   ├── metrics/                    # As métricas do Consumer e o rótulo de cada desfecho, os mesmos nos dois brokers
 │       │   ├── rabbitmq/
 │       │   │   ├── broker.go               # Publisher e Consumer RabbitMQ, e a topologia (fila e .dead)
 │       │   │   └── broker_integration_test.go
@@ -934,7 +934,7 @@ O worker trata cada Publication assim:
 | `invalid` | a validação do envelope falhou |
 | `unknown_project` | o `project` não existe |
 | `out_of_window` | `occurred_at` fora de `agora − HISTORY_RETENTION_DAYS` até `agora + 7 dias` |
-| `delivery_limit` | só no Redis: entregue mais de 20 vezes por quedas do worker (o poison); nunca grava em `rejected_publications` |
+| `delivery_limit` | só no Redis: entregue mais de 20 vezes por quedas do worker (o poison); nunca grava linha em `rejected_publications`, mas conta na métrica |
 
 Antes da dead-letter, o worker grava a recusa em `rejected_publications` se o `project` do
 corpo existe, para quem publicou ver por quê: o `id` (se veio), o `reason` e, em `invalid`, os
@@ -1477,7 +1477,7 @@ Crie uma pasta em `internal/providers/notifiers/<nome>/` implementando a interfa
 
 ### Novo broker de filas
 
-Crie uma pasta em `internal/providers/brokers/<nome>/` implementando as interfaces `ports/publisher.go` e `ports/consumer.go`, com as métricas de `brokers/metrics`, e ligue-a nos `switch` do `cmd/main.go`. Exemplos de brokers que podem ser adicionados:
+Crie uma pasta em `internal/providers/brokers/<nome>/` implementando as interfaces `ports/publisher.go` e `ports/consumer.go`, com as métricas e o `OutcomeLabel` de `brokers/metrics`, e ligue-a nos `switch` do `cmd/main.go`. Exemplos de brokers que podem ser adicionados:
 
 - Apache Kafka
 - AWS SQS

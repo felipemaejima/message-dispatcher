@@ -35,7 +35,7 @@ O épico começa depois do épico de `flows`, porque o adapter já nasce com as 
 
 **Ticket 2, como foi feito:**
 - **O mover sobe com o `work`, ao lado do `Consume`.** O `Consume` retorna na pausa, e o mover precisa seguir rodando nela, então ele não mora dentro do `Consume`: o `MoveDelayed(ctx)` do tipo concreto, fora do port, roda até o `ctx` do `work` acabar (o SIGTERM), e o `cmd/main.go` o inicia no `switch` do broker, só com `BROKER=redis`. O `serve` não o roda.
-- **As duas métricas do `Consumer` moram num pacote dos brokers**, `internal/providers/brokers/metrics`, que os dois adapters importam: o mesmo nome registrado duas vezes derrubaria o processo no boot, e o binário liga os dois adapters.
+- **As duas métricas do `Consumer` moram num pacote dos brokers**, `internal/providers/brokers/metrics`, que os dois adapters importam: o mesmo nome registrado duas vezes derrubaria o processo no boot, e o binário liga os dois adapters. O mesmo pacote dá o `OutcomeLabel`, o rótulo `outcome` de cada desfecho, igual nos dois; o RabbitMQ só troca para `requeued` a dead-letter que o broker recusou e voltou por `nack`.
 - **A leitura em curso não é abandonada.** O `XREADGROUP` roda num contexto que o SIGTERM e a pausa não cancelam, e toda entrada que ele devolve ganha um desfecho, a `requeue` da sobra se o handler já recebe o contexto cancelado. Por isso a parada espera até o fim do `BLOCK` de 5 s, dentro dos 30 s do `stop_grace_period` do `worker`. Os desfechos e o `XGROUP DELCONSUMER` também rodam fora do contexto cancelado, com 5 s de prazo, como a dead-letter do RabbitMQ.
 - **O `XACKDEL` leva o modo `KEEPREF`**, o padrão do Redis, porque o go-redis pede o modo explícito. Com um consumer group só, os modos dão no mesmo.
 - **A pausa não apaga o consumer**: o `XGROUP DELCONSUMER` roda só quando o `Consume` retorna nil, como diz [Pausa e SIGTERM](#pausa-e-sigterm). Na pausa, o mesmo `work` volta a ler com o mesmo nome.
@@ -237,7 +237,7 @@ O comentário de `BROKER_BIND` passa a citar o 6379, e o de `MESSAGES_QUEUE` cit
 
 ## Para o S1 no Redis
 
-O [S1 no Redis de `benchmark`](benchmark.md#s1-no-redis-ticket-8) deixa para esta spec a env var que troca o broker. Hoje o `make bench` recusa `BROKER=redis` e sai com 2 (o [desvio do ticket 1](#fatias)); o que segue é o que aquele ticket entrega:
+O [S1 no Redis de `benchmark`](benchmark.md#s1-no-redis-ticket-8) deixa para esta spec a env var que troca o broker. Hoje o `make bench` recusa `BROKER=redis` e sai com 2 (o [desvio do ticket 1](#fatias)); o que segue é o que o [ticket 8 de `benchmark`](benchmark.md#s1-no-redis-ticket-8) entrega:
 - `BROKER=redis make bench S=…`, que empilha o `compose.redis.yml` no lugar do `compose.rabbitmq.yml`, como o `make up` já faz;
 - a pré-carga do k6 faz `XADD messages * body <json>` pelo `sendCommand`;
 - a profundidade é `lag` + `pending` de `XINFO GROUPS messages`, mais o `ZCARD messages.delayed`, que no S1 fica em 0.
