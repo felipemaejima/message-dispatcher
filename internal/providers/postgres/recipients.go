@@ -71,7 +71,10 @@ func (r *Recipients) PatchRecipient(ctx context.Context, project, externalID str
 		if err != nil {
 			return err
 		}
-		merged, changed := current.Patched(patch, audit.OccurredAt)
+		merged, changed, broken := current.Patched(patch, audit.OccurredAt)
+		if broken != nil {
+			return broken
+		}
 		if patched = current; !changed {
 			return nil
 		}
@@ -160,7 +163,10 @@ func (r *Recipients) SaveRecipients(ctx context.Context, project string, patches
 			if err != nil {
 				return err
 			}
-			merged, changed := current.Patched(patches[row.ExternalID], at)
+			merged, changed, broken := current.Patched(patches[row.ExternalID], at)
+			if broken != nil { // the rows are by external_id: the first refused
+				return domain.RecipientRefused{ExternalID: row.ExternalID, Errors: broken}
+			}
 			if !changed {
 				continue
 			}

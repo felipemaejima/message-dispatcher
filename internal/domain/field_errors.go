@@ -37,3 +37,13 @@ type InUse struct {
 }
 
 func (e InUse) Error() string { return fmt.Sprintf("in use by templates %v", e.Templates) }
+
+// RecipientRefused is a save of several Recipients refused for the one
+// ExternalID: Errors are at its own fields (attributes.tags), and nothing was
+// written. Its text carries neither, which are the publisher's data.
+type RecipientRefused struct {
+	ExternalID string
+	Errors     FieldErrors
+}
+
+func (e RecipientRefused) Error() string { return "a recipient of the save is out of the rules" }

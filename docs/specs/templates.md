@@ -1,6 +1,6 @@
 # Spec: templates
 
-Status: planejada
+Status: implementada
 
 Nona das 12 specs do v2, depois de [`benchmark`](benchmark.md). Ela entrega o conteúdo cadastrado:
 - o recurso **Template**, com um conteúdo por Channel, versões numeradas e imutáveis e soft delete;
@@ -175,7 +175,10 @@ Esta seção é entregue como funções de `internal/domain` e um cache em `inte
 
 ## Teto de elementos
 
-Nenhum array e nenhum objeto, em qualquer profundidade, passa de **1.000** elementos ou chaves. A função `domain.CheckItemLimit(value)` devolve o caminho de cada violação, com a regra `too_many_items`.
+Nenhum array e nenhum objeto, em qualquer profundidade, passa de **1.000** elementos ou chaves. A função `domain.CheckItemLimit(value)` devolve o caminho da violação, com a regra `too_many_items`.
+
+- **O caminho** é relativo ao valor e vai colado ao campo dele: `""` para o próprio valor, depois `.chave` e `[i]`. Nos `attributes` de um Recipient, um objeto de 1.001 chaves na raiz dá `to[0].attributes` (ou `attributes` nas rotas de Recipient), e um array de 1.001 em `tags` dá `to[0].attributes.tags`.
+- **Só a primeira violação**, em profundidade e por chave em ordem de bytes. As chaves são dados de quem publica, sem teto de tamanho, e cada caminho repete as chaves acima dele: listar todas as violações faria uma chave de 500 KiB sobre 250 arrays estourados virar ~100 MB de `errors[]` no 400 e na linha de `rejected_publications`. Com uma só, o caminho nunca passa do tamanho do próprio valor. Uma regra `nul` ou `range` (`domain.AttributesRule`) nos mesmos `attributes` vem sozinha, sem a conferência do teto, porque um NUL numa chave iria para o caminho.
 
 - **Por quê**: o `range` itera arrays e mapas, e o `text/template` não aceita `context` nem gancho por iteração. Medido no Go 1.26: 16 ns por iteração vazia. Dois `range` aninhados sobre um array de 500 mil elementos (cabe em 1 MiB) levariam cerca de 1 h de CPU por Delivery, sem escrever nada, então o teto de saída não os para. Com o teto, o pior caso cai para 1.000 × 1.000 iterações, cerca de 16 ms por campo, custo que o autor escolhe e que o benchmark mede.
 - **Onde é conferido**, sempre na entrada, para que tudo o que é gravado ou enfileirado já respeite o teto:
@@ -183,12 +186,15 @@ Nenhum array e nenhum objeto, em qualquer profundidade, passa de **1.000** eleme
 | Entrada | Recusa |
 |---|---|
 | `attributes` de cada Recipient do `to` de uma Publication | 400 `validation` na API; dead-letter `invalid` na fila, pela validação do envelope |
-| resultado do merge no `POST` e no `PATCH` de Recipient | 400 `validation`, sem escrita |
+| `attributes` do `POST` de Recipient, que não tem merge, e o resultado do merge no `PATCH` | 400 `validation`, sem escrita |
 | resultado do merge do `save` da Direct message, no worker (passo 4a de [`recipients-groups`](recipients-groups.md#worker-a-direct-message-com-o-cadastro)) | a transação do `Save` é desfeita, a Publication vai para a dead-letter `invalid` com a linha em `rejected_publications` e o `field` `to[i].attributes`, antes de qualquer Delivery gravada |
 | `data` do Event e o `save` do Event | a mesma regra, aplicada por `flows` |
 
 - **O merge conta, não só o patch**: um array no patch substitui o atual inteiro, mas um objeto mescla. 900 chaves gravadas mais 200 novas passam sozinhas e somam 1.100.
-- **Uma Publication inteira por um Recipient**: um cadastro que estoura no `save` derruba a Publication, e não só o `save` daquele Recipient. Assim o teto continua sendo uma garantia do que está gravado, e quem integra vê a recusa em `rejected_publications`.
+- **O merge roda sob o lock**, no adapter e no fake (ver [Merge sob lock](recipients-groups.md#merge-sob-lock)), então a conferência do resultado também: é `domain.RegisteredRecipient.Patched` que a faz, para os quatro chamadores (o `Patch` e o `Save` de cada implementação do port).
+- **Só quando o patch traz `attributes`**: um `PATCH` ou `save` só de `addresses` não confere o teto, para que um Recipient gravado antes do teto, com mais de 1.000 chaves, não fique sem poder trocar um Address nem derrube toda Publication que o salva. Um patch de `attributes` sobre ele precisa deixar o resultado dentro do teto.
+- **Ordem no `PATCH`**: o 400 do teto precisa da linha, então vem depois do 404 do Recipient inexistente e nunca junto dos 400 que só leem o patch (rótulo e valor de Address, `nul`, `range`), que vêm antes do 404.
+- **Uma Publication inteira por um Recipient**: um cadastro que estoura no `save` derruba a Publication, e não só o `save` daquele Recipient. Assim o teto continua sendo uma garantia do que está gravado, e quem integra vê a recusa em `rejected_publications`. O erro aponta o primeiro Recipient que estoura, por `external_id` em ordem de bytes (a ordem do lock), na sua posição `i` do `to`.
 - O 1.000 é constante de `internal/domain`, o mesmo número dos outros tetos (Recipients por Publication, lote, membros).
 
 ## Channel em uso

@@ -241,6 +241,10 @@ func readRecipients(v any, errs FieldErrors) ([]Recipient, FieldErrors) {
 				broken(".attributes", "type")
 			} else if rule := AttributesRule(r.Attributes); rule != "" {
 				broken(".attributes", rule)
+			} else {
+				for _, e := range CheckItemLimit(r.Attributes) {
+					broken(".attributes"+e.Field, e.Rule)
+				}
 			}
 		}
 		if v, present := obj["save"]; present {

@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
@@ -100,7 +101,14 @@ func (h *DirectMessages) Handle(ctx context.Context, body []byte) domain.Outcome
 	}
 	if len(states) == 0 { // the save runs only before any Delivery is stored: a later round would undo a PATCH made in between
 		var unstorable domain.FieldErrors
+		var refused domain.RecipientRefused
 		switch err := h.save(db, m, at); {
+		case errors.As(err, &refused): // the same on every redelivery, as below
+			i := slices.IndexFunc(m.To, func(r domain.Recipient) bool { return r.ExternalID == refused.ExternalID })
+			for j := range refused.Errors {
+				refused.Errors[j].Field = fmt.Sprintf("to[%d].", i) + refused.Errors[j].Field
+			}
+			return h.reject(db, log, m, domain.Rejection{Reason: domain.ReasonInvalid, Errors: refused.Errors})
 		case errors.As(err, &unstorable): // the same on every redelivery: rejected, not retried
 			for i := range unstorable {
 				unstorable[i].Field = "to." + unstorable[i].Field

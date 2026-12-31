@@ -82,6 +82,46 @@ func AttributesRule(attributes map[string]any) string {
 	return ""
 }
 
+// MaxItems is the most elements an array, and keys an object, may have at any
+// depth of attributes: it bounds what a range of a Template iterates.
+const MaxItems = 1000
+
+// CheckItemLimit is the first array or object of v, JSON as encoding/json
+// decodes it into any, over MaxItems, depth first and by key, with the rule
+// too_many_items, or nil. Field is the path relative to v, to be appended to
+// its own: "" for v itself, then .key and [i] (.tags[3]). Only the first, for
+// each path repeats the keys above it, which are the publisher's, of any size.
+func CheckItemLimit(v any) FieldErrors {
+	if path, over := firstOverLimit(v); over {
+		return FieldErrors{{Field: path, Rule: "too_many_items"}}
+	}
+	return nil
+}
+
+func firstOverLimit(v any) (string, bool) {
+	switch v := v.(type) {
+	case []any:
+		if len(v) > MaxItems {
+			return "", true
+		}
+		for i, x := range v {
+			if path, over := firstOverLimit(x); over {
+				return "[" + strconv.Itoa(i) + "]" + path, true
+			}
+		}
+	case map[string]any:
+		if len(v) > MaxItems {
+			return "", true
+		}
+		for _, k := range slices.Sorted(maps.Keys(v)) {
+			if path, over := firstOverLimit(v[k]); over {
+				return "." + k + path, true
+			}
+		}
+	}
+	return "", false
+}
+
 // some says whether bad holds for v, JSON as encoding/json decodes it into any,
 // or for some key or value within it.
 func some(v any, bad func(any) bool) bool {
@@ -156,8 +196,11 @@ type RecipientPatch struct{ Addresses, Attributes *map[string]any }
 
 // Patched is r with patch merged into its addresses and into its attributes, each
 // by MergePatch, and updated at at, plus whether that changed anything: when not,
-// it is r as it was.
-func (r RegisteredRecipient) Patched(patch RecipientPatch, at time.Time) (RegisteredRecipient, bool) {
+// it is r as it was. When patch carries attributes, a result breaking
+// CheckItemLimit is refused with its FieldErrors, at attributes, instead: a
+// patch of addresses alone leaves the attributes, of a Recipient stored before
+// the limit, as they are.
+func (r RegisteredRecipient) Patched(patch RecipientPatch, at time.Time) (RegisteredRecipient, bool, FieldErrors) {
 	out := r
 	if patch.Addresses != nil {
 		current := make(map[string]any, len(r.Addresses))
@@ -171,12 +214,16 @@ func (r RegisteredRecipient) Patched(patch RecipientPatch, at time.Time) (Regist
 	}
 	if patch.Attributes != nil {
 		out.Attributes = mergeField(r.Attributes, *patch.Attributes)
+		if over := CheckItemLimit(out.Attributes); over != nil {
+			over[0].Field = "attributes" + over[0].Field
+			return r, false, over
+		}
 	}
 	if maps.Equal(out.Addresses, r.Addresses) && sameJSON(out.Attributes, r.Attributes) {
-		return r, false
+		return r, false, nil
 	}
 	out.UpdatedAt = at
-	return out, true
+	return out, true, nil
 }
 
 // mergeField is target with patch merged, or {} for a nil patch, a field sent as null.
