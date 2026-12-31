@@ -55,6 +55,7 @@ message-dispatcher/
 │   │   ├── channel_cache.go                # Cache de Channels do worker: 30 s por réplica, uma query por miss, bucket e semáforo
 │   │   ├── channels.go                     # Cria, altera e apaga (com a linha de auditoria), lê e lista os Channels
 │   │   ├── direct_messages.go              # Handler da Direct message no worker: Deliveries, envio e histórico
+│   │   ├── flows.go                        # Cria, altera e apaga (com a linha de auditoria), lê e lista os Flows
 │   │   ├── groups.go                       # Cria e apaga Groups, adiciona e remove membros em lote (com a linha de auditoria), lê e lista
 │   │   ├── instance_keys.go                # Cria, lista e revoga Instance keys
 │   │   ├── project_keys.go                 # Emite, lista e revoga Project keys (com a linha de auditoria)
@@ -66,7 +67,8 @@ message-dispatcher/
 │   │   ├── audit.go                        # Entrada e item da auditoria, e o ator de uma escrita
 │   │   ├── channel.go                      # Channel e as regras de name e address_label
 │   │   ├── delivery.go                     # Id da Delivery (UUID v5), status, motivos, Attempt, desfecho e erro do Provider
-│   │   ├── field_errors.go                 # Erros de entrada por campo e a configuração que o Provider recusa
+│   │   ├── field_errors.go                 # Erros de entrada por campo, a configuração recusada e o recurso em uso
+│   │   ├── flow.go                         # Flow, o PATCH dele e a regra do nome de um Event
 │   │   ├── group.go                        # Group, o teto de membros por chamada e os membros que a auditoria guarda
 │   │   ├── history.go                      # Publication com as contagens e Delivery, como a API as lê
 │   │   ├── key.go                          # Formato, hash, prefix e escopo das chaves
@@ -79,6 +81,7 @@ message-dispatcher/
 │   │   ├── audit_log.go                    # Interface: leitura da auditoria
 │   │   ├── channels.go                     # Interface: persistência dos Channels
 │   │   ├── consumer.go                     # Interface: consumo da fila, com o desfecho por mensagem
+│   │   ├── flows.go                        # Interface: persistência dos Flows, com o Template e os Groups travados
 │   │   ├── groups.go                       # Interface: persistência dos Groups e dos membros, e os external_ids sem Recipient
 │   │   ├── history.go                      # Interfaces: gravação e leitura do histórico, e o id ambíguo
 │   │   ├── keys.go                         # Interface: persistência das chaves
@@ -106,6 +109,7 @@ message-dispatcher/
 │           ├── audit.go                    # Escrita + linha de audit_log numa transação; leitura da auditoria
 │           ├── channels.go                 # Implementação do port de Channels e a rotação das credenciais
 │           ├── credentials.go              # Cifragem AES-256-GCM das credenciais de Channel
+│           ├── flows.go                    # Implementação do port de Flows, com o Template e os Groups sob key share
 │           ├── groups.go                   # Implementação do port de Groups, com os membros sob o lock do Group e dos Recipients
 │           ├── history.go                  # Implementação do port do histórico e o job de partições e retenção
 │           ├── history_reader.go           # Leituras do histórico: por id e a listagem por período
@@ -520,7 +524,9 @@ A criação responde 201 com `Location: /v1/groups/{key}`; a leitura, a listagem
 trazem `{key, created_at}`, sem contagem de membros. `key` fora da regra responde 400
 `validation`, e `key` repetida no Project, 409 `already-exists` (a mesma em outro Project é
 aceita). Group de outro Project, ou `key` fora da regra no caminho, responde 404. O `DELETE`
-responde 204, leva os membros junto e deixa a `key` livre na hora.
+responde 204, leva os membros junto e deixa a `key` livre na hora; enquanto algum
+[Flow](#flows) citar o Group, responde 409 `in-use`, com a extensão `flows` listando as `key`
+desses Flows, e nada é apagado.
 
 Os **membros vão em lote**, `{"external_ids": [...]}`, de 1 a 1.000 por chamada, cada um na
 regra do `external_id`, sem repetição (senão, 400 `validation`). A chamada é **tudo ou nada**:
@@ -535,8 +541,8 @@ auditoria só (`add_members` com `after` `{"external_ids": [...]}` dos que entra
 
 ### Templates
 
-Um **Template** é o conteúdo cadastrado que um Flow envia (Flows chegam numa spec futura; até
-lá o Template só é cadastrado). Ele traz um conteúdo para cada Channel do Project que declara,
+Um **Template** é o conteúdo cadastrado que um [Flow](#flows) envia (o cadastro de Flows já
+existe; o envio por eles chega com o resto da spec `flows`). Ele traz um conteúdo para cada Channel do Project que declara,
 e cada conteúdo tem os campos que o Provider do Channel lista em `content` no
 `GET /v1/providers` (no fake e no Resend, `subject` e `html` obrigatórios e `text`
 opcional). Cada campo é a fonte de um template Go. Com uma Project key `manage` ou `admin`
@@ -565,7 +571,8 @@ curl -X DELETE -H "Authorization: Bearer $project_key" localhost:8080/v1/templat
 - **Soft delete**: o `DELETE` responde 204, e o Template some da leitura, do `PUT`, da
   listagem e de `/versions`; a `key` fica livre na hora. As versões nunca são apagadas:
   `/versions/{n}` lê qualquer versão que já existiu sob a `key`, inclusive de um Template
-  apagado.
+  apagado. Enquanto algum [Flow](#flows) citar o Template, o `DELETE` responde 409 `in-use`,
+  com a extensão `flows` listando as `key` desses Flows, e nada muda.
 - **`required`**: lista opcional de caminhos que a versão exige nos dados (`data.<k>`,
   `data.a.b`, `recipient.external_id`, `recipient.attributes.<k>`,
   `recipient.addresses.<rótulo>`), até 1.000. A API só confere a forma, não os dados (ver
@@ -597,7 +604,7 @@ caminho do campo. Todo template roda com `missingkey=error`. Para um valor opcio
 
 #### Dados e envio
 
-O que segue vale quando os Flows enviarem por um Template (spec futura); a renderização já
+O que segue vale quando os Flows enviarem por um Template (resto da spec `flows`); a renderização já
 existe e é provada pelos testes unitários. Um template enxerga só:
 
 ```json
@@ -641,6 +648,46 @@ condição com `{{…}}` não é tampa.
 Cada escrita grava a sua linha de auditoria (`resource_type` `template`, `resource_id` a
 `key`) só com `{key, version}`: o conteúdo de qualquer linha se lê em `/versions/{n}`. A fonte
 de um template nunca entra em log.
+
+### Flows
+
+Um **Flow** reage a um Event enviando um Template à audiência dos seus Groups: ele liga o
+nome de um Event (`event`) a um Template (`template`, a `key` de um Template não apagado do
+Project) e a uma lista de Groups (`groups`, opcional). Vários Flows podem reagir ao mesmo
+Event. Por ora o Flow só é cadastrado: o Event e o envio chegam com o resto da spec `flows`.
+Com uma Project key `manage` ou `admin` (403 para a `publish`):
+
+```bash
+curl -H "Authorization: Bearer $project_key" -d '{"key": "receipts", "event": "order.paid",
+  "template": "welcome", "groups": ["vip"]}' localhost:8080/v1/flows               # cria
+curl -H "Authorization: Bearer $project_key" localhost:8080/v1/flows                # lista, por key
+curl -H "Authorization: Bearer $project_key" localhost:8080/v1/flows/receipts       # um
+curl -X PATCH -H "Authorization: Bearer $project_key" -d '{"groups": []}' \
+  localhost:8080/v1/flows/receipts                                                  # altera
+curl -X DELETE -H "Authorization: Bearer $project_key" localhost:8080/v1/flows/receipts       # apaga
+```
+
+- **Leitura**: `{key, event, template, groups, created_at, updated_at}`, com `groups` em ordem
+  asc (`[]` sem Group). A criação responde 201 com `Location: /v1/flows/{key}`.
+- **`key`**: slug `^[a-z0-9-]{1,64}$`, único no Project e imutável. **`event`**: o nome do
+  Event, `^[a-z0-9][a-z0-9._-]{0,127}$`.
+- **`PATCH`**: `{event, template, groups}`, todos opcionais; o omitido (ou `null`) fica, e `groups`
+  substitui a lista inteira. Se nada muda, responde 200 com o Flow, sem escrita e sem
+  auditoria. A `key` no corpo responde 400.
+- **Erros**: `key` ou `event` fora da regra, `template` ausente na criação, `key` de Group fora
+  da regra ou repetida, campo desconhecido: 400 `validation`. Template inexistente ou apagado
+  (`field` `template`) e Group inexistente (`field` `groups[i]`): 422
+  `invalid-configuration`, juntos. `key` repetida no Project: 409 `already-exists` (outro
+  Project pode usá-la). Flow de outro Project ou `key` fora da regra no caminho: 404.
+- **Apagar é o freio de emergência**: não há flag de ativo, então para desligar um Flow apague
+  o Flow. O `DELETE` é físico, responde 204 e deixa a `key` livre na hora.
+- **Template e Group em uso**: um Template ou um Group citado por algum Flow não se apaga. O
+  `DELETE /v1/templates/{key}` e o `DELETE /v1/groups/{key}` respondem 409 `in-use`, com a
+  extensão `flows` listando as `key` dos Flows, em ordem asc, e nada é gravado. Apague ou altere
+  esses Flows antes. Não há corrida: um Flow nunca cita um Template ou um Group apagado.
+
+Cada escrita grava a sua linha de auditoria (`resource_type` `flow`, `resource_id` a `key`,
+`before`/`after` na forma de leitura); os 409 não gravam nada.
 
 ### Direct messages
 

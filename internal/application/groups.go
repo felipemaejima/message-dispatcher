@@ -45,7 +45,8 @@ func (s *Groups) List(ctx context.Context, project, after string, limit int) ([]
 }
 
 // Delete removes the Group key of project and its members, with its audit
-// entry, made by actor, or returns ports.ErrNotFound.
+// entry, made by actor. It returns ports.ErrNotFound, or domain.InUse with
+// the Flows that cite it.
 // ponytail: cascata síncrona no DELETE; apagar os membros em lotes se um Group de 1M segurar o request.
 func (s *Groups) Delete(ctx context.Context, actor domain.Key, project, key string) error {
 	current, err := s.Get(ctx, project, key)

@@ -63,6 +63,22 @@ type Delivery struct {
 	UpdatedAt           pgtype.Timestamptz
 }
 
+type Flow struct {
+	ID         int64
+	Project    string
+	Key        string
+	Event      string
+	TemplateID int64
+	CreatedAt  pgtype.Timestamptz
+	UpdatedAt  pgtype.Timestamptz
+}
+
+type FlowGroup struct {
+	FlowID   int64
+	Project  string
+	GroupKey string
+}
+
 type Group struct {
 	Project   string
 	Key       string

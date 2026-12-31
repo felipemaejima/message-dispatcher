@@ -18,7 +18,8 @@ type Groups interface {
 	// after, by key in byte order.
 	ListGroups(ctx context.Context, project, after string, limit int) ([]domain.Group, error)
 	// DeleteGroup removes the Group key of project and its members, with its
-	// audit entry, together or neither, and returns ErrNotFound when there is none.
+	// audit entry, together or neither, and returns ErrNotFound when there is
+	// none, or domain.InUse with the Flows that cite it, writing nothing.
 	DeleteGroup(ctx context.Context, project, key string, audit domain.AuditEntry) error
 	// AddMembers makes the Recipients externalIDs, none repeated, members of the
 	// Group key of project, all or none: it returns ErrNotFound without the

@@ -15,6 +15,7 @@ import (
 type Templates struct {
 	Versions []domain.Template
 	Audit    []domain.AuditEntry
+	Flows    *Flows // the Flows that may cite a Template; nil for none
 	live     []liveTemplate
 	ids      []int // the Template id of each of Versions
 	lastID   int
@@ -86,6 +87,9 @@ func (s *Templates) DeleteTemplate(_ context.Context, project, key string, audit
 	i := s.index(project, key)
 	if i < 0 {
 		return ports.ErrNotFound
+	}
+	if flows := s.Flows.citing(project, func(f domain.Flow) bool { return f.Template == key }); flows != nil {
+		return domain.InUse{Flows: flows}
 	}
 	audit.Before = domain.TemplateRef{Key: key, Version: s.live[i].current}
 	s.live = slices.Delete(s.live, i, i+1)

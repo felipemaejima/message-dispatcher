@@ -788,7 +788,8 @@ paths:
         So Project key manage ou admin. Exclusao fisica: os membros saem junto, na mesma
         transacao, e a key fica livre na hora. Grava a linha de auditoria (action delete, before
         {key, created_at}, after null), que nao lista os membros. Group inexistente no Project
-        da chave: 404.
+        da chave: 404. Depois do 404, 409 in-use enquanto algum Flow citar o Group; flows lista
+        as key, em ordem asc, e nada e gravado.
       security:
         - bearer: []
       responses:
@@ -799,6 +800,8 @@ paths:
         "403":
           $ref: "#/components/responses/Problem"
         "404":
+          $ref: "#/components/responses/Problem"
+        "409":
           $ref: "#/components/responses/Problem"
   /groups/{key}/members:
     parameters:
@@ -1070,7 +1073,8 @@ paths:
         fica livre para um Template novo, que continua a numeracao. As versoes continuam legiveis
         em /templates/{key}/versions/{n}. Grava a linha de auditoria (action delete, before
         {key, version} da versao atual, after null) na mesma transacao. Template inexistente ou
-        apagado no Project da chave: 404.
+        apagado no Project da chave: 404. Depois do 404, 409 in-use enquanto algum Flow citar o
+        Template; flows lista as key, em ordem asc, e nada e gravado.
       security:
         - bearer: []
       responses:
@@ -1081,6 +1085,8 @@ paths:
         "403":
           $ref: "#/components/responses/Problem"
         "404":
+          $ref: "#/components/responses/Problem"
+        "409":
           $ref: "#/components/responses/Problem"
   /templates/{key}/versions:
     parameters:
@@ -1140,6 +1146,197 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Template"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+  /flows:
+    post:
+      summary: Cria um Flow no Project da chave
+      description: |
+        So Project key manage ou admin. Um Flow reage a todo Event cujo name e o seu event,
+        enviando o Template a audiencia dos seus Groups. Grava a linha de auditoria (action
+        create, resource_type flow, resource_id a key, after na forma de leitura) na mesma
+        transacao. 400 validation: key ou event fora do pattern (rule pattern), template ausente
+        (rule required), key de Group fora do pattern (groups[i], rule pattern) ou repetida
+        (groups[i], rule unique). 422 invalid-configuration, rule unknown, juntos: template
+        que nao e a key de um Template nao apagado do Project (field template) e Group
+        inexistente no Project (field groups[i]). key que o Project ja tem: 409
+        already-exists, conferido depois do 422; a mesma key em outro Project e aceita. A key
+        e imutavel.
+      security:
+        - bearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [key, event, template]
+              properties:
+                key:
+                  type: string
+                  pattern: "^[a-z0-9-]{1,64}$"
+                event:
+                  type: string
+                  pattern: "^[a-z0-9][a-z0-9._-]{0,127}$"
+                template:
+                  type: string
+                  description: A key de um Template nao apagado do Project
+                groups:
+                  type: [array, "null"]
+                  description: key de Groups do Project, sem repeticao; ausente ou null vale []
+                  items:
+                    type: string
+                    pattern: "^[a-z0-9-]{1,64}$"
+      responses:
+        "201":
+          description: O Flow criado
+          headers:
+            Location:
+              description: /v1/flows/{key}
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Flow"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "409":
+          $ref: "#/components/responses/Problem"
+        "413":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+    get:
+      summary: Lista os Flows do Project da chave, por key
+      description: |
+        So Project key manage ou admin. Ordem por key asc, byte a byte, sem filtro. Um cursor
+        cuja chave nao e uma key valida: 400 validation.
+      security:
+        - bearer: []
+      parameters:
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/cursor"
+      responses:
+        "200":
+          description: Pagina de Flows
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - properties:
+                      data:
+                        items:
+                          $ref: "#/components/schemas/Flow"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+  /flows/{key}:
+    parameters:
+      - name: key
+        in: path
+        required: true
+        description: A key do Flow; fora do pattern responde 404
+        schema:
+          type: string
+    get:
+      summary: Le um Flow do Project da chave
+      description: |
+        So Project key manage ou admin. Flow inexistente no Project da chave, inclusive quando a
+        key existe em outro Project ou esta fora do pattern: 404.
+      security:
+        - bearer: []
+      responses:
+        "200":
+          description: O Flow
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Flow"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+    patch:
+      summary: Altera um Flow do Project da chave
+      description: |
+        So Project key manage ou admin. Um campo omitido, ou null, mantem o atual, e groups enviado
+        substitui a lista inteira. key nao e campo: 400 validation com rule unknown. Se nada
+        muda, responde 200 com o Flow, sem escrita e sem auditoria; senao, updated_at muda e a
+        linha de auditoria (action update, before e after na forma de leitura) entra na mesma
+        transacao. Vale para as expansoes seguintes. Ordem das recusas: 400 validation da forma
+        do corpo (JSON, campo desconhecido); 404 para key do caminho fora do pattern; 400
+        validation das regras (event fora do pattern; groups[i] fora do pattern ou repetida);
+        404 para Flow inexistente no Project da chave; 422 invalid-configuration como no POST.
+      security:
+        - bearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                event:
+                  type: [string, "null"]
+                  pattern: "^[a-z0-9][a-z0-9._-]{0,127}$"
+                  description: null mantem o atual
+                template:
+                  type: [string, "null"]
+                  description: A key de um Template nao apagado do Project; null mantem o atual
+                groups:
+                  type: [array, "null"]
+                  description: Substitui a lista inteira; null mantem a atual
+                  items:
+                    type: string
+                    pattern: "^[a-z0-9-]{1,64}$"
+      responses:
+        "200":
+          description: O Flow alterado, ou o atual se nada mudou
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Flow"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "413":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+    delete:
+      summary: Apaga um Flow do Project da chave
+      description: |
+        So Project key manage ou admin. Exclusao fisica: a key fica livre na hora. E o freio de
+        emergencia: o Flow para de reagir a Events. Grava a linha de auditoria (action delete,
+        before na forma de leitura, after null) na mesma transacao. Flow inexistente no Project
+        da chave: 404.
+      security:
+        - bearer: []
+      responses:
+        "204":
+          description: Apagado
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -1640,6 +1837,32 @@ components:
         created_at:
           type: string
           format: date-time
+    Flow:
+      type: object
+      description: Flow do Project, pela key. E tambem o before/after da auditoria.
+      required: [key, event, template, groups, created_at, updated_at]
+      properties:
+        key:
+          type: string
+          pattern: "^[a-z0-9-]{1,64}$"
+        event:
+          type: string
+          pattern: "^[a-z0-9][a-z0-9._-]{0,127}$"
+          description: O name dos Events a que o Flow reage
+        template:
+          type: string
+          description: A key do Template
+        groups:
+          type: array
+          description: As key dos Groups, em ordem asc; [] sem Group
+          items:
+            type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
     MemberList:
       type: object
       additionalProperties: false
@@ -1924,6 +2147,11 @@ components:
         templates:
           type: array
           description: So no type in-use; as key dos Templates que citam o recurso, em ordem asc
+          items:
+            type: string
+        flows:
+          type: array
+          description: So no type in-use; as key dos Flows que citam o recurso, em ordem asc
           items:
             type: string
         errors:

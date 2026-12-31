@@ -16,6 +16,7 @@ type Groups struct {
 	Stored     []domain.Group
 	Members    []Member
 	Recipients *Recipients
+	Flows      *Flows // the Flows that may cite a Group; nil for none
 	Audit      []domain.AuditEntry
 }
 
@@ -55,6 +56,9 @@ func (g *Groups) DeleteGroup(_ context.Context, project, key string, audit domai
 	i := g.index(project, key)
 	if i < 0 {
 		return ports.ErrNotFound
+	}
+	if flows := g.Flows.citing(project, func(f domain.Flow) bool { return slices.Contains(f.Groups, key) }); flows != nil {
+		return domain.InUse{Flows: flows}
 	}
 	g.Stored = slices.Delete(g.Stored, i, i+1)
 	g.Members = slices.DeleteFunc(g.Members, func(m Member) bool { return m.Project == project && m.Group == key })
