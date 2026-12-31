@@ -46,7 +46,7 @@ O core passa ao Provider, no `Send`, uma referência que identifica a Delivery. 
 
 - `domain.OutboundDelivery` de [`direct-message`](direct-message.md#classificação-do-send) ganha `Ref string`, preenchido pelo core para toda Delivery, de Direct message e de `flow_batch`. A assinatura do `Send` não muda.
 - **Resend**: manda `tags: [{"name": "dispatcher_ref", "value": <Ref>}]` em todo e-mail, ao lado do `Idempotency-Key`.
-- **`fake`**: ignora o `Ref`.
+- **`fake`** e **[`discord`](discord.md#send)**: ignoram o `Ref`. Nenhum dos dois tem campo onde ecoá-lo, e nenhum emite reports.
 
 ## O port `Notifier`: `ParseReports`
 

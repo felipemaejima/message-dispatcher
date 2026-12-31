@@ -299,3 +299,52 @@ func TestTheSendThatNeverReachesDiscordIsRetriedWithoutLeakingTheToken(t *testin
 		t.Errorf("the error carries the token: %v", pe.Message)
 	}
 }
+
+func TestDiscordTakingTheMessageWithABodyWeCannotReadIsStillASend(t *testing.T) {
+	n, ch, _, _ := serving(t, func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte(`<html>ok</html>`)) })
+
+	id, err := n.Send(context.Background(), ch, domain.OutboundDelivery{ID: uuid.New(), Content: map[string]string{"content": "x"}})
+
+	if err != nil || id != "" {
+		t.Errorf("got %q, %v; want no id and no error", id, err)
+	}
+}
+
+func TestDiscordRateLimitingWithABodyWeCannotReadNeverInventsARetryAfter(t *testing.T) {
+	n, ch, _, _ := serving(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		w.Write([]byte(`<html>429</html>`))
+	})
+
+	_, err := n.Send(context.Background(), ch, domain.OutboundDelivery{ID: uuid.New(), Content: map[string]string{"content": "x"}})
+
+	var pe *domain.ProviderError
+	if !errors.As(err, &pe) || strings.Contains(pe.Message, "retry_after") {
+		t.Errorf("error %v, want no retry_after Discord never sent", err)
+	}
+}
+
+func TestProjectConfiguringADiscordChannelWithTheHostInAnyCaseIsAccepted(t *testing.T) {
+	if err := NewNotifier().ValidateChannel(nil, map[string]any{"webhook_url": "https://Discord.COM/api/webhooks/1/t"}); err != nil {
+		t.Errorf("refused: %v", err)
+	}
+}
+
+func TestTheWebhookRedirectingElsewhereIsNeverFollowed(t *testing.T) {
+	var reached bool
+	internal := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true }))
+	t.Cleanup(internal.Close)
+	n, ch, _, _ := serving(t, func(w http.ResponseWriter, _ *http.Request) {
+		http.Redirect(w, &http.Request{}, internal.URL+"/", http.StatusFound)
+	})
+
+	_, err := n.Send(context.Background(), ch, domain.OutboundDelivery{ID: uuid.New(), Content: map[string]string{"content": "x"}})
+
+	if reached {
+		t.Error("the redirect was followed, which would reach past the allowlist")
+	}
+	var pe *domain.ProviderError
+	if !errors.As(err, &pe) || pe.Class != domain.ClassPermanent {
+		t.Errorf("error %v, want permanent: a 302 is a 3xx Discord never sends", err)
+	}
+}

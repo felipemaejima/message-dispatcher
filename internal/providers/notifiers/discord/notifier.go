@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -69,7 +70,10 @@ type Notifier struct {
 }
 
 func NewNotifier() *Notifier {
-	return &Notifier{http: &http.Client{Timeout: sendTimeout}}
+	// No redirect is followed: the allowlist would otherwise end at the first
+	// hop, and Discord's Execute Webhook never redirects.
+	return &Notifier{http: &http.Client{Timeout: sendTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 
 func (n *Notifier) Fields() domain.ProviderFields { return fields }
@@ -81,9 +85,9 @@ func (n *Notifier) ValidateChannel(_, credentials map[string]any) error {
 	u, err := url.Parse(raw)
 	// ForceQuery is a bare "?", which Send's own ?wait=true would turn into "??wait=true",
 	// and User is credentials that belong nowhere near a webhook.
-	if err != nil || u.Scheme != "https" || !webhookHosts[u.Host] || !webhookPath.MatchString(u.Path) ||
+	if err != nil || u.Scheme != "https" || !webhookHosts[strings.ToLower(u.Host)] || !webhookPath.MatchString(u.Path) ||
 		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.User != nil {
-		return errors.New("credentials.webhook_url must be https://discord.com/api/webhooks/<id>/<token>")
+		return errors.New("credentials.webhook_url must be https://<discord.com, discordapp.com, canary.discord.com or ptb.discord.com>/api/webhooks/<id>/<token>, with no query")
 	}
 	return nil
 }
@@ -133,14 +137,16 @@ func (n *Notifier) Send(ctx context.Context, channel domain.ChannelConfig, deliv
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return answer.ID, nil // taken: an unreadable answer leaves the id empty (NULL in the Attempt)
 	}
-	class := domain.ClassTransient
+	// 5xx is transient; 429 is the rate limit; everything else is permanent:
+	// repeating the same body gives the same 4xx, a 404 retried gets the IP
+	// restricted ("you should not attempt to use it again"), and a 3xx is a
+	// redirect Discord does not send and this adapter does not follow.
+	class := domain.ClassPermanent
 	switch {
 	case resp.StatusCode == http.StatusTooManyRequests:
 		class = domain.ClassRateLimited
-	case resp.StatusCode >= 400 && resp.StatusCode < 500:
-		// Every 4xx: repeating the same body gives the same answer, and a 404
-		// retried gets the IP restricted ("you should not attempt to use it again").
-		class = domain.ClassPermanent
+	case resp.StatusCode >= 500:
+		class = domain.ClassTransient
 	}
 	detail := answer.Message
 	if detail == "" {
@@ -150,7 +156,7 @@ func (n *Notifier) Send(ctx context.Context, channel domain.ChannelConfig, deliv
 	if answer.Code != nil { // 0 is a code of its own ("General error"), absent is not
 		code = strconv.Itoa(*answer.Code)
 	}
-	if class == domain.ClassRateLimited {
+	if class == domain.ClassRateLimited && answer.RetryAfter > 0 {
 		// The retry_after only goes in the message: an Attempt cannot ask for a
 		// delay, and the linear backoff already waits minutes, not seconds.
 		detail += " retry_after " + strconv.FormatFloat(answer.RetryAfter, 'f', -1, 64) + "s"
