@@ -38,7 +38,7 @@ A assinatura de [`direct-message`](direct-message.md#port-consumer-v2) não muda
 | `ack` | todas as Deliveries estão finais | `basic.ack` | `ack` |
 | `retry(attempt, n)` | ao menos uma Delivery foi para `retrying` nesta volta; `n` é o maior número de Attempt entre elas | `basic.reject` com requeue se `n` > `x-delivery-count`, senão `basic.nack` com requeue (ver [abaixo](#retryattempt-n-reject-ou-nack)) | `retry` |
 | `retry(rate_limit)` | nenhuma Delivery foi para `retrying` e ao menos uma foi adiada pelo bucket | `basic.nack` com requeue | `deferred` |
-| `retry(postgres)` | qualquer falha de Postgres no handler | `basic.nack` com requeue, e o consumo pausa (ver [Pausa](#pausa-por-pane-de-postgres)) | `requeued` |
+| `retry(postgres)` | uma falha transitória de Postgres no handler; as demais vão para a dead-letter como `postgres_error` (ver [Pausa](#pausa-por-pane-de-postgres)) | `basic.nack` com requeue, e o consumo pausa | `requeued` |
 | `requeue` | sobra do SIGTERM; ou, na expansão do Event, um lote que o broker não confirmou (confirm negativo, sem rota, timeout de 5 s no confirm), e a volta reexpande o Event inteiro ([`flows`](flows.md#ordem)) | `basic.nack` com requeue | `requeued` |
 | `dead_letter(reason)` | como em `direct-message` | como em `direct-message` | `dead_letter` |
 
@@ -113,7 +113,29 @@ A tabela de [Classificação do `Send`](direct-message.md#classificação-do-sen
 
 ## Pausa por pane de Postgres
 
-Qualquer falha de Postgres no handler (o `Deliveries`, o `Record`, o `Reject`, a checagem do Project ou o miss do cache de Channels) devolve `retry(postgres)`, que substitui o `requeue` imediato de `direct-message`:
+Uma falha **transitória** de Postgres num dos quatro handlers do worker (`direct_message`, `event`, `flow_batch` e `delivery_report`) devolve `retry(postgres)`, que substitui o `requeue` imediato de `direct-message`. Qualquer outra falha de Postgres é um erro de dados e vai para a dead-letter (ver [Erro de dados](#erro-de-dados-postgres_error)): ela passa no `Ping`, e a pausa voltaria a encontrá-la a cada reentrega, para sempre.
+
+### Transitório
+
+O adapter Postgres marca o erro transitório com o sentinela `ports.ErrPostgresTransient`, testado por `errors.Is`, sem que tipo do pgx atravesse o port. Um helper do pacote `internal/providers/postgres` classifica o erro na saída de cada método que o worker chama (`Deliveries`, `Record`, `Reject`, `RecordReport`, `Project`, `SaveRecipients`, `RegisteredRecipients`, `ChannelsByName`, `EventFlows`, `FlowExists`, `TemplateVersion` e `Audience`), e devolve os demais erros como estão, com os sentinelas e os erros de domínio que o core já testa. É transitório:
+- erro de conexão: `pgconn.ConnectError` (a senha recusada ou o banco ausente inclusive), o pool fechado, a conexão fechada pelo driver (`pgconn.ErrConnClosed`);
+- erro de rede: um `net.Error`, e o `io.EOF` ou `io.ErrUnexpectedEOF` do servidor que caiu no meio da query;
+- o contexto vencido (`context.DeadlineExceeded`), como o puddle o devolve ao esperar uma conexão do pool. Por `errors.Is`, um prazo vencido no meio da query conta igual;
+- SQLSTATE das classes `08` (conexão), `53` (recursos: disco, memória, conexões) e `40` (deadlock e serialização), e `57P01`, `57P02` e `57P03` (desligamento e partida do servidor);
+- o Recipient apagado entre o `INSERT` e o lock do `save` ([`recipients-groups`](recipients-groups.md#merge-sob-lock)), uma corrida como a da classe `40`: a reentrega refaz o `save`.
+
+Fora da lista fica todo o resto, como uma constraint violada (`23505`), uma partição ausente, um `57014` (query cancelada) ou um valor que o adapter não consegue ler.
+
+- **Worker antes do `migrate`**: sem as tabelas, o Postgres responde `42P01` (tabela inexistente), que não é transitório, e as mensagens consumidas vão para a `.dead` como `postgres_error`, em vez de pausar o worker. Aceito: a ordem é do deploy (o Compose sobe o `work` depois do `migrate`), e o `42P01` passa no `Ping`, então pausar giraria sem fim do mesmo jeito que um erro de dados. Depois do `migrate`, as mensagens voltam republicadas da `.dead` (o replay), como em [Erro de dados](#erro-de-dados-postgres_error).
+
+### Erro de dados: `postgres_error`
+
+- O handler devolve `dead_letter(postgres_error)`, com log `error` `postgres failed` contendo o erro, nunca o corpo. A decisão fica no ponto único por onde passam os quatro handlers, e os brokers não mudam: o `dead_letter` já é genérico nos dois adapters.
+- Sem linha em `rejected_publications`, porque gravá-la também tocaria o Postgres. A métrica `rejected_publications_total` conta `postgres_error` ([`telemetry`](telemetry.md#consumer)).
+- O histórico parcial da Publication fica como está. Quem corrige a causa e republica a mensagem da `.dead` retoma pela reentrega: as Deliveries finais não são enviadas de novo.
+
+### A pausa
+
 1. O adapter devolve a mensagem por `nack` e cancela o consumo (`basic.cancel`) das duas filas, a normal e a [`bulk`](flows.md#port-consumer). Como o `nack` não conta, a pane não gasta Attempt nem `delivery-limit`. Depois do último desfecho, o adapter espera **1 s** antes de fechar o channel, na pausa e no SIGTERM: fechar logo depois de muitos `nack` faz o broker devolver os que ele ainda não aplicou com incremento do `delivery-count` (conferido na 4.3 com o prefetch inteiro devolvido de uma vez, a partir do 33º; 20 ms já bastavam). `// ponytail: espera fixa, sem confirmação do broker; trocar por uma barreira se o RabbitMQ der uma.`
 2. Os handlers em andamento terminam como no SIGTERM: o adapter cancela o contexto deles, e cada um deixa de chamar o Provider, espera as chamadas em andamento e grava a segunda transação, que devolve `retry(postgres)` de novo se o Postgres segue fora. As Deliveries que já tinham `sending` e não chegaram a ser chamadas gastam uma Attempt sem chamar o Provider, como no SIGTERM ([`direct-message`](direct-message.md#sigterm-no-work)): uma Attempt gasta numa pane é custo interno e limitado, enquanto chamar o Provider sem poder gravar o desfecho arrisca uma duplicata, que chega ao Recipient.
 3. Quando o último desfecho é aplicado, `Consume` retorna `ports.ErrConsumerPaused`, um erro sentinela ao lado do port. Se o `ctx` também acabou (SIGTERM), ele retorna nil; se a conexão caiu antes de o consumo parar, o erro da conexão, e o `work` sai com 1 como em `direct-message`; uma queda depois disso não muda o retorno, e a chamada seguinte reconecta. Um `retry(postgres)` que chega depois de o consumo parar por outro motivo também conta, porque o adapter decide depois de esperar os handlers.
@@ -138,7 +160,7 @@ O adiamento não pode gastar Attempt, e `direct-message` grava a Attempt `sendin
 
 6. **Primeiro toque**, como em `direct-message`, com o máximo de Attempts [acima](#máximo-de-attempts).
 7. **Reserva** (novo): para cada Channel com limiter, as Deliveries que ganhariam Attempt, na ordem do `to`, reservam um token cada (`Reserve`). Se a espera de uma reserva passa de **5 s**, ela é cancelada (`Cancel`) e essa Delivery e as seguintes do Channel ficam **adiadas**: não ganham Attempt nesta volta. Uma Delivery nova adiada não ganha linha. Uma já existente fica como está.
-8. **Primeira transação**, só com as Deliveries que não foram adiadas. Se ela falha, as reservas são canceladas, e o desfecho é `retry(postgres)`.
+8. **Primeira transação**, só com as Deliveries que não foram adiadas. Se ela falha, as reservas são canceladas, e o desfecho é `retry(postgres)`, ou `dead_letter(postgres_error)` num erro de dados.
 9. **Envio**: a goroutine de cada Channel espera o horário de cada reserva, toma o [semáforo](#semáforo-por-channel) e espera o último envio do Channel na réplica mais 1/taxa antes de chamar o `Send`. Ler e avançar o último envio é um passo só, sob mutex. Assim um `Send` lento atrasa os seguintes, mesmo os de outra Publication, e eles nunca saem colados. A espera real pode então passar dos 5 s do teto, que vale só para a reserva.
 10. **Segunda transação**, como em `direct-message`.
 11. **Desfecho** pela [precedência](#port-consumer).
@@ -290,7 +312,8 @@ Fora do v2: limitador global entre réplicas, reprocessar a dead-letter pela API
   - o máximo do Provider: um `MaxAttempts` 3 termina a Delivery na terceira Attempt, um Channel repontado para ele termina na volta a Delivery que já passou de 3, e o registro recusa `MaxAttempts` 9 e -1;
   - a reserva: com `rate_limit`, a cauda além de 5 s fica adiada sem linha nem Attempt, a Delivery `retrying` adiada fica como está, a primeira transação que falha e o SIGTERM durante a espera cancelam as reservas, um `Send` lento não faz os seguintes saírem abaixo de 1/taxa, nem os de outra Publication, e o Channel sem `rate_limit` nunca espera;
   - a recarga do cache aplica uma taxa nova no limiter existente e o mantém quando outra chamada varre a entrada durante a query, e o semáforo limita as chamadas simultâneas a um Channel ao seu tamanho;
-  - a pausa: toda falha de Postgres no handler, inclusive a do `Reject`, devolve `retry(postgres)`;
+  - a pausa: a falha transitória de Postgres nos quatro handlers, inclusive a do `Reject`, devolve `retry(postgres)`, e qualquer outra devolve `dead_letter(postgres_error)`, com o log `error` sem o corpo;
+  - o helper do adapter Postgres classifica como transitório cada SQLSTATE da lista, o erro de rede, o EOF, o `ConnectError`, o pool fechado e o contexto vencido, e devolve como estão um `23505` e um `57014`; e cada um dos doze métodos que o worker chama devolve com o sentinela o erro de um pool fechado, sem rede, para que um método sem o helper não troque a pane por dead-letters;
   - o `Idempotency-Key`: o header fora da regra dá 400, as aspas do draft são removidas, a mesma chave em outro Project é outra chave, e o replay publica o mesmo objeto;
   - o adapter RabbitMQ, com um canal falso: `retry(attempt, n)` vira `reject` com `n` > `x-delivery-count` e `nack` com `n` ≤ `x-delivery-count`.
 - O teste de integração do adapter RabbitMQ, com atrasos curtos passados à função de topologia, prova que:
@@ -299,4 +322,5 @@ Fora do v2: limitador global entre réplicas, reprocessar a dead-letter pela API
   - com um `delivery-limit` baixo, a mensagem que passa dele cai na `.dead`;
   - `retry(postgres)` faz o `Consume` retornar `ports.ErrConsumerPaused` depois de aplicar os desfechos em andamento, com os handlers cancelados como no SIGTERM, e a mensagem volta à fila sem contar no `delivery-count`; uma queda da conexão no consumo cancela os handlers e devolve o erro da conexão.
 - O teste de integração do adapter Postgres de `Idempotency-Key` prova que duas tomadas simultâneas da mesma chave dão uma vitória e um em voo, que a trava vencida é retomada e que o `Release` da requisição que perdeu a trava não solta a da que a retomou, que a linha apagada no meio da tomada volta ao passo 1, que a linha com mais de 24 h é substituída, e que o job apaga só as linhas com mais de 24 h.
+- O teste de integração do adapter Postgres prova que um erro de dados real (o `Record` de uma Publication sem partição) sai sem o sentinela, e o pool fechado sai com ele.
 - `make ci` passa, inclusive o drift do OpenAPI.

@@ -37,7 +37,8 @@ func (p *Projects) ListProjects(ctx context.Context, after string, limit int) ([
 	return projects, nil
 }
 
-func (p *Projects) Project(ctx context.Context, slug string) (domain.Project, error) {
+func (p *Projects) Project(ctx context.Context, slug string) (_ domain.Project, err error) {
+	defer classify(&err)
 	r, err := db.New(p.pool).ProjectBySlug(ctx, slug)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Project{}, ports.ErrNotFound

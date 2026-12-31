@@ -985,13 +985,20 @@ O worker trata cada Publication assim:
 | `unknown_project` | o `project` não existe |
 | `out_of_window` | `occurred_at` fora de `agora − HISTORY_RETENTION_DAYS` até `agora + 7 dias` |
 | `delivery_limit` | só no Redis: entregue mais de 20 vezes por quedas do worker (o poison); nunca grava linha em `rejected_publications`, mas conta na métrica |
+| `postgres_error` | o Postgres recusou os dados (uma constraint violada, uma partição ausente), um erro que toda reentrega encontraria de novo; nunca grava linha em `rejected_publications`, mas conta na métrica |
+
+Com `postgres_error`, o log `error` `postgres failed` do worker traz o erro do Postgres: corrija a
+causa (crie a partição que falta, por exemplo) e republique a mensagem da `.dead` na fila. O
+histórico parcial fica como estava, e a reentrega retoma dele, sem reenviar as Deliveries finais.
+Um worker que roda antes do `migrate` manda as mensagens para a `.dead` assim (`42P01`, tabela inexistente): rode o `migrate` e republique-as.
 
 Antes da dead-letter, o worker grava a recusa em `rejected_publications` se o `project` do
 corpo existe, para quem publicou ver por quê: o `id` (se veio), o `reason` e, em `invalid`, os
-erros `{field, rule}`, nunca o corpo. `malformed`, `too_large` e `unknown_project` não gravam
-nada, nem um `delivery_report` inválido (`invalid` ou `unsupported_version`), que não é
+erros `{field, rule}`, nunca o corpo. `malformed`, `too_large`, `unknown_project`, `delivery_limit` e
+`postgres_error` não gravam nada, nem um `delivery_report` inválido (`invalid` ou `unsupported_version`), que não é
 Publication. Uma reentrega da mesma mensagem pode gravar uma segunda linha, e uma falha do Postgres
-ao gravar devolve a mensagem à fila e pausa o worker (ver abaixo). A listagem, com uma Project key `publish`, `manage` ou
+ao gravar devolve a mensagem à fila e pausa o worker se for uma pane (ver abaixo), ou a manda para
+a `.dead` como `postgres_error` se o Postgres recusou os dados. A listagem, com uma Project key `publish`, `manage` ou
 `admin`, sempre no Project da chave:
 
 ```bash
@@ -1045,8 +1052,10 @@ bucket; numa fila com outras Publications, as voltas se intercalam e o bucket n�
 Cada réplica faz no máximo 400 chamadas simultâneas ao Provider de um mesmo Channel. A taxa
 nova de um `PATCH` chega ao bucket em até 30 s, sem zerá-lo.
 
-Um campo de uma linha (`subject`) chega ao Provider sem CR nem LF. Uma falha do Postgres
-**pausa o worker**: a mensagem volta à fila sem gastar Attempt, o `work` para de consumir,
+Um campo de uma linha (`subject`) chega ao Provider sem CR nem LF. Uma pane do Postgres (conexão,
+rede, pool fechado, prazo vencido, falta de recursos, desligamento, deadlock ou conflito de
+serialização) **pausa o worker**; qualquer outra falha dele vai para a `.dead` como
+`postgres_error`, porque passaria no teste de conexão e pausaria o worker de novo a cada reentrega. Na pausa, a mensagem volta à fila sem gastar Attempt, o `work` para de consumir,
 deixa os handlers em andamento terminarem como no SIGTERM (sem chamada nova ao Provider,
 para não arriscar uma duplicata no Recipient), espera 1 s antes de fechar o channel e loga
 `error` (`consumer paused`) uma vez. Ele sonda o Postgres a cada 5 s e, quando responde, loga `info` (`consumer resumed`)
@@ -1249,7 +1258,7 @@ Os valores de `status`, `reason`, `result` e `type` são os do histórico, nunca
 - **`reason`**: uma unidade por dead-letter aplicada (publish na `.dead` confirmado e `ack` na
   original; no Redis, o `XADD` na `.dead` e o `XACKDEL` num `EXEC`), com o
   `x-dispatcher-reason` de [Direct messages](#direct-messages) (no Redis, o campo `reason`), inclusive
-  `malformed` e `too_large`, que não ganham linha em `GET /v1/rejected-publications`. Conta
+  `malformed`, `too_large` e `postgres_error`, que não ganham linha em `GET /v1/rejected-publications`. Conta
   toda dead-letter que o worker decide, inclusive a de um lote de Flow ou de um
   `delivery_report` inválido, que não são Publications: assim, no RabbitMQ, a profundidade da
   `.dead` menos a soma da métrica continua sendo o poison. No Redis, conta também o poison,

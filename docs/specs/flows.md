@@ -183,7 +183,7 @@ O handler do Event só expande: ele não chama Provider. Ele faz o `save`, resol
 6. **Flow runs**: uma transação grava os Flow runs da expansão (ver [Histórico](#histórico)).
 7. **Desfecho**: `ack`.
 
-- **Uma falha de Postgres** em qualquer passo devolve `retry(postgres)`.
+- **Uma pane de Postgres** em qualquer passo devolve `retry(postgres)`, e qualquer outra falha dele, `dead_letter(postgres_error)`, como em [`delivery-guarantees`](delivery-guarantees.md#pausa-por-pane-de-postgres).
 - **Uma falha ao publicar um lote** (confirm negativo, sem rota, timeout de 5 s no confirm) devolve `requeue`, que deixa de servir só à sobra do SIGTERM. Ele espera pelo menos 2 min sob `delayed-retry-type: all` e não gasta `delivery-limit`. A volta reexpande o Event inteiro. A conexão perdida segue o caminho de [`direct-message`](direct-message.md#topologia), e o `work` sai.
 - **Desvio**: o [Modelo do histórico](https://github.com/felipemaejima/message-dispatcher/issues/16#issuecomment-8122291380) grava a linha de `publications` na mesma transação do `save`. Aqui são duas transações, cada uma pelo seu port: nenhuma transação atravessa um port ([`tenancy`](tenancy.md#audit_log)). O `save` vem antes, para que a Publication recusada pelo teto não deixe linha. A reexpansão refaz as duas, porque o merge é idempotente e a linha usa `ON CONFLICT DO NOTHING`.
 
@@ -269,7 +269,7 @@ O lote passa pelo pipeline da Publication: as regras de Attempt, o retry, o rate
 8. **Renderização** (novo), só das Deliveries que não foram adiadas. Uma que falha (`domain.ErrRender`) fica `failed` com `render_failed`, sem Attempt, e a sua reserva é cancelada.
 9. **Primeira transação, envio, segunda transação e desfecho**, como em [`delivery-guarantees`](delivery-guarantees.md#reserva-antes-da-primeira-transação). O `Send` recebe o conteúdo renderizado.
 
-- **Uma falha de Postgres** em qualquer passo devolve `retry(postgres)`.
+- **Uma pane de Postgres** em qualquer passo devolve `retry(postgres)`, e qualquer outra falha dele, `dead_letter(postgres_error)`, como em [`delivery-guarantees`](delivery-guarantees.md#pausa-por-pane-de-postgres).
 - **O `save` não roda no lote**: ele já rodou na expansão.
 
 ### Dados do template

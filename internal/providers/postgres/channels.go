@@ -64,7 +64,8 @@ func (c *Channels) ListChannels(ctx context.Context, project, after string, limi
 	return c.channelsOf(db.New(c.pool).ListChannels(ctx, db.ListChannelsParams{Project: project, After: after, MaxRows: int32(limit)}))
 }
 
-func (c *Channels) ChannelsByName(ctx context.Context, project string, names []string) ([]domain.Channel, error) {
+func (c *Channels) ChannelsByName(ctx context.Context, project string, names []string) (_ []domain.Channel, err error) {
+	defer classify(&err)
 	return c.channelsOf(db.New(c.pool).ChannelsByName(ctx, db.ChannelsByNameParams{Project: project, Names: names}))
 }
 

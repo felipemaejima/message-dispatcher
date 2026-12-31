@@ -129,7 +129,8 @@ func (g *Groups) ListMembers(ctx context.Context, project, key, after string, li
 // Audience reads the pages in a read-only REPEATABLE READ transaction, open
 // while page runs: one pooled connection and one snapshot held while the lots
 // of a Flow are published, a few seconds for a Group of 1M.
-func (g *Groups) Audience(ctx context.Context, project string, groups, exclude []string, size int, page func([]string) error) error {
+func (g *Groups) Audience(ctx context.Context, project string, groups, exclude []string, size int, page func([]string) error) (err error) {
+	defer classify(&err)
 	if exclude == nil {
 		exclude = []string{} // <> ALL(NULL) holds for no row
 	}

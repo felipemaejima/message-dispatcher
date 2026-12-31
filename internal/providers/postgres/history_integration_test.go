@@ -305,6 +305,21 @@ func TestWorkerRecordingAnOccurredAtWithoutPartitionFailsWithoutWriting(t *testi
 	}
 }
 
+func TestWorkerPausesWhenPostgresIsGoneButNotWhenItRefusesTheData(t *testing.T) {
+	history, pool := historyOn(t)
+	ctx := context.Background()
+
+	err := history.Record(ctx, firstTouch(time.Now().AddDate(0, 0, 9))) // no partition for it
+	if err == nil || errors.Is(err, ports.ErrPostgresTransient) {
+		t.Errorf("gravou sem partição: %v, quer um erro de dados, sem o sentinela", err)
+	}
+
+	pool.Close() // closeOnce: o Cleanup não o fecha de novo
+	if _, err := history.Deliveries(ctx, "acme", time.Now(), []uuid.UUID{uuid.New()}); !errors.Is(err, ports.ErrPostgresTransient) {
+		t.Errorf("leu com o pool fechado: %v, quer o sentinela", err)
+	}
+}
+
 func TestProviderErrorIsKeptUpTo1KiB(t *testing.T) {
 	history, pool := historyOn(t)
 	ctx := context.Background()

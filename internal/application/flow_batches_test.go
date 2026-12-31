@@ -355,3 +355,26 @@ func TestProviderGetsWithEachDeliveryOfALotTheReferenceItEchoesInItsReports(t *t
 		t.Errorf("sent %+v, want one with the reference of the Delivery id at the lot's occurred_at", l.notifier.sent)
 	}
 }
+
+func TestLotWhilePostgresFailsIsRetriedForPostgresOrDeadLetteredWhenTheDataIsRefused(t *testing.T) {
+	for _, tc := range postgresFailures {
+		for _, step := range []string{"deliveries", "registry"} {
+			l := newLot(t)
+			switch step {
+			case "deliveries":
+				l.history.Err = tc.err
+			case "registry":
+				l.registry.Err = tc.err
+			}
+
+			out := l.handle(t, l.body(nil, member("u1")))
+
+			if out != tc.want || len(l.notifier.sent) != 0 {
+				t.Errorf("%s, %v: outcome %+v with %d sends, want %+v with none", step, tc.err, out, len(l.notifier.sent), tc.want)
+			}
+			if !strings.Contains(l.logs.String(), `"level":"ERROR"`) {
+				t.Errorf("%s, %v: log %s, want an error", step, tc.err, l.logs.String())
+			}
+		}
+	}
+}
