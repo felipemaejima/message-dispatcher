@@ -32,7 +32,7 @@ Fonte dos números e do contrato HTTP: a doc do Discord ([Execute Webhook](https
 
 ### `ValidateChannel`
 
-Depois da checagem declarativa de `domain.ProviderFields.Check`, o `ValidateChannel` recusa uma `webhook_url` que não case com `https://<host>/api/webhooks/<id>/<token>`, com o host numa **allowlist fixa** (`discord.com`, `discordapp.com` e `canary.discord.com`, com `ptb.discord.com`), `<id>` só dígitos e `<token>` não vazio sem `/`.
+Depois da checagem declarativa de `domain.ProviderFields.Check`, o `ValidateChannel` recusa uma `webhook_url` que não case com `https://<host>/api/webhooks/<id>/<token>`, com o host numa **allowlist fixa** (`discord.com`, `discordapp.com` e `canary.discord.com`, com `ptb.discord.com`, em qualquer caixa), `<id>` só dígitos, `<token>` não vazio sem `/`, sem `?` nem `#` em lugar nenhum (o `Send` acrescenta o `?wait=true` dele, que uma query duplicaria e um fragmento engoliria) e sem credenciais na URL.
 
 - **Por que a allowlist**: a URL vem de quem tem a Project key `manage`, e o worker roda na rede do Postgres, do broker e do Redis. Sem a guarda, um Project manda bytes escolhidos por ele a um serviço interno, o que fura o [ADR 0001](../adr/0001-multi-project-tenancy.md). Como o destino legítimo é um punhado de hosts, a allowlist resolve sem o `net.Dialer.Control` que as notas de SMTP da #24 previam para um host livre.
 - A mensagem do erro **nunca** ecoa a URL, que carrega o token: o `ValidateChannel` diz só qual é a regra.
@@ -97,7 +97,7 @@ Hoje um Recipient sem Address no rótulo do Channel termina `skipped` com `missi
 
 ## Testes
 
-- **Unidade**: `ValidateChannel` (URL fora da allowlist, host interno, `id` não numérico, token vazio, `?` sozinho — que viraria `??wait=true` —, credenciais na URL, campo ausente; e a mensagem que não ecoa a URL); o corpo montado com e sem Address (prefixo, `users`, `parse: []`); Address fora do snowflake e `content` acima de 2000 caracteres como `permanent` sem rede; a classificação de cada status contra um `httptest.Server`; o `id` da resposta virando `providerMessageID` e o 2xx ilegível virando sucesso com nulo; `ParseReports` devolvendo `ErrNoReports`.
+- **Unidade**: `ValidateChannel` (URL fora da allowlist, host interno, `id` não numérico, token vazio, `?` ou `#` sozinho — que comeriam o `wait=true` —, credenciais na URL, campo ausente; e a mensagem que não ecoa a URL); o corpo montado com e sem Address (prefixo, `users`, `parse: []`); Address fora do snowflake e `content` acima de 2000 caracteres como `permanent` sem rede; a classificação de cada status contra um `httptest.Server`; o `id` da resposta virando `providerMessageID` e o 2xx ilegível virando sucesso com nulo; `ParseReports` devolvendo `ErrNoReports`.
 - **Primeiro toque**: um Recipient sem Address num Channel de Provider com `AddressOptional` é entregue com `address` nulo, e num Provider sem ele continua `skipped` com `missing_address`.
 - **Integração**: nenhum teste manda mensagem real para o Discord. O `httptest.Server` cobre o contrato HTTP.
 

@@ -53,6 +53,8 @@ func TestProjectConfiguringADiscordChannelWithAWebhookURLElsewhereIsRefused(t *t
 		"a token with a path after it":         "https://discord.com/api/webhooks/1/t/messages/2",
 		"a query string":                       "https://discord.com/api/webhooks/1/t?wait=false",
 		"a bare ?, which would eat the wait":   "https://discord.com/api/webhooks/1/t?",
+		"a bare #, which would eat it too":     "https://discord.com/api/webhooks/1/t#",
+		"a fragment":                           "https://discord.com/api/webhooks/1/t#x",
 		"credentials in the URL":               "https://user:pass@discord.com/api/webhooks/1/t",
 		"not a URL":                            "://",
 		"empty":                                "",

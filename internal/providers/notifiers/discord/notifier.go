@@ -83,10 +83,11 @@ func (n *Notifier) Fields() domain.ProviderFields { return fields }
 func (n *Notifier) ValidateChannel(_, credentials map[string]any) error {
 	raw, _ := credentials["webhook_url"].(string)
 	u, err := url.Parse(raw)
-	// ForceQuery is a bare "?", which Send's own ?wait=true would turn into "??wait=true",
-	// and User is credentials that belong nowhere near a webhook.
-	if err != nil || u.Scheme != "https" || !webhookHosts[strings.ToLower(u.Host)] || !webhookPath.MatchString(u.Path) ||
-		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.User != nil {
+	// No "?" or "#" at all: Send appends its own ?wait=true, which a query would
+	// duplicate and a fragment would swallow, wait included. User is credentials
+	// that belong nowhere near a webhook.
+	if err != nil || u.Scheme != "https" || !webhookHosts[strings.ToLower(u.Host)] ||
+		!webhookPath.MatchString(u.Path) || strings.ContainsAny(raw, "?#") || u.User != nil {
 		return errors.New("credentials.webhook_url must be https://<discord.com, discordapp.com, canary.discord.com or ptb.discord.com>/api/webhooks/<id>/<token>, with no query")
 	}
 	return nil
