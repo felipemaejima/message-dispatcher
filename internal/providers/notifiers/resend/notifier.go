@@ -51,7 +51,8 @@ func (n *Notifier) ValidateChannel(settings, _ map[string]any) error {
 }
 
 // Send posts the e-mail with the Delivery id as Idempotency-Key, so a
-// redelivery within Resend's window sends it once. A 2xx is a success, with
+// redelivery within Resend's window sends it once, and the Delivery's
+// reference as the tag dispatcher_ref, which Resend echoes in its webhooks. A 2xx is a success, with
 // Resend's id when it gave one. A 429 is rate_limited, a 409 (another call with
 // the same Idempotency-Key in flight, which may still succeed) transient,
 // another 4xx permanent (a wrong api_key included), and a 5xx, a network error
@@ -59,7 +60,8 @@ func (n *Notifier) ValidateChannel(settings, _ map[string]any) error {
 func (n *Notifier) Send(ctx context.Context, channel domain.ChannelConfig, delivery domain.OutboundDelivery) (string, error) {
 	from, _ := channel.Settings["from"].(string)
 	apiKey, _ := channel.Credentials["api_key"].(string)
-	email := map[string]any{"from": from, "to": []string{delivery.Address}, "subject": delivery.Content["subject"], "html": delivery.Content["html"]}
+	email := map[string]any{"from": from, "to": []string{delivery.Address}, "subject": delivery.Content["subject"], "html": delivery.Content["html"],
+		"tags": []map[string]string{{"name": "dispatcher_ref", "value": delivery.Ref}}}
 	if text := delivery.Content["text"]; text != "" { // optional
 		email["text"] = text
 	}

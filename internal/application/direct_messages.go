@@ -264,7 +264,7 @@ func deliver(ctx, db context.Context, log *slog.Logger, history ports.History, r
 				Result: domain.ResultSending, Provider: rt.channel.Provider}
 			first.Attempts = append(first.Attempts, a)
 			sends[d.Channel] = append(sends[d.Channel], &send{delivery: d, attempt: a, reservation: reservation,
-				outbound: domain.OutboundDelivery{ID: d.ID, Address: t.address, Content: content}})
+				outbound: domain.OutboundDelivery{ID: d.ID, Ref: domain.EncodeDeliveryRef(d.ID, d.OccurredAt), Address: t.address, Content: content}})
 		}
 		first.Deliveries = append(first.Deliveries, d)
 	}

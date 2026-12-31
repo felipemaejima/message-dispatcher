@@ -26,7 +26,7 @@ Termos em [`GLOSSARY.md`](../../GLOSSARY.md) (**Delivery report**, **Delivery**,
 
 O épico começa depois do épico de `flows`, porque o `delivery_report` anda na fila `bulk`. São dois tickets:
 
-1. **Referência e gravação**: a referência opaca em `internal/domain`, o `Send` levando-a (a tag do Resend), a migration `<n>_delivery_reports.sql`, o envelope `delivery_report` e o seu handler no worker, o `RecordReport` do port `History`, a métrica, o objeto `reports` na consulta e a parte do OpenAPI e do README que cabe a eles. Testável publicando um `delivery_report` direto na fila.
+1. **Referência e gravação**: a referência opaca em `internal/domain`, o `Send` levando-a (a tag do Resend), a migration `011_delivery_reports.sql`, o envelope `delivery_report` e o seu handler no worker, o `RecordReport` do port `History`, a métrica, o objeto `reports` na consulta e a parte do OpenAPI e do README que cabe a eles. Testável publicando um `delivery_report` direto na fila.
 2. **Rota de webhook**, bloqueado pelo 1: o `ParseReports` no `Notifier` (Resend e `fake`), o `webhook_secret` do Resend, a rota, o `type` `unavailable`, a parte do OpenAPI, do `problems.md` e do README que cabe a eles, e o teste ponta a ponta.
 
 Cada ticket atualiza as docs que muda (ver [Docs que mudam junto](#docs-que-mudam-junto)).
@@ -199,9 +199,9 @@ WHERE project = $project AND channel = $channel AND id = $id AND occurred_at = $
 
 ## Histórico
 
-### Migration `<n>_delivery_reports.sql`
+### Migration `011_delivery_reports.sql`
 
-Aditiva, com `<n>` o próximo número livre na `main` quando o ticket 1 for implementado:
+Aditiva, com o próximo número livre na `main` quando o ticket 1 foi implementado:
 - `deliveries` ganha `delivered_at`, `bounced_at`, `complained_at` e `rejected_at`, `timestamptz` nulos, sem padrão e sem índice. Na tabela pai particionada, o `ADD COLUMN` nulo sem padrão só mexe no catálogo e chega a todas as partições.
 - **Sem índice**, para que o `UPDATE` seja HOT, como o de `status`.
 - A retenção é a das partições de `deliveries`.
