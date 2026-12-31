@@ -492,7 +492,7 @@ func TestSystemPublishingWhilePostgresFailsOnTheRegistryHasThePublicationRetried
 		"lookup": []any{map[string]any{"external_id": "u-1"}},
 	} {
 		w := newWorker()
-		w.registry.Err = errors.New("connection reset")
+		w.registry.Err = outage
 
 		out := w.handle(t, publish(t, func(m map[string]any) { m["to"] = to }))
 
@@ -587,15 +587,16 @@ func TestSystemSavingAttributesWhoseMergePasses1000KeysHasThePublicationRejected
 	}
 }
 
-// failingRecord is the in-memory history whose Record number fail (1-based) fails.
+// failingRecord is the in-memory history whose Record number fail (1-based) fails with err.
 type failingRecord struct {
 	*portstest.History
 	calls, fail int
+	err         error // outage when nil
 }
 
 func (f *failingRecord) Record(ctx context.Context, batch domain.HistoryBatch) error {
 	if f.calls++; f.calls == f.fail {
-		return errors.New("connection reset")
+		return cmp.Or(f.err, outage)
 	}
 	return f.History.Record(ctx, batch)
 }
@@ -609,7 +610,7 @@ func TestSystemPublishingWhilePostgresFailsHasThePublicationRetriedForPostgres(t
 		case "channels":
 			w.DirectMessages.channels = NewChannelCache(failingChannels{}, slog.New(slog.DiscardHandler))
 		case "deliveries":
-			w.history.Err = errors.New("connection reset")
+			w.history.Err = outage
 		case "second record":
 			w.DirectMessages.history = &failingRecord{History: w.history, fail: 2}
 		}
@@ -625,16 +626,45 @@ func TestSystemPublishingWhilePostgresFailsHasThePublicationRetriedForPostgres(t
 	}
 }
 
+// outage is the error the Postgres adapter gives when Postgres is down; dataError,
+// one it refuses the data with, which every redelivery would meet again.
+var (
+	outage    = fmt.Errorf("%w: connection reset", ports.ErrPostgresTransient)
+	dataError = errors.New(`ERROR: duplicate key value violates unique constraint "publications_pkey" (SQLSTATE 23505)`)
+)
+
+func TestSystemPublishingWhatPostgresRefusesHasItDeadLetteredAsPostgresErrorInsteadOfPausingTheWorker(t *testing.T) {
+	for _, step := range []string{"deliveries", "first record"} {
+		w := newWorker()
+		switch step {
+		case "deliveries":
+			w.history.Err = dataError
+		case "first record":
+			w.DirectMessages.history = &failingRecord{History: w.history, fail: 1, err: dataError}
+		}
+
+		out := w.handle(t, publish(t, nil))
+
+		if out != domain.DeadLetter(domain.ReasonPostgresError) {
+			t.Errorf("%s: outcome %+v, want dead_letter(postgres_error)", step, out)
+		}
+		logs := w.logs.String()
+		if !strings.Contains(logs, `"level":"ERROR"`) || !strings.Contains(logs, "23505") || strings.Contains(logs, "Secret body") {
+			t.Errorf("%s: log %s, want an error carrying the error, never the body", step, logs)
+		}
+	}
+}
+
 type failingProjects struct{ *portstest.Projects }
 
 func (failingProjects) Project(context.Context, string) (domain.Project, error) {
-	return domain.Project{}, errors.New("connection reset")
+	return domain.Project{}, outage
 }
 
 type failingChannels struct{ *portstest.Channels }
 
 func (failingChannels) ChannelsByName(context.Context, string, []string) ([]domain.Channel, error) {
-	return nil, errors.New("connection reset")
+	return nil, outage
 }
 
 func TestSystemPublishingToChannelsTheProjectCannotUseHasThoseDeliveriesFailedAndTheOthersSent(t *testing.T) {
@@ -871,7 +901,7 @@ func TestSystemPublishingWhatTheWorkerRefusesWhilePostgresFailsHasItRetriedForPo
 		case "project":
 			w.projects = failingProjects{}
 		case "reject":
-			w.history.Err = errors.New("connection reset")
+			w.history.Err = outage
 		}
 
 		out := w.handle(t, publish(t, func(m map[string]any) { m["version"] = 1 }))

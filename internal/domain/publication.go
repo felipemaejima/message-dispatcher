@@ -114,6 +114,10 @@ const (
 	// replicas over the delivery limit. Never a row of the rejected_publications
 	// table, though the metric counts it.
 	ReasonDeliveryLimit Reason = "delivery_limit"
+	// ReasonPostgresError is a Postgres failure that is not transient: a
+	// redelivery would meet it again. Never a row of rejected_publications,
+	// which would touch Postgres too, though the metric counts it.
+	ReasonPostgresError Reason = "postgres_error"
 )
 
 // Rejection is a Publication refused before any Delivery: Errors lists the

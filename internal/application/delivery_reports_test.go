@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
-	"errors"
 	"testing"
 	"time"
 	"uuid"
@@ -118,11 +117,22 @@ func TestSomeonePublishingAnInvalidDeliveryReportStraightToTheQueueHasItDeadLett
 	}
 }
 
-func TestDeliveryReportWhilePostgresFailsIsRetriedForPostgres(t *testing.T) {
-	r := newReporting(t)
-	r.history.Err = errors.New("connection refused")
+func TestDeliveryReportWhilePostgresFailsIsRetriedForPostgresOrDeadLetteredWhenTheDataIsRefused(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want domain.Outcome
+	}{
+		{outage, domain.RetryPostgres},
+		{dataError, domain.DeadLetter(domain.ReasonPostgresError)},
+	} {
+		r := newReporting(t)
+		r.history.Err = tc.err
 
-	if out := r.handler(context.Background(), r.report(t, nil)); out != domain.RetryPostgres {
-		t.Errorf("outcome %+v, want retry(postgres)", out)
+		if out := r.handler(context.Background(), r.report(t, nil)); out != tc.want {
+			t.Errorf("%v: outcome %+v, want %+v", tc.err, out, tc.want)
+		}
+		if lines := r.lines(t, "postgres failed"); len(lines) != 1 || !has(lines[0], map[string]any{"level": "ERROR", "error": tc.err.Error()}) {
+			t.Errorf("%v: log %s, want one postgres failed error carrying the error", tc.err, r.logs)
+		}
 	}
 }

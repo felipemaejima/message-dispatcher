@@ -332,25 +332,33 @@ func TestSystemPublishingAnEventWhileTheBrokerRefusesALotHasItRequeuedWithoutFlo
 	}
 }
 
-func TestSystemPublishingAnEventWhilePostgresFailsHasItRetriedForPostgres(t *testing.T) {
-	for _, step := range []string{"save", "publication", "flow runs"} {
-		x := newExpansion(t)
-		x.flow(t, "receipts", "welcome", "staff")
-		switch step {
-		case "save":
-			x.registry.Err = errors.New("connection reset")
-		case "publication":
-			x.history.Err = errors.New("connection reset")
-		case "flow runs":
-			x.Events.history = &failingRecord{History: x.history, fail: 2}
-		}
+func TestSystemPublishingAnEventWhilePostgresFailsHasItRetriedForPostgresOrDeadLetteredWhenTheDataIsRefused(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want domain.Outcome
+	}{
+		{outage, domain.RetryPostgres},
+		{dataError, domain.DeadLetter(domain.ReasonPostgresError)},
+	} {
+		for _, step := range []string{"save", "publication", "flow runs"} {
+			x := newExpansion(t)
+			x.flow(t, "receipts", "welcome", "staff")
+			switch step {
+			case "save":
+				x.registry.Err = tc.err
+			case "publication":
+				x.history.Err = tc.err
+			case "flow runs":
+				x.Events.history = &failingRecord{History: x.history, fail: 2, err: tc.err}
+			}
 
-		out := x.handle(t, orderPaid(t, func(m map[string]any) {
-			m["to"] = []any{map[string]any{"external_id": "u9", "addresses": map[string]any{"email": "a@x.com"}, "save": true}}
-		}))
+			out := x.handle(t, orderPaid(t, func(m map[string]any) {
+				m["to"] = []any{map[string]any{"external_id": "u9", "addresses": map[string]any{"email": "a@x.com"}, "save": true}}
+			}))
 
-		if out != domain.RetryPostgres || len(x.history.FlowRuns) != 0 {
-			t.Errorf("%s: outcome %+v with %d flow runs, want retry(postgres) with none", step, out, len(x.history.FlowRuns))
+			if out != tc.want || len(x.history.FlowRuns) != 0 {
+				t.Errorf("%s, %v: outcome %+v with %d flow runs, want %+v with none", step, tc.err, out, len(x.history.FlowRuns), tc.want)
+			}
 		}
 	}
 }

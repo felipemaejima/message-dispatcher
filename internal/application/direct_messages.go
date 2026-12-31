@@ -567,11 +567,15 @@ func deadLetter(log *slog.Logger, reason domain.Reason) domain.Outcome {
 	return domain.DeadLetter(reason)
 }
 
-// failed is a Postgres failure: the Publication goes back to the queue, and
-// the consumer pauses until Postgres answers.
+// failed is a Postgres failure: a transient one sends the message back to the
+// queue and pauses the consumer until Postgres answers; any other, which every
+// redelivery would meet again, dead-letters it as postgres_error.
 func failed(log *slog.Logger, err error) domain.Outcome {
 	log.Error("postgres failed", "error", err)
-	return domain.RetryPostgres
+	if errors.Is(err, ports.ErrPostgresTransient) {
+		return domain.RetryPostgres
+	}
+	return domain.DeadLetter(domain.ReasonPostgresError)
 }
 
 // logAttrs is the project and publication_id of m that came, as log attributes.
