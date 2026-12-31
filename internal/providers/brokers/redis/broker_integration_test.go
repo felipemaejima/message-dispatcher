@@ -589,13 +589,13 @@ func readAsCrashed(t *testing.T, client *goredis.Client, stream string) string {
 
 func TestWorkerGetsTheMessageAReplicaThatCrashedHadInHandOnceClaimMinIdlePasses(t *testing.T) {
 	client, queue := redisOn(t)
-	const claimMinIdle = 500 * time.Millisecond
+	const claimMinIdle = 450 * time.Millisecond // not a multiple of the read's block
 	b := dialOn(t, queue, claimMinIdle, HeartbeatInterval)
 	if err := b.Publish(context.Background(), domain.QueueDefault, []byte(`{"orphan":true}`)); err != nil {
 		t.Fatal(err)
 	}
+	crashed := time.Now() // before the read: Redis counts the idle time from inside it
 	readAsCrashed(t, client, queue)
-	crashed := time.Now()
 	handled := make(chan time.Time, 1)
 	stop := consuming(t, b, func(_ context.Context, body []byte) domain.Outcome {
 		if string(body) == `{"orphan":true}` {

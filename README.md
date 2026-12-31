@@ -932,6 +932,7 @@ O worker trata cada Publication assim:
 | `invalid` | a validação do envelope falhou |
 | `unknown_project` | o `project` não existe |
 | `out_of_window` | `occurred_at` fora de `agora − HISTORY_RETENTION_DAYS` até `agora + 7 dias` |
+| `delivery_limit` | só no Redis: entregue mais de 20 vezes por quedas do worker (o poison); nunca grava em `rejected_publications` |
 
 Antes da dead-letter, o worker grava a recusa em `rejected_publications` se o `project` do
 corpo existe, para quem publicou ver por quê: o `id` (se veio), o `reason` e, em `invalid`, os
