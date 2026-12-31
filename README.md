@@ -5,7 +5,7 @@ Um **processador de filas extensível** escrito em Go para despachar mensagens p
 A ideia central do projeto é a **plugabilidade**: tanto o broker de filas quanto os serviços de disparo são implementações intercambiáveis. Novos brokers (Kafka, SQS, etc.) e novos serviços de disparo (WhatsApp, SMS, Slack, etc.) podem ser adicionados sem alterar o núcleo da aplicação.
 
 Atualmente implementados:
-- **Broker (Publisher e Consumer):** RabbitMQ; Redis Streams só com o Publisher por enquanto (o `work` ainda não sobe com ele, ver [Escolha do broker](#escolha-do-broker))
+- **Broker (Publisher e Consumer):** RabbitMQ e Redis Streams (ver [Escolha do broker](#escolha-do-broker))
 - **Notifier (Provider de disparo):** Resend (e-mail) e `fake` (sem rede, para dev e benchmark)
 
 ---
@@ -100,11 +100,12 @@ message-dispatcher/
 │       ├── http/                           # A API (Gin), subcomando serve
 │       ├── telemetry/                      # Porta interna de serve e work: /metrics e /health
 │       ├── brokers/
+│       │   ├── metrics/                    # As métricas do Consumer, as mesmas nos dois brokers
 │       │   ├── rabbitmq/
 │       │   │   ├── broker.go               # Publisher e Consumer RabbitMQ, e a topologia (fila e .dead)
 │       │   │   └── broker_integration_test.go
 │       │   └── redis/
-│       │       ├── broker.go               # Publisher Redis Streams, e a topologia (os dois streams e o grupo)
+│       │       ├── broker.go               # Publisher e Consumer Redis Streams, a topologia (os dois streams e o grupo) e o mover do atraso
 │       │       └── broker_integration_test.go
 │       ├── notifiers/
 │       │   ├── fake/
@@ -151,7 +152,7 @@ message-dispatcher/
 |---|---|
 | [Go](https://golang.org) | Linguagem principal |
 | [RabbitMQ (amqp091-go)](https://github.com/rabbitmq/amqp091-go) | Broker (Publisher e Consumer) |
-| [Redis Streams (go-redis)](https://github.com/redis/go-redis) | Broker alternativo (por enquanto, só o Publisher) |
+| [Redis Streams (go-redis)](https://github.com/redis/go-redis) | Broker alternativo (Publisher e Consumer) |
 | [Resend](https://resend.com/docs/api-reference/emails/send-email) | Provider de e-mail, pela API HTTP com `net/http` |
 | [pgx](https://github.com/jackc/pgx), [goose](https://github.com/pressly/goose) e [sqlc](https://sqlc.dev) | Driver e pool do Postgres, migrations e queries tipadas |
 | [Gin](https://github.com/gin-gonic/gin) | API HTTP |
@@ -219,16 +220,24 @@ Cada broker mora num arquivo Compose próprio, e só o do escolhido é lido:
   RabbitMQ; com `rabbitmq`, o inverso. O `make up` usa `app` nas duas.
 - O arquivo do broker fixa o `BROKER` de `api` e `worker`: o binário nunca roda com um broker
   diferente do serviço que subiu.
-- **Hoje, com `BROKER=redis`, só o `serve` funciona**: ele declara a topologia e publica no
-  Redis, mas o `work` recusa subir (`the Redis Consumer does not exist yet`), porque o
-  `Consumer` Redis ainda não existe ([spec](docs/specs/redis-broker.md)). Por isso o
-  `make up` com `BROKER=redis` não fica `healthy`.
 - No Redis, cada fila é um stream: `MESSAGES_QUEUE` e `<MESSAGES_QUEUE>.bulk`, cada um com o
   consumer group `dispatcher`, que `serve` e `work` criam ao subir (a partir do ID `0`, então
   o que foi publicado antes também é lido). O publish é um `XADD … NOMKSTREAM`: com
   `appendfsync always`, o Redis só responde depois do fsync, e um stream que não existe é erro.
+- No Redis, o `work` lê os dois streams com `XREADGROUP`, como consumer de nome igual ao
+  hostname (no Compose, o id do container), até 400 handlers por stream. O `ack` apaga a
+  entrada (`XACKDEL`), então o stream só guarda o que não foi lido ou está em mãos, e quem
+  publica direto não precisa de trim. A mensagem devolvida (retry, adiamento, pane de
+  Postgres, sobra do SIGTERM) vai para o sorted set `<stream>.delayed`
+  (`<MESSAGES_QUEUE>.delayed` ou `<MESSAGES_QUEUE>.bulk.delayed`), com o horário da volta, e
+  cada `work` a devolve ao stream de origem a cada 1 s, também durante a pausa. A dead-letter
+  é o stream `<MESSAGES_QUEUE>.dead`, com os campos `body` e `reason`. Na saída limpa, o `work`
+  sai do grupo (`XGROUP DELCONSUMER`). Um erro do Redis na leitura ou num desfecho faz o
+  `work` sair com 1, e o Compose o sobe de novo.
+- **Até o reclaim chegar** ([spec](docs/specs/redis-broker.md#reclaim-e-poison)), uma réplica
+  que cai com mensagens em mãos as deixa presas no PEL do grupo: nada as entrega de novo.
 
-O `serve` e o `work` declaram a topologia ao subir: a fila `MESSAGES_QUEUE`, a
+No RabbitMQ, o `serve` e o `work` declaram a topologia ao subir: a fila `MESSAGES_QUEUE`, a
 `<MESSAGES_QUEUE>.bulk`, com os mesmos argumentos, e a `<MESSAGES_QUEUE>.dead`, a dead-letter
 das duas, todas quorum queues. O `work` cria antes as partições do histórico e fica aguardando
 mensagens nas duas filas. Para publicar, veja [Events](#events) e [Direct messages](#direct-messages). `make logs`
@@ -249,6 +258,21 @@ O binário tem um subcomando por papel (`dispatcher serve`, `dispatcher work`,
 obrigatória, o boot falha listando todas. O log sai em JSON no stdout (`slog`), sem o corpo da mensagem (ver [Logs](#logs)).
 No SIGTERM, o `work` para de consumir, termina as chamadas ao Provider em andamento, grava o
 desfecho e sai dentro dos 30 s do Compose (ver [Direct messages](#direct-messages)).
+
+#### O que muda entre os brokers
+
+- **Durabilidade**: com `appendfsync always`, o `XADD` só responde depois do fsync, como o
+  confirm da quorum queue. A replicação do Redis é assíncrona e fica fora do v2.
+- **Backlog em memória**: o Redis guarda na RAM todo stream e sorted set, e o AOF é uma cópia
+  em disco. Com `noeviction` e sem `maxmemory`, o backlog cresce até a memória do host. O
+  `data` repetido em cada lote de um Group de 1M, que pode dar cerca de 1 GB, vai inteiro para
+  a RAM.
+- **Atraso**: todo `nack` espera 2 min nos dois brokers, e o retry de uma Delivery espera
+  2, 4, …, 14 min nos dois. No RabbitMQ, um adiamento depois de retries espera pelo
+  `delivery-count` da mensagem; no Redis, que não tem esse contador, não espera mais que 2 min.
+- **Crash**: o RabbitMQ devolve a mensagem quando a conexão fecha. O Redis a devolve em cerca
+  de 60 s, pelo reclaim (ainda não implementado: ver acima).
+- **Poison**: o RabbitMQ conta retries e quedas no `delivery-count`. O Redis conta só quedas.
 
 ### Instance key
 
@@ -879,7 +903,7 @@ O worker trata cada Publication assim:
 
 1. valida o envelope; depois confere o Project (o encontrado fica em memória, porque Project
    não é apagado) e a janela de `occurred_at`. Recusada, a mensagem vai para
-   `<MESSAGES_QUEUE>.dead` com o header `x-dispatcher-reason`, num log `warn` com o `reason` e,
+   `<MESSAGES_QUEUE>.dead` com o header `x-dispatcher-reason` (no Redis, o campo `reason`), num log `warn` com o `reason` e,
    quando vieram, `project` e `publication_id`;
 2. para cada Recipient × Channel de `content`, uma **Delivery**, com id derivado (UUID v5) de
    `project`, `id`, Recipient e Channel: republicar a mesma Publication (mesmo `project`, `id`
@@ -1132,9 +1156,11 @@ Os valores de `status`, `reason` e `result` são os do histórico, nunca o texto
 - **`outcome`**: o desfecho que o worker aplicou ao broker. `ack`; `retry` (uma Delivery foi
   para `retrying`); `deferred` (adiada pelo rate limit do Channel, sem linha no histórico);
   `requeued` (pane de Postgres, sobra do SIGTERM, ou dead-letter cujo publish na `.dead` falhou
-  e voltou para a fila); `dead_letter`. O settle que o canal já fechado recusa não conta.
+  e voltou para a fila); `dead_letter`. O settle que o canal já fechado recusa não conta; no
+  Redis, conta depois do `EXEC`, e um desfecho cujo `EXEC` falha não conta (o `work` sai).
 - **`reason`**: uma unidade por dead-letter aplicada (publish na `.dead` confirmado e `ack` na
-  original), com o `x-dispatcher-reason` de [Direct messages](#direct-messages), inclusive
+  original; no Redis, o `XADD` na `.dead` e o `XACKDEL` num `EXEC`), com o
+  `x-dispatcher-reason` de [Direct messages](#direct-messages) (no Redis, o campo `reason`), inclusive
   `malformed` e `too_large`, que não ganham linha em `GET /v1/rejected-publications`.
 - **`queue`**: a fila de onde a mensagem veio, `default` (`MESSAGES_QUEUE`) ou `bulk`.
 - **`route`**: o template da rota (`/v1/publications/:id`), nunca o caminho com os valores; uma
@@ -1143,7 +1169,7 @@ Os valores de `status`, `reason` e `result` são os do histórico, nunca o texto
 
 #### Backlog e poison
 
-A profundidade das filas e o poison vêm do próprio RabbitMQ, pelo plugin `rabbitmq_prometheus`
+No Redis, ver [abaixo](#backlog-no-redis). A profundidade das filas e o poison vêm do próprio RabbitMQ, pelo plugin `rabbitmq_prometheus`
 da imagem oficial, na porta 15692 (não publicada: o Prometheus a alcança pela rede do Compose,
 em `rabbitmq:15692`). Conferido no RabbitMQ 4.3:
 
@@ -1162,6 +1188,25 @@ em `rabbitmq:15692`). Conferido no RabbitMQ 4.3:
 ```bash
 docker run --rm --network <projeto>_default curlimages/curl -s rabbitmq:15692/metrics
 docker run --rm --network <projeto>_default curlimages/curl -s "rabbitmq:15692/metrics/detailed?family=queue_coarse_metrics"
+```
+
+##### Backlog no Redis
+
+O Redis não tem exporter no Compose (o Prometheus implantado está fora do v2). O
+[`redis_exporter`](https://github.com/oliver006/redis_exporter), com
+`--check-streams=messages,messages.bulk`, expõe o tamanho e o `lag` de cada stream. À mão:
+
+- **Backlog**: `XINFO GROUPS <stream>`, com o `lag` (ainda não lido) e o `pending` (em mãos),
+  e `ZCARD <stream>.delayed`, as mensagens esperando o atraso;
+- **Dead-letter**: `XLEN messages.dead`, inspecionada com `XRANGE` (cada entrada traz `body` e
+  `reason`) e apagada com `XDEL`. A dead-letter feita pelo worker conta em
+  `dispatcher_rejected_publications_total`.
+
+```bash
+docker compose exec redis redis-cli XINFO GROUPS messages
+docker compose exec redis redis-cli ZCARD messages.delayed
+docker compose exec redis redis-cli XRANGE messages.dead - + COUNT 10
+docker compose exec redis redis-cli XDEL messages.dead <id>
 ```
 
 ### Em produção
@@ -1414,11 +1459,10 @@ Crie uma pasta em `internal/providers/notifiers/<nome>/` implementando a interfa
 
 ### Novo broker de filas
 
-Crie uma pasta em `internal/providers/brokers/<nome>/` implementando as interfaces `ports/publisher.go` e `ports/consumer.go`. Exemplos de brokers que podem ser adicionados:
+Crie uma pasta em `internal/providers/brokers/<nome>/` implementando as interfaces `ports/publisher.go` e `ports/consumer.go`, com as métricas de `brokers/metrics`, e ligue-a nos `switch` do `cmd/main.go`. Exemplos de brokers que podem ser adicionados:
 
 - Apache Kafka
 - AWS SQS
-- Redis Streams
 - Google Pub/Sub
 
 ---
@@ -1439,7 +1483,7 @@ Crie uma pasta em `internal/providers/brokers/<nome>/` implementando as interfac
 | `DATABASE_URL` | Montada pelo `compose.yml` (`postgres://app:<senha>@postgres:5432/app`), sem sobrescrita: o Postgres é sempre o interno. Não vai no `.env`. Obrigatória no `migrate`, no `serve`, no `work`, no `instance-key` e no `rotate-credentials` fora do Compose |
 | `RABBITMQ_BROKER_URL` | Opcional: sobrescreve a URL do RabbitMQ que o `compose.rabbitmq.yml` monta (`amqp://app:<senha>@rabbitmq:5672/`). Obrigatória no `serve` e no `work` com `BROKER=rabbitmq` fora do Compose |
 | `REDIS_URL` | Opcional: sobrescreve a URL do Redis que o `compose.redis.yml` monta (`redis://:<senha>@redis:6379/0`), em `redis://` ou `rediss://`. Obrigatória no `serve` e no `work` com `BROKER=redis` fora do Compose |
-| `MESSAGES_QUEUE` | Nome da fila em que o `serve` publica e que o `work` consome (padrão `messages`); dele derivam a `<MESSAGES_QUEUE>.bulk`, que o `work` também consome, e a dead-letter das duas, `<MESSAGES_QUEUE>.dead` |
+| `MESSAGES_QUEUE` | Nome da fila em que o `serve` publica e que o `work` consome (padrão `messages`); dele derivam a `<MESSAGES_QUEUE>.bulk`, que o `work` também consome, e a dead-letter das duas, `<MESSAGES_QUEUE>.dead`; no Redis, também os sorted sets do atraso, `<MESSAGES_QUEUE>.delayed` e `<MESSAGES_QUEUE>.bulk.delayed` |
 | `HISTORY_RETENTION_DAYS` | Dias de histórico, só no `work`: inteiro ≥ 1, padrão `30`; vazia vale o padrão, e um valor inválido faz o `work` não subir. O `work` apaga a cada hora o que passou dela; disco em [Direct messages](#direct-messages) |
 | `TELEMETRY_ADDR` | Endereço da porta interna de `/metrics` e `/health` no `serve` e no `work` (padrão `127.0.0.1:9090` no binário, `:9090` no `compose.yml`). O `compose.yml` nunca a publica; o `healthcheck` lê só ela |
 | `LOG_LEVEL` | Nível do log: `debug`, `info`, `warn` ou `error` (padrão `info`) |

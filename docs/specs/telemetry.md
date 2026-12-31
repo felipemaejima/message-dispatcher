@@ -127,7 +127,7 @@ Medidas no adapter Postgres do port `History` de [`direct-message`](direct-messa
 
 ### `Consumer`
 
-Medidas no adapter RabbitMQ, **depois que o desfecho é aplicado** ao broker.
+Medidas no adapter RabbitMQ, **depois que o desfecho é aplicado** ao broker, e no adapter Redis, depois do `EXEC` ([`redis-broker`](redis-broker.md#telemetria)).
 
 - **`consumer_outcomes_total`**, com o `outcome` da tabela de [`delivery-guarantees`](delivery-guarantees.md#port-consumer):
 
@@ -269,7 +269,7 @@ Sem mudança no `GLOSSARY.md`, nos ADRs, no `payload.json` nem no OpenAPI: não 
 | O quê | Spec dona |
 |---|---|
 | `dispatcher_delivery_reports_total` (`project`, `channel`, `provider`, `type`, `result`) e o log da rota de webhook | `delivery-reports` |
-| Métricas do adapter Redis Streams (a dead-letter que ele mesmo faz conta direto em `rejected_publications_total`, inclusive o poison) e o `redis_exporter` | `redis-broker` |
+| O poison do adapter Redis Streams, contado direto em `rejected_publications_total` com `delivery_limit` | `redis-broker` |
 | Cenários, coleta e relatório do benchmark | [`benchmark`](benchmark.md) |
 
 Fora do v2: tracing distribuído (OTel, com o `traceparent` num header do broker, fora do payload), Prometheus, Grafana e Loki implantados, alertas, liveness separada e métricas de backlog dentro do app.

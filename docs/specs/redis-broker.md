@@ -32,6 +32,14 @@ O épico começa depois do épico de `flows`, porque o adapter já nasce com as 
 **Desvio do ticket 1: a rodada `BROKER=redis` do job `integration` entra no ticket 2.** O CI roda em todo PR, e no ticket 1 o `work` ainda não sobe com `BROKER=redis`, então o `make up --wait` daquela rodada falharia. No ticket 1, o job `integration` segue só com o RabbitMQ, e o `make test-integration` já passa a `REDIS_URL` com `BROKER=redis`. O teste de integração do `Publisher` pula sem `REDIS_URL` e se prova localmente com o serviço `redis` sozinho (`docker compose … up -d redis`, e o `go test` do pacote com a `REDIS_URL` na rede do Compose).
 
 **Desvio do ticket 1: o `make bench` recusa `BROKER=redis`.** Ele empilha os arquivos do broker pelo `BROKER`, como o `make up`, mas o overlay de bench, a pré-carga e as amostras falam com o RabbitMQ, e sem o `Consumer` Redis nada drena. Então, com `BROKER=redis`, o `bench/run.sh` sai com 2 antes de subir o projeto, até o [S1 no Redis](#para-o-s1-no-redis) de `benchmark`.
+
+**Ticket 2, como foi feito:**
+- **O mover sobe com o `work`, ao lado do `Consume`.** O `Consume` retorna na pausa, e o mover precisa seguir rodando nela, então ele não mora dentro do `Consume`: o `MoveDelayed(ctx)` do tipo concreto, fora do port, roda até o `ctx` do `work` acabar (o SIGTERM), e o `cmd/main.go` o inicia no `switch` do broker, só com `BROKER=redis`. O `serve` não o roda.
+- **As duas métricas do `Consumer` moram num pacote dos brokers**, `internal/providers/brokers/metrics`, que os dois adapters importam: o mesmo nome registrado duas vezes derrubaria o processo no boot, e o binário liga os dois adapters.
+- **A leitura em curso não é abandonada.** O `XREADGROUP` roda num contexto que o SIGTERM e a pausa não cancelam, e toda entrada que ele devolve ganha um desfecho, a `requeue` da sobra se o handler já recebe o contexto cancelado. Por isso a parada espera até o fim do `BLOCK` de 5 s, dentro dos 30 s do `stop_grace_period` do `worker`. Os desfechos e o `XGROUP DELCONSUMER` também rodam fora do contexto cancelado, com 5 s de prazo, como a dead-letter do RabbitMQ.
+- **O `XACKDEL` leva o modo `KEEPREF`**, o padrão do Redis, porque o go-redis pede o modo explícito. Com um consumer group só, os modos dão no mesmo.
+- **A pausa não apaga o consumer**: o `XGROUP DELCONSUMER` roda só quando o `Consume` retorna nil, como diz [Pausa e SIGTERM](#pausa-e-sigterm). Na pausa, o mesmo `work` volta a ler com o mesmo nome.
+
 3. **Reclaim e poison**, bloqueado pelo 2: o heartbeat das mensagens em mãos, o `CLAIM` na leitura, o limite de entregas e o motivo `delivery_limit`.
 
 Entre o 2 e o 3, uma réplica que cai deixa as mensagens que tinha em mãos presas no PEL. Isso só acontece na branch de integração `spec/redis-broker`, que entra na `main` inteira. Cada ticket atualiza as docs que muda (ver [Docs que mudam junto](#docs-que-mudam-junto)).
@@ -207,7 +215,7 @@ O ticket 3 reconfere o contador do `CLAIM` no go-redis (`XMessage.DeliveredCount
 
 ## CI
 
-- **Job `integration`**: roda duas vezes o `make up` e o `make test-integration`, uma com `BROKER=rabbitmq` e outra com `BROKER=redis`. Os testes de integração de cada adapter pulam sem a URL do seu broker (`RABBITMQ_BROKER_URL`, `REDIS_URL`), como o do Resend sem `RESEND_API_KEY`, e o job passa a URL de cada rodada. Os testes ponta a ponta rodam nas duas (a Direct message de `direct-message`, o Event de `flows` e o webhook de `delivery-reports`). Assim, a troca no `cmd/main.go` também tem teste.
+- **Job `integration`**: roda duas vezes o `make up` e o `make test-integration`, uma com `BROKER=rabbitmq` e outra com `BROKER=redis`, em sequência no mesmo job, com um `make down-v` entre as duas: o check exigido na `main` se chama `integration`, e uma matriz o trocaria por um nome por broker. Os testes de integração de cada adapter pulam sem a URL do seu broker (`RABBITMQ_BROKER_URL`, `REDIS_URL`), como o do Resend sem `RESEND_API_KEY`, e o job passa a URL de cada rodada. Os testes ponta a ponta rodam nas duas (a Direct message de `direct-message`, o Event de `flows` e o webhook de `delivery-reports`). Assim, a troca no `cmd/main.go` também tem teste.
 - O job `check` não muda.
 
 ## `.env.example`

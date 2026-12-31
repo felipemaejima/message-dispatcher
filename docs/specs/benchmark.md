@@ -248,7 +248,7 @@ Bloqueado pelo épico de `delivery-reports`. O gate não mede webhook, e o `fake
 
 ### S1 no Redis (ticket 8)
 
-Bloqueado pelo épico de `redis-broker`. O S1 com o broker trocado pela env var de `redis-broker`, com o perfil de referência, comparado ao S1 no RabbitMQ.
+Bloqueado pelo épico de `redis-broker`. O S1 com o broker trocado pela env var de `redis-broker`, como em [Para o S1 no Redis](redis-broker.md#para-o-s1-no-redis), com o perfil de referência, comparado ao S1 no RabbitMQ.
 - **Pré-carga**: o ticket começa pelo spike que confirma o `XADD` pelo `sendCommand` do módulo Redis do k6 ([Metodologia](https://github.com/felipemaejima/message-dispatcher/issues/7)). Se o `XADD` não funcionar, a pré-carga vai pela API com o `worker` em 0 réplicas, que publica pelo `Publisher` do broker configurado.
 - A profundidade vem de `XINFO GROUPS` (`lag`), por `docker compose exec`.
 
@@ -297,7 +297,6 @@ Sem mudança no `GLOSSARY.md`, nos ADRs, no `.env.example`, no `payload.json` ne
 |---|---|
 | O plano B do histórico, se o gate o acionar | issue aberta pelo ticket 2 |
 | A rota de webhook e a assinatura que o gerador do S10 usa | `delivery-reports` |
-| O `Consumer` Redis, sem o qual o bench no Redis não drena | `redis-broker` |
 
 Fora do v2: Prometheus e Grafana no bench, benchmark no CI, micro-benchmarks com `go test -bench` (só se um caso pedir) e o bench em Kubernetes.
 
