@@ -7,8 +7,6 @@ import (
 	"maps"
 	"slices"
 	"strconv"
-	"strings"
-	"time"
 	"uuid"
 
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
@@ -20,7 +18,7 @@ import (
 // the pipeline of a Publication (docs/specs/flows.md#worker-o-flow_batch).
 // Safe for concurrent use.
 type FlowBatches struct {
-	admission
+	*Admission
 	recipients ports.Recipients
 	flows      ports.Flows
 	templates  ports.Templates
@@ -30,10 +28,9 @@ type FlowBatches struct {
 	logger     *slog.Logger
 }
 
-func NewFlowBatches(history ports.History, projects ports.Projects, recipients ports.Recipients, flows ports.Flows, templates ports.Templates,
-	channels *ChannelCache, compiled *TemplateCache, notifiers map[string]ports.Notifier, retentionDays int, logger *slog.Logger) *FlowBatches {
-	return &FlowBatches{admission: admission{history: history, projects: projects, retention: time.Duration(retentionDays) * 24 * time.Hour,
-		known: map[string]bool{}}, recipients: recipients, flows: flows, templates: templates, channels: channels, compiled: compiled,
+func NewFlowBatches(admission *Admission, recipients ports.Recipients, flows ports.Flows, templates ports.Templates,
+	channels *ChannelCache, compiled *TemplateCache, notifiers map[string]ports.Notifier, logger *slog.Logger) *FlowBatches {
+	return &FlowBatches{Admission: admission, recipients: recipients, flows: flows, templates: templates, channels: channels, compiled: compiled,
 		notifiers: notifiers, logger: logger}
 }
 
@@ -118,12 +115,7 @@ func (h *FlowBatches) handle(ctx context.Context, b domain.FlowBatch, err error)
 			return failed(log, err)
 		}
 	}
-	var required []string // the data.* were met in the expansion
-	for _, path := range version.Required {
-		if strings.HasPrefix(path, "recipient.") {
-			required = append(required, path)
-		}
-	}
+	required := withPrefix(version.Required, "recipient.")                    // the data.* were met in the expansion
 	shared := domain.TemplateData(b.Data, domain.TemplateRecipient{})["data"] // converted once per lot, read only by the templates
 	for i, r := range b.Recipients {
 		reg, found := registered[r.ExternalID]

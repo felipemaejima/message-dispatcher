@@ -17,7 +17,7 @@ import (
 // its audience, then records the Flow runs (docs/specs/flows.md#ordem). Safe
 // for concurrent use.
 type Events struct {
-	admission
+	*Admission
 	recipients ports.Recipients
 	flows      ports.Flows
 	groups     ports.Groups
@@ -25,10 +25,9 @@ type Events struct {
 	logger     *slog.Logger
 }
 
-func NewEvents(history ports.History, projects ports.Projects, recipients ports.Recipients, flows ports.Flows, groups ports.Groups,
-	publisher ports.Publisher, retentionDays int, logger *slog.Logger) *Events {
-	return &Events{admission: admission{history: history, projects: projects, retention: time.Duration(retentionDays) * 24 * time.Hour,
-		known: map[string]bool{}}, recipients: recipients, flows: flows, groups: groups, publisher: publisher, logger: logger}
+func NewEvents(admission *Admission, recipients ports.Recipients, flows ports.Flows, groups ports.Groups,
+	publisher ports.Publisher, logger *slog.Logger) *Events {
+	return &Events{Admission: admission, recipients: recipients, flows: flows, groups: groups, publisher: publisher, logger: logger}
 }
 
 // publishTimeout bounds the broker's confirm of a lot.
@@ -84,7 +83,7 @@ func (h *Events) handle(ctx context.Context, e domain.Event, err error) domain.O
 		run := domain.FlowRun{ID: domain.FlowRunID(e.Project, e.ID, f.ID), OccurredAt: e.OccurredAt, Project: e.Project,
 			PublicationID: e.ID, Flow: f.FlowRef, Template: f.Template, At: at}
 		flog := log.With("flow_run_id", run.ID.String(), "flow", f.Key)
-		if missing := domain.MissingPaths(dataPaths(f.Required), map[string]any{"data": e.Data}); missing != nil {
+		if missing := domain.MissingPaths(withPrefix(f.Required, "data."), map[string]any{"data": e.Data}); missing != nil {
 			run.Status, run.Reason, run.Missing = domain.FlowRunBlocked, domain.FlowRunMissingData, missing
 			flog.Warn("flow blocked", "missing", missing)
 			runs = append(runs, run)
@@ -145,11 +144,12 @@ func (h *Events) emit(ctx, db context.Context, e domain.Event, f domain.Triggere
 	return count, err
 }
 
-// dataPaths is the paths of required into the data: recipient.* waits for each lot.
-func dataPaths(required []string) []string {
+// withPrefix is the paths of required that start with prefix, nil for none:
+// the expansion checks data.*, and each lot recipient.*.
+func withPrefix(required []string, prefix string) []string {
 	var out []string
 	for _, path := range required {
-		if strings.HasPrefix(path, "data.") {
+		if strings.HasPrefix(path, prefix) {
 			out = append(out, path)
 		}
 	}

@@ -57,8 +57,8 @@ func newExpansion(t *testing.T) *expansion {
 		t.Fatal(err)
 	}
 	logger := slog.New(slog.NewJSONHandler(x.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	x.Events = NewEvents(x.history, &portstest.Projects{Stored: []domain.Project{{Slug: "acme"}}}, x.registry, x.flows, x.groups,
-		x.publisher, 30, logger)
+	x.Events = NewEvents(NewAdmission(x.history, &portstest.Projects{Stored: []domain.Project{{Slug: "acme"}}}, 30), x.registry, x.flows, x.groups,
+		x.publisher, logger)
 	return x
 }
 
@@ -387,6 +387,18 @@ func TestWorkerTakesAFlowBatchOver1MiBAndDeadLettersAnEventOver1MiB(t *testing.T
 	}
 	if event != domain.DeadLetter(domain.ReasonTooLarge) || len(x.history.Rejected) != 0 {
 		t.Errorf("event over 1 MiB: outcome %+v, %d rejections, want dead_letter(too_large) without a row", event, len(x.history.Rejected))
+	}
+}
+
+func TestWorkerRecordsABodyOver1MiBOfAnUnknownTypeAsUnknownType(t *testing.T) {
+	w := newWorker()
+	handle := Handler(w.DirectMessages, newExpansion(t).Events, newLot(t).FlowBatches)
+	body := publish(t, func(m map[string]any) { m["type"], m["pad"] = "notice", strings.Repeat("x", domain.MaxPublicationSize) })
+
+	out := handle(context.Background(), body)
+
+	if r := w.history.Rejected; out != domain.DeadLetter(domain.ReasonUnknownType) || len(r) != 1 || r[0].Project != "acme" || r[0].Reason != domain.ReasonUnknownType {
+		t.Errorf("outcome %+v, rejections %+v, want dead_letter(unknown_type) with acme's row", out, r)
 	}
 }
 

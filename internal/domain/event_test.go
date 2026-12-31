@@ -146,6 +146,47 @@ func TestWorkerCapsAt1MiBOnlyThePublicationsOfTheContractAndTakesALargerFlowBatc
 	}
 }
 
+func TestWorkerDeadLettersAnEventOver1MiBWithoutDecodingItWhole(t *testing.T) {
+	small := make([]any, MaxPublicationSize/2) // over 1 MiB of small values: decoding them whole costs one allocation each
+	for i := range small {
+		small[i] = 1
+	}
+	body := event(t, func(m map[string]any) { m["data"] = map[string]any{"pad": small} })
+
+	allocs := testing.AllocsPerRun(5, func() {
+		var r *Rejection
+		if _, err := ParsePublication(body); !errors.As(err, &r) || r.Reason != ReasonTooLarge {
+			t.Fatalf("got %v, want too_large", err)
+		}
+	})
+
+	if allocs > 1000 {
+		t.Errorf("%.0f allocations for %d values, want the type read without the rest", allocs, len(small))
+	}
+}
+
+func TestWorkerReadsTheTypeOfABodyOver1MiBAsTheFullReadDoes(t *testing.T) {
+	pad := `"` + strings.Repeat("x", MaxPublicationSize) + `"`
+	envelope := `"version":2,"project":"acme","id":"0f8e2a4c-1b3d-4e5f-8a9b-0c1d2e3f4a5b","occurred_at":"2026-12-27T14:03:00Z","pad":` + pad
+	for name, c := range map[string]struct {
+		body string
+		want Reason
+	}{
+		"escaped type":           {`{"type":"\u0065vent",` + envelope + `}`, ReasonTooLarge},
+		"last of repeated types": {`{"type":"flow_batch",` + envelope + `,"type":"direct_message"}`, ReasonTooLarge},
+		"capitalised key":        {`{"Type":"event",` + envelope + `}`, ReasonUnknownType},
+		"numeric type":           {`{"type":1,` + envelope + `}`, ReasonUnknownType},
+		"unknown type":           {`{"type":"notice",` + envelope + `}`, ReasonUnknownType},
+		"trailing data":          {`{"type":"event",` + envelope + `} {}`, ReasonMalformed},
+	} {
+		_, err := ParsePublication([]byte(c.body))
+		var r *Rejection
+		if !errors.As(err, &r) || r.Reason != c.want {
+			t.Errorf("%s: got %v, want %s", name, err, c.want)
+		}
+	}
+}
+
 func TestFlowBatchTheExpansionEmitsReadsBackAsItWasMade(t *testing.T) {
 	b := FlowBatch{
 		Envelope: Envelope{Project: "acme", ID: uuid.MustParse("0f8e2a4c-1b3d-4e5f-8a9b-0c1d2e3f4a5b"),

@@ -126,14 +126,7 @@ func (b FlowBatch) Encode() []byte {
 // ParseFlowBatch reads a FlowBatch off the queue and validates its structure,
 // the Recipients by the rules of the Direct message's to.
 func ParseFlowBatch(body []byte) (FlowBatch, error) {
-	p, err := parseBody(body, TypeFlowBatch)
-	switch p := p.(type) {
-	case FlowBatch:
-		return p, err
-	case Envelope:
-		return FlowBatch{Envelope: p}, err
-	}
-	return FlowBatch{}, err
+	return parseAs(body, TypeFlowBatch, func(e Envelope) FlowBatch { return FlowBatch{Envelope: e} })
 }
 
 // TriggeredFlow is a Flow an Event triggers, as its expansion reads it: the
