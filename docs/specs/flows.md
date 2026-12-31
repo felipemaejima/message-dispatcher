@@ -27,7 +27,7 @@ Termos em [`GLOSSARY.md`](../../GLOSSARY.md) (**Event**, **Flow**, **Flow run**,
 
 O épico começa depois dos épicos de `recipients-groups` e `templates`. São quatro tickets:
 
-1. **Flows**: a migration `<n>_flows.sql`, as cinco rotas de Flow, o 409 `in-use` ao apagar um Template ou um Group citado, as linhas de auditoria e a parte do OpenAPI, do `problems.md` e do README que cabe a elas.
+1. **Flows**: a migration `008_flows.sql`, as cinco rotas de Flow, o 409 `in-use` ao apagar um Template ou um Group citado, as linhas de auditoria e a parte do OpenAPI, do `problems.md` e do README que cabe a elas.
 2. **Fila `bulk`**: a topologia com duas filas, o `Consumer` nas duas, a fila de destino no `Publisher` e o rótulo `queue` nas métricas.
 3. **Event e expansão**, bloqueado pelo 1 e pelo 2: o envelope `event`, `POST /v1/events` com `Idempotency-Key`, o teto no `data`, o handler da expansão, a tabela de Flow runs, a métrica `dispatcher_flow_runs_total` e os Flow runs na consulta.
 4. **`flow_batch`**, bloqueado pelo 3: o handler do lote, as colunas de Flow e Template em `deliveries`, o filtro `flow` e o teste ponta a ponta.
@@ -104,7 +104,7 @@ O `PATCH` vale para as expansões seguintes. Um lote já emitido segue com a ver
 - A extensão **`flows`** lista as `key` desses Flows, em ordem asc. Nada é gravado.
 - **Sem corrida**:
   - o `POST` e o `PATCH` de Flow leem o Template com `FOR KEY SHARE`, e o `DELETE` de Template já o lê com `FOR UPDATE`. Os dois se excluem, e um Flow nunca cita um Template apagado;
-  - o Group é protegido pela FK de `flow_groups` com `ON DELETE RESTRICT`: um `DELETE` de Group que perde a corrida para um `POST` de Flow falha na FK, e o adapter o devolve como o mesmo 409.
+  - o `POST` e o `PATCH` de Flow leem os Groups com `FOR KEY SHARE`, e o `DELETE` de Group confere os Flows que o citam na própria transação. O Group é protegido pela FK de `flow_groups` com `ON DELETE RESTRICT`: um `DELETE` de Group que perde a corrida para um `POST` de Flow falha na FK, e o adapter refaz a transação, cuja conferência agora vê o Flow e devolve o mesmo 409. A conferência antes do `DELETE` poupa a cascata dos membros, que viria antes da FK.
 
 ### Rotas
 
@@ -120,13 +120,13 @@ Todas sob `/v1`, com as regras gerais de [`foundation`](foundation.md#api-regras
 
 | Caso | Status | `type` |
 |---|---|---|
-| forma; `key`, `event` ou `key` de Group fora da regra; `groups` repetido; campo desconhecido | 400 | `validation` |
+| forma; `key` ou `event` fora da regra (`pattern`), `template` ausente na criação (`required`), `key` de Group fora da regra (`groups[i]` `pattern`) ou repetida (`groups[i]` `unique`); campo desconhecido | 400 | `validation` |
 | chave `publish` | 403 | `forbidden` |
 | Flow inexistente no Project | 404 | `not-found` |
 | `key` já existe no Project | 409 | `already-exists` |
 | Template ou Group citado por Flow, no `DELETE` deles | 409 | `in-use` |
 | body acima de 1 MiB | 413 | `payload-too-large` |
-| Template inexistente ou apagado (`field` `template`); Group inexistente (`field` `groups[i]`) | 422 | `invalid-configuration` |
+| Template inexistente ou apagado (`field` `template`), inclusive uma `key` fora da regra de slug, que não chega ao Postgres; Group inexistente (`field` `groups[i]`); `rule` `unknown`, os dois juntos | 422 | `invalid-configuration` |
 
 ## Fila `bulk`
 
@@ -339,7 +339,7 @@ Em `internal/ports`, implementados em `internal/providers/postgres/`, com os fak
 - **`Recipients`**: a leitura de vários `external_id` passa a devolver também os `attributes`.
 - **`History`**: Flow runs no `Record`, e o `name` na Publication.
 
-### Migration `<n>_flows.sql` (ticket 1)
+### Migration `008_flows.sql` (ticket 1)
 
 - `flows`: `id` bigint identity PK, `project` (FK para `projects`), `key` text `COLLATE "C"` com `check` do formato, `event` text com `check` do formato, `template_id` (FK para `templates`), `created_at` e `updated_at`. Único (`project`, `key`), e índice (`project`, `event`) para o passo 4 da expansão.
 - `flow_groups`: `flow_id` (FK para `flows`, `ON DELETE CASCADE`), `project`, `group_key` (`COLLATE "C"`), PK (`flow_id`, `group_key`), FK (`project`, `group_key`) para `groups` com `ON DELETE RESTRICT`, e índice (`project`, `group_key`) para a recusa.
