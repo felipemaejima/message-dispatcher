@@ -179,13 +179,13 @@ Toda rejeição dos passos 1 a 3 passa antes pelo registro em `rejected_publicat
    - **4a. `save`**: se a Publication ainda não tem nenhuma Delivery gravada, os Recipients do `to` com `save` vão para o cadastro num upsert só (ver [`recipients-groups`](recipients-groups.md#worker-a-direct-message-com-o-cadastro)). Com Delivery já gravada, o passo é pulado. O passo 1 já recusa um número de `attributes` acima do [teto](recipients-groups.md#teto-dos-números). Um resultado de merge acima do [teto de elementos](templates.md#teto-de-elementos) desfaz o `save` e rejeita a Publication como no passo 1, com o `field` `to[i].attributes` do Recipient, mais o caminho da violação (`to[2].attributes.tags`); uma recusa do jsonb que ainda escapasse rejeita a Publication como no passo 1 (`dead_letter(invalid)`, com o registro), e uma pane de Postgres devolve `retry(postgres)`.
 5. **Channels**: o cache resolve os nomes das chaves de `content` numa query só para os que faltam.
    - **5a. Recipients**: uma query lê do cadastro os Addresses dos `external_id` do `to` sem Address inline no rótulo de algum Channel resolvido no passo 5. Se todos têm, não há query.
-6. **Primeiro toque**, por Recipient × Channel, para cada Delivery ainda não final. O Recipient e o seu Address seguem a [tabela de `recipients-groups`](recipients-groups.md#worker-a-direct-message-com-o-cadastro): o Address inline no rótulo do Channel, senão o cadastrado nesse rótulo, senão `skipped` com `missing_address` ou `recipient_not_found`. As demais linhas:
+6. **Primeiro toque**, por Recipient × Channel, para cada Delivery ainda não final. O Recipient e o seu Address seguem a [tabela de `recipients-groups`](recipients-groups.md#worker-a-direct-message-com-o-cadastro): o Address inline no rótulo do Channel, senão o cadastrado nesse rótulo, senão `skipped` com `missing_address` ou `recipient_not_found`. O `missing_address` vale só quando o Provider do Channel exige o Address: com `AddressOptional` declarado ([`channels`](channels.md#fields-o-que-o-provider-declara)), a Delivery segue com o Address vazio e a coluna `address` nula ([`discord`](discord.md#address-opcional)). O `recipient_not_found` não muda: sem Recipient não há a quem entregar. As demais linhas:
 
 | Situação | Delivery | Attempt |
 |---|---|---|
 | Channel inexistente, com credencial ilegível, ou com Provider fora do registro | `failed`, `channel_not_configured` | nenhuma |
 | conteúdo recusado pela checagem do Provider | `failed`, `invalid_content` | nenhuma |
-| sem Address no rótulo do Channel, pela tabela de `recipients-groups` | `skipped`, `missing_address` ou `recipient_not_found` | nenhuma |
+| sem Address no rótulo do Channel, pela tabela de `recipients-groups`, num Provider que exige o Address | `skipped`, `missing_address` ou `recipient_not_found` | nenhuma |
 | `sending` ou `retrying` achada na reentrega com o máximo de Attempts do Provider atual do Channel ou mais (8 por padrão, ver [Máximo de Attempts](delivery-guarantees.md#máximo-de-attempts)) | `failed`, `attempts_exhausted` | nenhuma |
 | as demais | `sending` | uma nova, `sending` |
 

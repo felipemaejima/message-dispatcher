@@ -6,7 +6,7 @@ A ideia central do projeto é a **plugabilidade**: tanto o broker de filas quant
 
 Atualmente implementados:
 - **Broker (Publisher e Consumer):** RabbitMQ e Redis Streams (ver [Escolha do broker](#escolha-do-broker))
-- **Notifier (Provider de disparo):** Resend (e-mail) e `fake` (sem rede, para dev e benchmark)
+- **Notifier (Provider de disparo):** Resend (e-mail), Discord (webhook de canal) e `fake` (sem rede, para dev e benchmark)
 
 ---
 
@@ -16,7 +16,7 @@ Atualmente implementados:
 [ sistema integrado ] --POST /v1/direct-messages--> [ api ] --publish (confirm)--> [ RabbitMQ: messages ]
                       \----------- direto na fila (payload.json) ----------------/          |
                                                                                            v
-[ histórico (Postgres) ] <--duas transações-- [ worker ] --Send--> [ Provider do Channel (Resend, fake) ]
+[ histórico (Postgres) ] <--duas transações-- [ worker ] --Send--> [ Provider do Channel (Resend, Discord, fake) ]
 ```
 
 1. O sistema integrado publica uma **Direct message**: pela API, com uma Project key
@@ -110,6 +110,8 @@ message-dispatcher/
 │       │       ├── broker.go               # Publisher e Consumer Redis Streams, a topologia (os dois streams e o grupo), o mover do atraso, o reclaim e o poison
 │       │       └── broker_integration_test.go
 │       ├── notifiers/
+│       │   ├── discord/
+│       │   │   └── notifier.go             # Implementação: Discord (webhook de canal)
 │       │   ├── fake/
 │       │   │   └── notifier.go             # Implementação: fake, sem rede (FAKE_PROVIDER_ENABLED)
 │       │   └── resend/
@@ -373,9 +375,11 @@ curl -H "Authorization: Bearer $project_key" localhost:8080/v1/providers
 
 `GET /v1/providers`, com uma Project key `manage` ou `admin` (403 para a `publish`), lista o
 que cada Provider registrado no processo declara, por `name`: `{data: [{name, settings,
-credentials, content}], next_cursor: null}`. Cada lista traz os campos `{name, kind,
-required}` na ordem da declaração, e uma lista sem campos vem `[]`. A rota não pagina:
-`limit` e `cursor` são ignorados. Os Providers são o `resend` e, só com
+credentials, content, address_optional}], next_cursor: null}`. Cada lista traz os campos `{name, kind,
+required}` na ordem da declaração, e uma lista sem campos vem `[]`. O `address_optional` é
+`true` no Provider que alcança o Recipient sem Address (o `discord`): nele, um Recipient sem
+o `address_label` do Channel recebe a Delivery em vez de ser pulado. A rota não pagina:
+`limit` e `cursor` são ignorados. Os Providers são o `resend`, o [`discord`](#discord) e, só com
 `FAKE_PROVIDER_ENABLED=true`, o `fake`: ele envia sem rede, esperando `latency_ms` ±
 `jitter_ms` (inteiros de 0 a 60000) e falhando com probabilidade `error_rate` (de 0 a 1), todos
 `settings` opcionais com padrão 0, sem `credentials` e com o mesmo conteúdo do Resend. O
@@ -418,10 +422,10 @@ revogue a velha: um Project pode ter várias chaves ativas ao mesmo tempo.
 
 Um **Channel** é uma rota de entrega nomeada do Project, ligada a um dos Providers que
 `GET /v1/providers` lista: o `name` que o Project escolhe, o Provider, o rótulo de Address que ele lê
-(`address_label`), os `settings` (o que não é segredo, no Resend o `from`), as
-`credentials` (os segredos, no Resend a `api_key` e o `webhook_secret` opcional dos
-[Delivery reports](#delivery-reports-do-resend)) e o `rate_limit` opcional, em req/s por
-réplica. Com uma Project key `manage` ou `admin`:
+(`address_label`), os `settings` (o que não é segredo, no Resend o `from`; o `discord` não
+tem nenhum), as `credentials` (os segredos, no Resend a `api_key` e o `webhook_secret`
+opcional dos [Delivery reports](#delivery-reports-do-resend), no `discord` a `webhook_url`)
+e o `rate_limit` opcional, em req/s por réplica. Com uma Project key `manage` ou `admin`:
 
 ```bash
 curl -H "Authorization: Bearer $project_key" -d '{"name": "email", "provider": "resend", "address_label": "email",
@@ -505,6 +509,41 @@ troca o nonce. Lê as mesmas variáveis do `serve`.
 publicar direto na fila não passa pela API nem por chave, e o payload pode afirmar qualquer
 `project`. Guarde-a como a do Postgres.
 
+#### Discord
+
+Um Channel `discord` posta num canal do Discord pelo **webhook do canal**. A única credencial é
+a `webhook_url`, e não há `settings`: o nome e o avatar da mensagem são os configurados no
+próprio webhook, no painel do Discord.
+
+1. no Discord, em **Editar canal → Integrações → Webhooks**, crie um webhook e copie a URL
+   (`https://discord.com/api/webhooks/<id>/<token>`). **Ela é um segredo**: quem a tem posta
+   no canal;
+2. crie o Channel com ela:
+
+```bash
+curl -H "Authorization: Bearer $project_key" -d '{"name": "alertas", "provider": "discord",
+  "address_label": "discord_user_id", "credentials": {"webhook_url": "https://discord.com/api/webhooks/..."}}'   localhost:8080/v1/channels
+```
+
+A URL é cifrada no banco como toda credencial e nunca volta na leitura. Uma `webhook_url`
+que não seja `https://` para `discord.com`, `discordapp.com`, `canary.discord.com` ou
+`ptb.discord.com`, no caminho `/api/webhooks/<id>/<token>`, responde 422
+`invalid-configuration` — a allowlist impede que um Channel aponte para um serviço da rede
+interna.
+
+O conteúdo tem um campo só, `content` (até **2000 caracteres**, contando a menção). O
+`address_label` aponta para o **user id do Discord** do Recipient: com ele, a mensagem começa
+com `<@id> ` e menciona a pessoa; sem ele, a mensagem vai do mesmo jeito, sem menção
+(`address_optional`). Um Address que não seja um id do Discord (17 a 20 dígitos) ou um
+conteúdo acima de 2000 caracteres falham a Delivery como erro permanente, sem chamar o
+Discord. Nenhum `@everyone`, `@here` ou menção de cargo escrito no conteúdo notifica
+ninguém: o envio manda `allowed_mentions` com `parse` vazio.
+
+Um Channel `discord` **não recebe Delivery reports** (o Discord não avisa nada depois de
+aceitar a mensagem): a rota de webhook responde 404 para ele. Um 404 do Discord (webhook
+apagado) e um 401/403 (token inválido) são permanentes e nunca são retentados — retentá-los
+faria o Discord restringir o IP.
+
 #### Delivery reports do Resend
 
 O Resend avisa o que aconteceu com cada e-mail que aceitou chamando a rota de webhook, e o
@@ -541,7 +580,7 @@ não por Channel.
 |---|---|
 | 204 | aceito: cada report vai para a fila `bulk` como `delivery_report`, e o worker o grava em segundos. Também o que nunca será gravado: evento fora da lista acima, e-mail enviado por fora do serviço (sem a tag `dispatcher_ref`) ou corpo assinado que a API não entende (log `warn`) |
 | 401 `unauthorized` | assinatura ausente ou errada, ou `svix-timestamp` fora de 5 min; sem `WWW-Authenticate` |
-| 404 `not-found` | `{project}` ou `{channel}` fora da regra (slug do Project, `name` do Channel), Project ou Channel inexistente, Channel sem `webhook_secret`, Channel `fake` (que não emite reports), credencial que nenhuma chave decifra ou Provider fora do registro |
+| 404 `not-found` | `{project}` ou `{channel}` fora da regra (slug do Project, `name` do Channel), Project ou Channel inexistente, Channel sem `webhook_secret`, Channel `fake` ou `discord` (que não emitem reports), credencial que nenhuma chave decifra ou Provider fora do registro |
 | 413 `payload-too-large` | corpo acima de 1 MiB |
 | 500 `internal` | Postgres fora |
 | 503 `unavailable` | o broker não confirmou: o Resend refaz, e o primeiro report de cada tipo vence |
@@ -1017,7 +1056,7 @@ aparece depois que o worker consome a mensagem.
 | `failed` `channel_not_configured` | o Project não tem o Channel, ou as credenciais dele estão ilegíveis, ou o Provider saiu do registro |
 | `failed` `invalid_content` | o conteúdo do Channel tem campo que o Provider não declara, obrigatório ausente ou vazio, ou valor que não é string |
 | `skipped` `recipient_not_found` | o `external_id` não está cadastrado e o Recipient não traz Address inline |
-| `skipped` `missing_address` | o Recipient não tem Address no rótulo do Channel (`address_label`): nem inline, nem no cadastro |
+| `skipped` `missing_address` | o Recipient não tem Address no rótulo do Channel (`address_label`): nem inline, nem no cadastro. Só em Provider que exige o Address: no `discord` a Delivery segue sem menção |
 | `failed` `provider_rejected` | erro permanente do Provider (no Resend, um 4xx fora o 409 e o 429, inclusive chave errada) |
 | `retrying` | erro transitório ou rate limit (no Resend, 409 de outra chamada em andamento com o mesmo `Idempotency-Key`, 429, 5xx, rede, timeout) com Attempts restantes: a Publication volta pela fila e a Delivery é tentada de novo |
 | `failed` `attempts_exhausted` | o mesmo erro na última Attempt, ou uma Delivery achada na volta com as Attempts já gastas |

@@ -260,7 +260,7 @@ O lote passa pelo pipeline da Publication: as regras de Attempt, o retry, o rate
 |---|---|---|
 | Channel inexistente, com credencial ilegível, ou com Provider fora do registro | `failed`, `channel_not_configured` | nenhuma |
 | o conteúdo da versão não passa em `domain.CompileContent` contra o Provider atual do Channel | `failed`, `invalid_content` | nenhuma |
-| a tabela de Address de [`recipients-groups`](recipients-groups.md#worker-a-direct-message-com-o-cadastro) dá `recipient_not_found` ou `missing_address` | `skipped`, com o mesmo `reason` | nenhuma |
+| a tabela de Address de [`recipients-groups`](recipients-groups.md#worker-a-direct-message-com-o-cadastro) dá `recipient_not_found` ou `missing_address` (o `missing_address` só num Provider que exige o Address) | `skipped`, com o mesmo `reason` | nenhuma |
 | falta um caminho `recipient.*` do `required` nos dados do template | `skipped`, `missing_data` | nenhuma |
 | `sending` ou `retrying` com Attempts no máximo | `failed`, `attempts_exhausted` | nenhuma |
 | as demais | `sending` | uma nova, `sending` |

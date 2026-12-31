@@ -54,10 +54,11 @@ type Notifier interface {
 
 ### `Fields`: o que o Provider declara
 
-`domain.ProviderFields` traz três listas e um máximo, com os tipos em `internal/domain`:
+`domain.ProviderFields` traz três listas, duas declarações escalares e os tipos em `internal/domain`:
 
 - `Settings` e `Credentials`: campos com `name`, `kind` (`string`, `number` ou `boolean`) e `required`;
 - `Content`: campos com `name`, `kind` (`html`, `text` ou `line`) e `required`, como decidido em [Templates](https://github.com/felipemaejima/message-dispatcher/issues/15#issuecomment-8121902503);
+- `AddressOptional bool`: `true` quando o Provider alcança o Recipient sem Address, e então um Recipient sem o `address_label` do Channel recebe a Delivery em vez de terminar `skipped` com `missing_address` ([`discord`](discord.md#address-opcional)). O zero valor, `false`, é o Address obrigatório, que o Resend e o `fake` declaram. Sai em `GET /v1/providers` como `address_optional`. O `address_label` do Channel continua obrigatório em todo Provider;
 - `MaxAttempts int`: o máximo de Attempts por Delivery, de 0 a 8, com 0 significando o padrão de 8 ([Máximo de Attempts](delivery-guarantees.md#máximo-de-attempts)). O registro de `cmd/main.go` recusa outro valor, e o processo não sobe. O Resend e o `fake` declaram 0, e o campo não aparece em `GET /v1/providers`.
 
 Os campos de conteúdo são declarados e expostos aqui. Quem os confere é `direct-message` (o `content` da Direct message, no worker) e `templates` (no cadastro e no envio).
@@ -95,13 +96,13 @@ Omitir `settings` ou `credentials` equivale a `{}`, o que basta para um Provider
 
 ### Registro de Providers
 
-- Uma função de `cmd/main.go` monta o `map[string]ports.Notifier`, usada igual por `serve` e `work`. A chave é o nome do Provider (`resend`, `fake`).
+- Uma função de `cmd/main.go` monta o `map[string]ports.Notifier`, usada igual por `serve` e `work`. A chave é o nome do Provider (`resend`, `discord`, `fake`).
 - O `fake` só entra no mapa com `FAKE_PROVIDER_ENABLED=true`. Ausente ou com outro valor, ele não existe para o processo.
 - **Provider fora do registro** (o `fake` desligado, ou um Provider removido no futuro): a API recusa criar um Channel para ele ou repontar para ele, com 422 e a regra `unknown` no campo `provider`, a mesma resposta de um nome que nunca existiu. Ler e apagar continuam permitidos, e também o `PATCH` só de `address_label` ou `rate_limit`. Um `PATCH` que mexe em `settings` ou `credentials` de um Channel assim responde o mesmo 422, porque não há `Notifier` para validar. No worker, a Delivery termina `failed` com `channel_not_configured` (`direct-message`).
 
 ## Providers do v2
 
-Só o Resend e o `fake`, como decidido em [Novos Providers concretos no v2](https://github.com/felipemaejima/message-dispatcher/issues/24#issuecomment-8127169129).
+Só o Resend e o `fake`, como decidido em [Novos Providers concretos no v2](https://github.com/felipemaejima/message-dispatcher/issues/24#issuecomment-8127169129). Depois do v2 entrou o `discord`, que tem spec própria: [`discord`](discord.md). Cada Provider concreto novo segue por lá, uma spec por Provider.
 
 ### Resend
 
@@ -158,7 +159,7 @@ Todas sob `/v1`, com as regras gerais de [`foundation`](foundation.md#api-regras
   - Para a guarda valer, o `updated_at` gravado é sempre maior que o lido: o relógio do processo truncado ao microssegundo (a precisão do `timestamptz`) ou, se não passar do lido, o lido + 1 µs, contra relógio atrasado de outra réplica. Por isso o `updated_at` de uma linha só cresce, e nenhuma escrita reproduz o valor que outra leu. Resta um caso: o Channel apagado e recriado entre a leitura e a escrita com o `created_at` no mesmo microssegundo do `updated_at` lido.
 - **`DELETE`**: físico, e o `name` fica livre na hora. A linha de auditoria leva o `before` e o `after` nulo. O histórico guarda o nome do Channel como texto e o Provider na Attempt, e o `audit_log` guarda o `before`. Apagar é recusado com 409 `in-use` enquanto a versão atual de um Template não apagado declarar o Channel, e repontar quando essa versão não passa no Provider novo ([Channel em uso](templates.md#channel-em-uso)). O 409 do `DELETE` vem depois do 404, e a extensão `templates` lista todos os Templates que o declaram.
 - **404**: Channel inexistente no Project da chave, inclusive quando o nome existe em outro Project.
-- **`GET /providers`**: `{"data": [{"name", "settings", "credentials", "content"}], "next_cursor": null}`, por `name` asc, com a lista de campos de cada Provider na ordem da declaração. Usa o formato de página de toda listagem, mas não pagina: são poucos itens, que vêm da memória do processo, e `limit`/`cursor` são ignorados. Uma lista sem campos (as `credentials` do `fake`) sai `[]`, nunca `null`.
+- **`GET /providers`**: `{"data": [{"name", "settings", "credentials", "content", "address_optional"}], "next_cursor": null}`, por `name` asc, com a lista de campos de cada Provider na ordem da declaração. Usa o formato de página de toda listagem, mas não pagina: são poucos itens, que vêm da memória do processo, e `limit`/`cursor` são ignorados. Uma lista sem campos (as `credentials` do `fake`) sai `[]`, nunca `null`.
 
 ### Status
 

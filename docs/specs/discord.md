@@ -1,6 +1,6 @@
 # Spec: discord
 
-Status: planejada
+Status: implementada
 
 Primeiro Provider depois do v2. Ela entrega um Provider concreto novo, `discord`, que posta num canal do Discord pelo webhook do canal:
 - o Provider `discord` em `internal/providers/notifiers/discord`, com `webhook_url` em `credentials`, o campo de conteúdo `content` e nenhum `settings`;
@@ -101,8 +101,8 @@ Hoje um Recipient sem Address no rótulo do Channel termina `skipped` com `missi
 
 ## Docs afetados
 
-- [`channels.md`](channels.md): a seção "Providers do v2" ganha a linha de ponteiro para cá, e `GET /providers` passa a listar `address_optional`;
-- [`direct-message.md`](direct-message.md): a linha do primeiro toque sem Address;
+- [`channels.md`](channels.md): a seção "Providers do v2" ganha a linha de ponteiro para cá, o `AddressOptional` entra na declaração de `Fields`, e `GET /providers` passa a listar `address_optional`;
+- [`direct-message.md`](direct-message.md) e [`recipients-groups.md`](recipients-groups.md): a linha do primeiro toque sem Address, e [`flows.md`](flows.md), que usa a mesma tabela;
 - [`delivery-reports.md`](delivery-reports.md): o 404 da rota de webhook vale para `discord` também;
 - `docs/api/openapi.yaml`: o `address_optional` em `GET /v1/providers`;
 - `README.md`: como cadastrar um Channel `discord` (onde se copia a URL do webhook no painel do Discord) e a lista de casos de 404 da rota de webhook;

@@ -107,7 +107,7 @@ type Notifier interface {
 
 ### `fake`
 
-`ParseReports` devolve sempre `domain.ErrNoReports`. A rota responde 404 para um Channel dele, e esse é o caminho "Provider sem reports" que o `fake` prova, como decidido em [Novos Providers concretos no v2](https://github.com/felipemaejima/message-dispatcher/issues/24#issuecomment-8127169129).
+`ParseReports` devolve sempre `domain.ErrNoReports`. A rota responde 404 para um Channel dele, e esse é o caminho "Provider sem reports" que o `fake` prova — e pelo qual o [`discord`](discord.md#sem-delivery-reports) também passa, como decidido em [Novos Providers concretos no v2](https://github.com/felipemaejima/message-dispatcher/issues/24#issuecomment-8127169129).
 
 ## Rota de webhook
 
