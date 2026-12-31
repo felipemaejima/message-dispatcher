@@ -40,6 +40,15 @@ func (h *History) Publication(_ context.Context, project string, id uuid.UUID, o
 	slices.SortFunc(s.DeliveryCounts, func(x, y domain.DeliveryCount) int {
 		return cmp.Or(cmp.Compare(x.Status, y.Status), cmp.Compare(x.Reason, y.Reason))
 	})
+	s.FlowRuns = []domain.FlowRun{}
+	for _, r := range h.FlowRuns {
+		if r.Project == project && r.PublicationID == id && r.OccurredAt.Equal(p.OccurredAt) {
+			s.FlowRuns = append(s.FlowRuns, r)
+		}
+	}
+	slices.SortFunc(s.FlowRuns, func(x, y domain.FlowRun) int {
+		return cmp.Or(cmp.Compare(x.Flow.Key, y.Flow.Key), cmp.Compare(x.Flow.ID, y.Flow.ID))
+	})
 	return s, nil
 }
 
