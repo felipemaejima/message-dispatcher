@@ -29,16 +29,11 @@ jobs:
           restore-keys: go-
       - run: make ci
 
-  # Uma rodada por broker: o make up empilha o compose.<BROKER>.yml, e o make test-integration
-  # passa só a URL dele (os testes do adapter do outro pulam). Os ponta a ponta rodam nas duas.
+  # Uma rodada por broker, no mesmo job (o check exigido na main se chama integration): o make up
+  # empilha o compose.<BROKER>.yml, e o make test-integration passa so a URL dele (os testes do
+  # adapter do outro pulam). Os ponta a ponta rodam nas duas.
   integration:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        broker: [rabbitmq, redis]
-    env:
-      BROKER: ${{ matrix.broker }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,5 +45,8 @@ jobs:
           key: go-integration-${{ hashFiles('go.sum') }}
           restore-keys: go-
       # Sem .env e sem segredo: senhas padrao do Makefile, e o teste do Resend pula.
-      - run: make up
-      - run: make test-integration
+      - run: BROKER=rabbitmq make up
+      - run: BROKER=rabbitmq make test-integration
+      - run: BROKER=rabbitmq make down-v
+      - run: BROKER=redis make up
+      - run: BROKER=redis make test-integration

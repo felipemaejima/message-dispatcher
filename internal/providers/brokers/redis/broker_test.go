@@ -7,6 +7,9 @@ import (
 	"time"
 
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
+	"github.com/felipemaejima/message-dispatcher/internal/providers/brokers/metrics"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+	goredis "github.com/redis/go-redis/v9"
 )
 
 func TestOperatorWithAMalformedRedisURLSeesServeRefuseWithoutThePassword(t *testing.T) {
@@ -47,6 +50,26 @@ func TestOperatorSeesEachOutcomeUnderTheLabelOfTheTelemetryTable(t *testing.T) {
 	} {
 		if got := outcomeLabel(out); got != want {
 			t.Errorf("%+v: outcome %q, want %q", out, got, want)
+		}
+	}
+}
+
+func TestOperatorDoesNotCountAnOutcomeWhoseEXECFailed(t *testing.T) {
+	// A closed port: every command fails, as on a dropped connection.
+	b := &Broker{client: goredis.NewClient(&goredis.Options{Addr: "127.0.0.1:1", MaxRetries: -1}), queue: "messages"}
+	defer b.Close()
+	for _, out := range []domain.Outcome{domain.Ack, domain.RetryAttempt(1), domain.DeadLetter(domain.ReasonInvalid)} {
+		outcomes := testutil.ToFloat64(metrics.ConsumerOutcomes.WithLabelValues(outcomeLabel(out), "default"))
+		rejected := testutil.ToFloat64(metrics.RejectedPublications.WithLabelValues(string(domain.ReasonInvalid), "default"))
+
+		err := b.apply(domain.QueueDefault, "1-0", []byte(`{}`), out)
+
+		if err == nil {
+			t.Errorf("%+v: apply on a Redis down returned nil, want the error", out)
+		}
+		if testutil.ToFloat64(metrics.ConsumerOutcomes.WithLabelValues(outcomeLabel(out), "default")) != outcomes ||
+			testutil.ToFloat64(metrics.RejectedPublications.WithLabelValues(string(domain.ReasonInvalid), "default")) != rejected {
+			t.Errorf("%+v: counted an outcome Redis never took", out)
 		}
 	}
 }

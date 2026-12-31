@@ -903,7 +903,7 @@ O worker trata cada Publication assim:
 
 1. valida o envelope; depois confere o Project (o encontrado fica em memória, porque Project
    não é apagado) e a janela de `occurred_at`. Recusada, a mensagem vai para
-   `<MESSAGES_QUEUE>.dead` com o header `x-dispatcher-reason`, num log `warn` com o `reason` e,
+   `<MESSAGES_QUEUE>.dead` com o header `x-dispatcher-reason` (no Redis, o campo `reason`), num log `warn` com o `reason` e,
    quando vieram, `project` e `publication_id`;
 2. para cada Recipient × Channel de `content`, uma **Delivery**, com id derivado (UUID v5) de
    `project`, `id`, Recipient e Channel: republicar a mesma Publication (mesmo `project`, `id`
@@ -1483,7 +1483,7 @@ Crie uma pasta em `internal/providers/brokers/<nome>/` implementando as interfac
 | `DATABASE_URL` | Montada pelo `compose.yml` (`postgres://app:<senha>@postgres:5432/app`), sem sobrescrita: o Postgres é sempre o interno. Não vai no `.env`. Obrigatória no `migrate`, no `serve`, no `work`, no `instance-key` e no `rotate-credentials` fora do Compose |
 | `RABBITMQ_BROKER_URL` | Opcional: sobrescreve a URL do RabbitMQ que o `compose.rabbitmq.yml` monta (`amqp://app:<senha>@rabbitmq:5672/`). Obrigatória no `serve` e no `work` com `BROKER=rabbitmq` fora do Compose |
 | `REDIS_URL` | Opcional: sobrescreve a URL do Redis que o `compose.redis.yml` monta (`redis://:<senha>@redis:6379/0`), em `redis://` ou `rediss://`. Obrigatória no `serve` e no `work` com `BROKER=redis` fora do Compose |
-| `MESSAGES_QUEUE` | Nome da fila em que o `serve` publica e que o `work` consome (padrão `messages`); dele derivam a `<MESSAGES_QUEUE>.bulk`, que o `work` também consome, e a dead-letter das duas, `<MESSAGES_QUEUE>.dead` |
+| `MESSAGES_QUEUE` | Nome da fila em que o `serve` publica e que o `work` consome (padrão `messages`); dele derivam a `<MESSAGES_QUEUE>.bulk`, que o `work` também consome, e a dead-letter das duas, `<MESSAGES_QUEUE>.dead`; no Redis, também os sorted sets do atraso, `<MESSAGES_QUEUE>.delayed` e `<MESSAGES_QUEUE>.bulk.delayed` |
 | `HISTORY_RETENTION_DAYS` | Dias de histórico, só no `work`: inteiro ≥ 1, padrão `30`; vazia vale o padrão, e um valor inválido faz o `work` não subir. O `work` apaga a cada hora o que passou dela; disco em [Direct messages](#direct-messages) |
 | `TELEMETRY_ADDR` | Endereço da porta interna de `/metrics` e `/health` no `serve` e no `work` (padrão `127.0.0.1:9090` no binário, `:9090` no `compose.yml`). O `compose.yml` nunca a publica; o `healthcheck` lê só ela |
 | `LOG_LEVEL` | Nível do log: `debug`, `info`, `warn` ou `error` (padrão `info`) |

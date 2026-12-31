@@ -215,7 +215,7 @@ O ticket 3 reconfere o contador do `CLAIM` no go-redis (`XMessage.DeliveredCount
 
 ## CI
 
-- **Job `integration`**: roda duas vezes o `make up` e o `make test-integration`, uma com `BROKER=rabbitmq` e outra com `BROKER=redis`, numa matriz de `BROKER` (dois jobs em paralelo, sem `fail-fast`). Os testes de integração de cada adapter pulam sem a URL do seu broker (`RABBITMQ_BROKER_URL`, `REDIS_URL`), como o do Resend sem `RESEND_API_KEY`, e o job passa a URL de cada rodada. Os testes ponta a ponta rodam nas duas (a Direct message de `direct-message`, o Event de `flows` e o webhook de `delivery-reports`). Assim, a troca no `cmd/main.go` também tem teste.
+- **Job `integration`**: roda duas vezes o `make up` e o `make test-integration`, uma com `BROKER=rabbitmq` e outra com `BROKER=redis`, em sequência no mesmo job, com um `make down-v` entre as duas: o check exigido na `main` se chama `integration`, e uma matriz o trocaria por um nome por broker. Os testes de integração de cada adapter pulam sem a URL do seu broker (`RABBITMQ_BROKER_URL`, `REDIS_URL`), como o do Resend sem `RESEND_API_KEY`, e o job passa a URL de cada rodada. Os testes ponta a ponta rodam nas duas (a Direct message de `direct-message`, o Event de `flows` e o webhook de `delivery-reports`). Assim, a troca no `cmd/main.go` também tem teste.
 - O job `check` não muda.
 
 ## `.env.example`

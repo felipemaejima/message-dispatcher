@@ -175,6 +175,8 @@ func (b *Broker) Consume(ctx context.Context, handler func(ctx context.Context, 
 	case ctx.Err() == nil && paused.Load():
 		return ports.ErrConsumerPaused
 	}
+	// Every outcome applied: the PEL is empty, and deleting the consumer drops nothing.
+	// ponytail: consumer de réplica que caiu fica no grupo; DELCONSUMER dos ociosos se o XINFO CONSUMERS crescer.
 	settle, cancel := context.WithTimeout(context.Background(), settleTimeout)
 	defer cancel()
 	for _, q := range queues {
