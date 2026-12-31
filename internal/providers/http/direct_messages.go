@@ -126,7 +126,7 @@ func createDirectMessage(publisher ports.Publisher, idempotencyKeys ports.Idempo
 		}
 		ctx, cancel := context.WithTimeout(c.Request.Context(), publishTimeout)
 		defer cancel()
-		if err := publisher.Publish(ctx, stamped); err != nil {
+		if err := publisher.Publish(ctx, domain.QueueDefault, stamped); err != nil {
 			return err
 		}
 		if replayed {

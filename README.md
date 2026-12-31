@@ -185,10 +185,21 @@ O `make up` empilha `compose.yml` e `compose.dev.yml`, constrói a imagem do fon
 espera o Postgres, o RabbitMQ, a `api` e o `worker` `healthy` e o `migrate` concluído (ver [Telemetria](#telemetria)).
 Mudou código, rode de novo: não há hot reload.
 
-O `serve` e o `work` declaram a topologia ao subir: a fila `MESSAGES_QUEUE` e a
-`<MESSAGES_QUEUE>.dead`, as duas quorum queues. O `work` cria antes as partições do histórico e
-fica aguardando mensagens. Para publicar, veja [Direct messages](#direct-messages). `make logs`
+O `serve` e o `work` declaram a topologia ao subir: a fila `MESSAGES_QUEUE`, a
+`<MESSAGES_QUEUE>.bulk`, com os mesmos argumentos, e a `<MESSAGES_QUEUE>.dead`, a dead-letter
+das duas, todas quorum queues. O `work` cria antes as partições do histórico e fica aguardando
+mensagens nas duas filas. Para publicar, veja [Direct messages](#direct-messages). `make logs`
 mostra o `worker` consumindo.
+
+**Duas filas, sem prioridade** ([ADR 0004](docs/adr/0004-application-owned-retry.md)): o
+volumoso anda na `bulk`, para que uma Direct message urgente não espere atrás dos
+lotes de um Group grande. Vão para a `bulk` os lotes de páginas de Group de um Flow (ainda não
+publicados: chegam com os Events); a Direct message e quem publica direto no broker ficam na
+normal. Ninguém escolhe a fila: não há campo na API nem no payload. O `work` consome as duas
+em paralelo, cada uma com o seu `prefetch` (400), então uma réplica segura até 800 mensagens;
+com uma fila vazia, a outra fica com toda a capacidade. Retry e adiamento valem por fila: a
+mensagem devolvida volta para a fila de onde veio, com o atraso dela, e a dead-letter é uma só.
+Uma pane de Postgres numa fila pausa as duas. A profundidade de cada uma está em [Backlog e poison](#backlog-e-poison).
 
 O binário tem um subcomando por papel (`dispatcher serve`, `dispatcher work`,
 `dispatcher migrate`, `dispatcher instance-key`, `dispatcher rotate-credentials`, `dispatcher healthcheck`); sem subcomando, imprime o uso e sai com 2. A config vem só do ambiente: faltando variável
@@ -885,7 +896,7 @@ não a abrem. Não é rota da API: na porta 8080, `/metrics` e `/health` respond
 | `serve` | ping no Postgres | `postgres` |
 | `serve` | conexão de publish com o broker; caída, o health tenta reabri-la | `broker` |
 | `work` | ping no Postgres | `postgres` |
-| `work` | consumer ativo: desligado no job de partições do boot, na pausa por pane de Postgres e depois do SIGTERM | `consumer` |
+| `work` | consumer ativo, com as duas filas (a normal e a `bulk`) consumindo: desligado no job de partições do boot, na pausa por pane de Postgres e depois do SIGTERM | `consumer` |
 
 O `dispatcher healthcheck` faz `GET http://127.0.0.1:<porta do TELEMETRY_ADDR>/health`, com 3 s
 de timeout, e sai com 0 no 200 e com 1 em qualquer outro caso, sem imprimir nada. Só lê o
@@ -927,8 +938,8 @@ Os valores de `status`, `reason` e `result` são os do histórico, nunca o texto
 
 | Métrica | Tipo | Rótulos | Processo |
 |---|---|---|---|
-| `dispatcher_consumer_outcomes_total` | counter | `outcome` | `work` |
-| `dispatcher_rejected_publications_total` | counter | `reason` | `work` |
+| `dispatcher_consumer_outcomes_total` | counter | `outcome`, `queue` | `work` |
+| `dispatcher_rejected_publications_total` | counter | `reason`, `queue` | `work` |
 | `dispatcher_http_requests_total` | counter | `route`, `method`, `code` | `serve` |
 | `dispatcher_http_request_duration_seconds` | histogram (buckets padrão do `client_golang`) | `route`, `method` | `serve` |
 
@@ -939,6 +950,7 @@ Os valores de `status`, `reason` e `result` são os do histórico, nunca o texto
 - **`reason`**: uma unidade por dead-letter aplicada (publish na `.dead` confirmado e `ack` na
   original), com o `x-dispatcher-reason` de [Direct messages](#direct-messages), inclusive
   `malformed` e `too_large`, que não ganham linha em `GET /v1/rejected-publications`.
+- **`queue`**: a fila de onde a mensagem veio, `default` (`MESSAGES_QUEUE`) ou `bulk`.
 - **`route`**: o template da rota (`/v1/publications/:id`), nunca o caminho com os valores; uma
   rota inexistente é `unmatched`. **`method`**: um dos nove métodos padrão, ou `other`.
   **`code`**: o status da resposta. Uma vez por request, depois do handler.
@@ -950,14 +962,15 @@ da imagem oficial, na porta 15692 (não publicada: o Prometheus a alcança pela 
 em `rabbitmq:15692`). Conferido no RabbitMQ 4.3:
 
 - **Backlog**: `GET /metrics` traz `rabbitmq_queue_messages`, a soma de todas as filas. A
-  profundidade por fila, inclusive a da `.dead`, sai de
+  profundidade por fila, a normal, a `bulk` e a `.dead`, sai de
   `GET /metrics/detailed?family=queue_coarse_metrics`, em
-  `rabbitmq_detailed_queue_messages{vhost="/",queue="messages.dead"}` (e `_ready`/`_unacked`).
+  `rabbitmq_detailed_queue_messages{vhost="/",queue="messages.bulk"}` (e `_ready`/`_unacked`).
 - **Poison**: a mensagem que estoura o `x-delivery-limit` (20) vai para a `.dead` pelo broker,
   sem passar pelo worker, e não conta em `dispatcher_rejected_publications_total`. Ela aparece em
   `rabbitmq_global_messages_dead_lettered_delivery_limit_total{queue_type="rabbit_quorum_queue",dead_letter_strategy="at_most_once"}`,
-  no `/metrics` padrão. A `.dead` não tem dead-letter própria, então todo incremento é poison da
-  `MESSAGES_QUEUE`. A profundidade da `.dead` soma as duas origens: enquanto ninguém a drena, ela
+  no `/metrics` padrão. A `.dead` recebe o poison das duas filas e não tem dead-letter própria,
+  então todo incremento é poison da normal ou da `bulk`: o contador soma as duas. A profundidade
+  da `.dead` soma as duas origens, a dead-letter do worker e o poison: enquanto ninguém a drena, ela
   menos a soma de `dispatcher_rejected_publications_total` dos workers é o poison.
 
 ```bash
@@ -1214,7 +1227,7 @@ Crie uma pasta em `internal/providers/brokers/<nome>/` implementando as interfac
 | `POSTGRES_PASSWORD`, `RABBITMQ_PASSWORD` | Senhas da infra, obrigatórias no `compose.yml`; o `make up` usa `app` |
 | `DATABASE_URL` | Montada pelo `compose.yml` (`postgres://app:<senha>@postgres:5432/app`), sem sobrescrita: o Postgres é sempre o interno. Não vai no `.env`. Obrigatória no `migrate`, no `serve`, no `work`, no `instance-key` e no `rotate-credentials` fora do Compose |
 | `RABBITMQ_BROKER_URL` | Opcional: sobrescreve a URL do RabbitMQ que o `compose.yml` monta (`amqp://app:<senha>@rabbitmq:5672/`). Obrigatória no `serve` e no `work` fora do Compose |
-| `MESSAGES_QUEUE` | Nome da fila em que o `serve` publica e que o `work` consome (padrão `messages`); a dead-letter é `<MESSAGES_QUEUE>.dead` |
+| `MESSAGES_QUEUE` | Nome da fila em que o `serve` publica e que o `work` consome (padrão `messages`); dele derivam a `<MESSAGES_QUEUE>.bulk`, que o `work` também consome, e a dead-letter das duas, `<MESSAGES_QUEUE>.dead` |
 | `HISTORY_RETENTION_DAYS` | Dias de histórico, só no `work`: inteiro ≥ 1, padrão `30`; vazia vale o padrão, e um valor inválido faz o `work` não subir. O `work` apaga a cada hora o que passou dela; disco em [Direct messages](#direct-messages) |
 | `TELEMETRY_ADDR` | Endereço da porta interna de `/metrics` e `/health` no `serve` e no `work` (padrão `127.0.0.1:9090` no binário, `:9090` no `compose.yml`). O `compose.yml` nunca a publica; o `healthcheck` lê só ela |
 | `LOG_LEVEL` | Nível do log: `debug`, `info`, `warn` ou `error` (padrão `info`) |

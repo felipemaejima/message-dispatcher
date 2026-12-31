@@ -56,6 +56,9 @@ func TestIntegratedSystemPublishingADirectMessageGets202AndTheBrokerGetsTheStamp
 	if len(publisher.Published) != 1 {
 		t.Fatalf("published %d, want 1", len(publisher.Published))
 	}
+	if publisher.Queues[0] != domain.QueueDefault {
+		t.Errorf("published to queue %q, want %q", publisher.Queues[0], domain.QueueDefault)
+	}
 	var published map[string]any
 	json.Unmarshal(publisher.Published[0], &published)
 	if published["version"] != 2.0 || published["type"] != "direct_message" || published["project"] != "acme" ||

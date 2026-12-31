@@ -102,7 +102,8 @@ Só Project key `publish` ou `admin`, com as regras gerais de [`foundation`](fou
 
 - `serve` e `work` declaram a mesma topologia ao subir, pela mesma função do adapter, de forma idempotente:
   - `MESSAGES_QUEUE`, quorum, com `x-dead-letter-exchange: ""` e `x-dead-letter-routing-key: <MESSAGES_QUEUE>.dead`, e o delayed retry e o `delivery-limit` explícito da [Topologia de `delivery-guarantees`](delivery-guarantees.md#topologia);
-  - `<MESSAGES_QUEUE>.dead`, quorum, sem consumidor.
+  - `<MESSAGES_QUEUE>.bulk`, com os mesmos argumentos, da [Fila `bulk` de `flows`](flows.md#fila-bulk);
+  - `<MESSAGES_QUEUE>.dead`, quorum, sem consumidor, a dead-letter das duas.
 - Um poison que estoura o `delivery-limit` vai para a `.dead` pelo próprio broker.
 - **Argumentos mudam a fila**: o RabbitMQ recusa redeclarar uma fila com argumentos diferentes. Um volume de dev com a fila declarada por `foundation` precisa de `docker compose down -v`, como `foundation` já previa. Não há release antes da `v2.0.0`.
 - **Pasta**: `internal/providers/consumers/rabbitmq/` vira `internal/providers/brokers/rabbitmq/`, com `Consumer` e `Publisher`, como decidido em [Topologia](https://github.com/felipemaejima/message-dispatcher/issues/11).
@@ -114,13 +115,15 @@ Só Project key `publish` ou `admin`, com as regras gerais de [`foundation`](fou
 
 ```go
 type Publisher interface {
-	Publish(ctx context.Context, body []byte) error
+	Publish(ctx context.Context, queue domain.Queue, body []byte) error
 }
 ```
 
+- **Fila de destino**: `domain.QueueDefault` ou `domain.QueueBulk`, que o adapter traduz para `MESSAGES_QUEUE` e `<MESSAGES_QUEUE>.bulk` ([Fila `bulk`](flows.md#port-publisher)). A API publica a Direct message em `QueueDefault`.
+
 - `mandatory` + publisher confirms. Volta erro se a mensagem não tem rota (`basic.return`), se o confirm é negativo ou se o `ctx` expira.
 - `content-type: application/json` e entrega persistente.
-- Usado pela API nesta spec. O `flow_batch` de `flows` usa o mesmo port, e `flows` acrescenta a fila de destino.
+- Usado pela API nesta spec. O `flow_batch` de `flows` usa o mesmo port.
 - A segunda implementação é a de Redis Streams, de `redis-broker`.
 
 ### Port `Consumer` v2
@@ -141,9 +144,9 @@ type Consumer interface {
 | `dead_letter(reason)` | publica o corpo em `<MESSAGES_QUEUE>.dead` com o header `x-dispatcher-reason`, espera o confirm e dá `basic.ack` na original |
 
 - **Por que republicar**: o [dead-lettering do broker](https://www.rabbitmq.com/docs/dlx) (`basic.reject` sem requeue) só acrescenta os seus próprios headers (`x-death`, `x-first-death-reason`). Para o motivo viajar com a mensagem, o mecanismo escolhido é o adapter publicar na `.dead` e só depois confirmar a original. Se o publish falhar, a original volta por `basic.nack` com requeue.
-- **Concorrência**: o adapter roda até `prefetch` handlers ao mesmo tempo, uma goroutine por mensagem, com `basic.qos` igual. O `prefetch` é uma constante, **400**, calibrada no S1 pela [calibração do `prefetch`](benchmark.md#calibração-do-prefetch-e-do-semáforo) ([registro](../benchmarks/2026-12-29-s1-prefetch.md)). O ack é por mensagem, sem `multiple`.
+- **Concorrência**: o adapter roda até `prefetch` handlers ao mesmo tempo, uma goroutine por mensagem, com `basic.qos` igual. O `prefetch` é uma constante, **400**, calibrada no S1 pela [calibração do `prefetch`](benchmark.md#calibração-do-prefetch-e-do-semáforo) ([registro](../benchmarks/2026-12-29-s1-prefetch.md)). O ack é por mensagem, sem `multiple`. Desde [`flows`](flows.md#port-consumer), o adapter consome também a `bulk`, num canal próprio com o mesmo `prefetch`, então uma réplica segura até o dobro.
 - **`requeue` ficou só para a sobra do SIGTERM**: a pane de Postgres devolve `retry(postgres)`.
-- **SIGTERM**: o `ctx` cancelado faz o adapter cancelar o consumo (`basic.cancel`) e esperar os handlers em andamento. O `Consume` retorna quando o último desfecho foi aplicado.
+- **SIGTERM**: o `ctx` cancelado faz o adapter cancelar o consumo das duas filas (`basic.cancel`) e esperar os handlers em andamento. O `Consume` retorna quando o último desfecho foi aplicado.
 
 ### Motivos de dead-letter
 
