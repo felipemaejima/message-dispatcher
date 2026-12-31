@@ -25,6 +25,7 @@ import (
 	"github.com/felipemaejima/message-dispatcher/internal/providers/brokers/rabbitmq"
 	"github.com/felipemaejima/message-dispatcher/internal/providers/brokers/redis"
 	httpapi "github.com/felipemaejima/message-dispatcher/internal/providers/http"
+	"github.com/felipemaejima/message-dispatcher/internal/providers/notifiers/discord"
 	"github.com/felipemaejima/message-dispatcher/internal/providers/notifiers/fake"
 	"github.com/felipemaejima/message-dispatcher/internal/providers/notifiers/resend"
 	"github.com/felipemaejima/message-dispatcher/internal/providers/postgres"
@@ -530,7 +531,7 @@ func reportPartitions(logger *slog.Logger, created, dropped, deleted int, err er
 // The fake exists only with FAKE_PROVIDER_ENABLED=true, exactly. A Provider
 // checkProviders refuses is an error, and the process does not start.
 func notifiers(getenv func(string) string) (map[string]ports.Notifier, error) {
-	registry := map[string]ports.Notifier{"resend": resend.NewNotifier()}
+	registry := map[string]ports.Notifier{"resend": resend.NewNotifier(), "discord": discord.NewNotifier()}
 	if getenv("FAKE_PROVIDER_ENABLED") == "true" {
 		registry["fake"] = fake.NewNotifier()
 	}

@@ -495,8 +495,8 @@ func TestOperatorWithoutFakeProviderEnabledTrueHasNoFakeProvider(t *testing.T) {
 	for _, value := range []string{"", "false", "1", "TRUE", "yes"} {
 		got := providerNames(t, env(map[string]string{"FAKE_PROVIDER_ENABLED": value}))
 
-		if !slices.Equal(got, []string{"resend"}) {
-			t.Errorf("FAKE_PROVIDER_ENABLED=%q: providers %v, want [resend]", value, got)
+		if !slices.Equal(got, []string{"discord", "resend"}) {
+			t.Errorf("FAKE_PROVIDER_ENABLED=%q: providers %v, want [discord resend]", value, got)
 		}
 	}
 }
@@ -504,8 +504,8 @@ func TestOperatorWithoutFakeProviderEnabledTrueHasNoFakeProvider(t *testing.T) {
 func TestOperatorWithFakeProviderEnabledTrueHasTheFakeProvider(t *testing.T) {
 	got := providerNames(t, env(map[string]string{"FAKE_PROVIDER_ENABLED": "true"}))
 
-	if !slices.Equal(got, []string{"fake", "resend"}) {
-		t.Errorf("providers %v, want [fake resend]", got)
+	if !slices.Equal(got, []string{"discord", "fake", "resend"}) {
+		t.Errorf("providers %v, want [discord fake resend]", got)
 	}
 }
 
