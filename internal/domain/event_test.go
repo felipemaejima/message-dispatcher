@@ -121,3 +121,53 @@ func TestWorkerReadsEachPublicationByItsTypeAndKeepsTheEnvelopeOfOneItRefuses(t 
 		t.Errorf("flow_batch: got %+v, %v, want unknown_type with the envelope", p, err)
 	}
 }
+
+func TestFlowBatchTheExpansionEmitsReadsBackAsItWasMade(t *testing.T) {
+	b := FlowBatch{
+		Envelope: Envelope{Project: "acme", ID: uuid.MustParse("0f8e2a4c-1b3d-4e5f-8a9b-0c1d2e3f4a5b"),
+			OccurredAt: time.Date(2026, 12, 27, 17, 3, 0, 123456000, time.UTC)},
+		Name: "order.paid", Data: map[string]any{"order_id": json.Number("12345678901234567890"), "html": "<b>"},
+		Flow: FlowRef{ID: 42, Key: "receipts"}, Template: TemplateRef{Key: "receipt", Version: 3}, Page: 0,
+		Recipients: []Recipient{{ExternalID: "u1", Addresses: map[string]string{"email": "a@b.com"}, Attributes: map[string]any{"plan": "pro"}},
+			{Addresses: map[string]string{"sms": "+55"}}},
+	}
+
+	body := b.Encode()
+	got, err := ParseFlowBatch(body)
+
+	if err != nil || !reflect.DeepEqual(got, b) {
+		t.Errorf("got %+v, %v, want %+v", got, err, b)
+	}
+	if !strings.Contains(string(body), `"<b>"`) || strings.Contains(string(body), "save") {
+		t.Errorf("body %s, want the HTML unescaped and no save", body)
+	}
+}
+
+func TestFlowBatchOver1MiBIsStillAFlowBatch(t *testing.T) {
+	b := FlowBatch{Envelope: Envelope{Project: "acme", ID: uuid.New(), OccurredAt: time.Now().UTC().Truncate(time.Microsecond)},
+		Name: "order.paid", Data: map[string]any{"pad": strings.Repeat("x", MaxPublicationSize)},
+		Flow: FlowRef{ID: 1, Key: "f"}, Template: TemplateRef{Key: "t", Version: 1}, Page: 1, Recipients: []Recipient{{ExternalID: "u7"}}}
+
+	if _, err := ParseFlowBatch(b.Encode()); err != nil {
+		t.Errorf("refused %v", err)
+	}
+}
+
+func TestForgedFlowBatchIsRefusedAtEachBrokenField(t *testing.T) {
+	body := event(t, func(m map[string]any) {
+		m["type"] = "flow_batch"
+		m["flow"] = map[string]any{"id": 0, "key": "Receipts"}
+		m["template"] = map[string]any{"key": "receipt", "version": 1.5}
+		m["page"] = -1
+		m["recipients"] = []any{}
+	})
+
+	_, err := ParseFlowBatch(body)
+
+	var r *Rejection
+	want := FieldErrors{{Field: "flow.id", Rule: "min"}, {Field: "flow.key", Rule: "pattern"}, {Field: "template.version", Rule: "type"},
+		{Field: "page", Rule: "min"}, {Field: "recipients", Rule: "min"}}
+	if !errors.As(err, &r) || r.Reason != ReasonInvalid || !reflect.DeepEqual(r.Errors, want) {
+		t.Errorf("got %v, want invalid %v", err, want)
+	}
+}

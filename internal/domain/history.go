@@ -6,10 +6,11 @@ import (
 )
 
 // PublicationSummary is a stored Publication as the API shows it, with its
-// Deliveries counted by status and reason.
+// Deliveries counted by status and reason and its Flow runs, by Flow key then id.
 type PublicationSummary struct {
 	PublicationRecord
 	DeliveryCounts []DeliveryCount
+	FlowRuns       []FlowRun
 }
 
 // DeliveryCount is how many Deliveries of a Publication stand at Status and Reason.

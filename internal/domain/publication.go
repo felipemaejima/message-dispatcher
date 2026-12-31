@@ -25,6 +25,7 @@ const DaysAhead = 7
 const (
 	TypeDirectMessage = "direct_message"
 	TypeEvent         = "event"
+	TypeFlowBatch     = "flow_batch" // internal, out of the public contract (docs/specs/flows.md#flow_batch)
 )
 
 // Envelope is what every Publication carries, as read. OccurredAt is in UTC,
@@ -219,16 +220,35 @@ func parseBody(body []byte, types ...string) (any, error) {
 	case TypeDirectMessage:
 		m := DirectMessage{Envelope: e}
 		m.Content, errs = readContent(raw["content"], errs)
-		m.To, errs = readRecipients(raw["to"], 1, errs)
+		m.To, errs = readRecipients(raw["to"], "to", 1, errs)
 		p = m
 	case TypeEvent:
 		ev := Event{Envelope: e}
 		ev.Name, errs = readEventName(raw["name"], errs)
 		ev.Data, errs = readData(raw["data"], errs)
 		if raw["to"] != nil {
-			ev.To, errs = readRecipients(raw["to"], 0, errs)
+			ev.To, errs = readRecipients(raw["to"], "to", 0, errs)
 		}
 		p = ev
+	case TypeFlowBatch:
+		b := FlowBatch{Envelope: e}
+		b.Name, errs = readEventName(raw["name"], errs)
+		b.Data, errs = readData(raw["data"], errs)
+		flow, _ := raw["flow"].(map[string]any)
+		b.Flow.ID, errs = readInt(flow["id"], "flow.id", 1, errs)
+		if b.Flow.Key, _ = flow["key"].(string); !ValidSlug(b.Flow.Key) {
+			errs = append(errs, FieldError{Field: "flow.key", Rule: "pattern"})
+		}
+		template, _ := raw["template"].(map[string]any)
+		if b.Template.Key, _ = template["key"].(string); !ValidSlug(b.Template.Key) {
+			errs = append(errs, FieldError{Field: "template.key", Rule: "pattern"})
+		}
+		var version, page int64
+		version, errs = readInt(template["version"], "template.version", 1, errs)
+		page, errs = readInt(raw["page"], "page", 0, errs)
+		b.Template.Version, b.Page = int(version), int(page)
+		b.Recipients, errs = readRecipients(raw["recipients"], "recipients", 1, errs)
+		p = b
 	}
 	if errs != nil {
 		return p, &Rejection{Reason: ReasonInvalid, Errors: errs}
@@ -286,24 +306,39 @@ func readContent(v any, errs FieldErrors) (map[string]map[string]any, FieldError
 	return content, errs
 }
 
-// readRecipients is a to of at least least and at most MaxRecipients
-// Recipients, by the rules of the Direct message.
-func readRecipients(v any, least int, errs FieldErrors) ([]Recipient, FieldErrors) {
+// readInt is v as an integer of at least least, at field.
+func readInt(v any, field string, least int64, errs FieldErrors) (int64, FieldErrors) {
+	n, ok := v.(json.Number)
+	i, err := n.Int64()
+	switch {
+	case v == nil:
+		return 0, append(errs, FieldError{Field: field, Rule: "required"})
+	case !ok || err != nil:
+		return 0, append(errs, FieldError{Field: field, Rule: "type"})
+	case i < least:
+		return 0, append(errs, FieldError{Field: field, Rule: "min"})
+	}
+	return i, errs
+}
+
+// readRecipients is the list at field of at least least and at most
+// MaxRecipients Recipients, by the rules of the Direct message's to.
+func readRecipients(v any, field string, least int, errs FieldErrors) ([]Recipient, FieldErrors) {
 	list, ok := v.([]any)
 	switch {
 	case v == nil:
-		return nil, append(errs, FieldError{Field: "to", Rule: "required"})
+		return nil, append(errs, FieldError{Field: field, Rule: "required"})
 	case !ok:
-		return nil, append(errs, FieldError{Field: "to", Rule: "type"})
+		return nil, append(errs, FieldError{Field: field, Rule: "type"})
 	case len(list) < least:
-		return nil, append(errs, FieldError{Field: "to", Rule: "min"})
+		return nil, append(errs, FieldError{Field: field, Rule: "min"})
 	case len(list) > MaxRecipients:
-		return nil, append(errs, FieldError{Field: "to", Rule: "max"})
+		return nil, append(errs, FieldError{Field: field, Rule: "max"})
 	}
 	to := make([]Recipient, len(list))
 	seen := map[string]bool{}
 	for i, item := range list {
-		at := fmt.Sprintf("to[%d]", i)
+		at := fmt.Sprintf("%s[%d]", field, i)
 		broken := func(field, rule string) { errs = append(errs, FieldError{Field: at + field, Rule: rule}) }
 		obj, ok := item.(map[string]any)
 		if !ok {
