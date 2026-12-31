@@ -60,7 +60,7 @@ func (a *Admission) admit(ctx context.Context, log *slog.Logger, e domain.Envelo
 	}
 	switch found, err := a.projectExists(ctx, e.Project); {
 	case err != nil:
-		return failed(log, err), false
+		return postgresFailed(log, err), false
 	case !found:
 		return deadLetter(log, domain.ReasonUnknownProject), false
 	}
@@ -172,7 +172,7 @@ func (h *DirectMessages) handle(ctx context.Context, m domain.DirectMessage, err
 	}
 	states, err := h.history.Deliveries(db, m.Project, m.OccurredAt, ids)
 	if err != nil {
-		return failed(log, err)
+		return postgresFailed(log, err)
 	}
 	if allFinal(states, ids) {
 		return domain.Ack
@@ -182,16 +182,16 @@ func (h *DirectMessages) handle(ctx context.Context, m domain.DirectMessage, err
 		case rejection != nil:
 			return h.reject(db, log, m.Envelope, *rejection)
 		case err != nil:
-			return failed(log, err)
+			return postgresFailed(log, err)
 		}
 	}
 	routes, err := h.routes(db, m, names)
 	if err != nil {
-		return failed(log, err)
+		return postgresFailed(log, err)
 	}
 	registered, err := h.registered(db, m, routes)
 	if err != nil {
-		return failed(log, err)
+		return postgresFailed(log, err)
 	}
 	targets := make([]target, 0, len(ids))
 	for _, r := range m.To {
@@ -275,7 +275,7 @@ func deliver(ctx, db context.Context, log *slog.Logger, history ports.History, r
 			for _, r := range slices.Backward(reserved) { // the last first: Cancel gives back no token booked after it
 				r.Cancel()
 			}
-			return failed(log, err)
+			return postgresFailed(log, err)
 		}
 	}
 	logRecorded(log, first, routes)
@@ -350,7 +350,7 @@ func deliver(ctx, db context.Context, log *slog.Logger, history ports.History, r
 	}
 	if len(second.Deliveries) > 0 {
 		if err := history.Record(db, second); err != nil {
-			return failed(log, err)
+			return postgresFailed(log, err)
 		}
 	}
 	logRecorded(log, second, routes)
@@ -545,7 +545,7 @@ func (a *Admission) reject(ctx context.Context, log *slog.Logger, m domain.Envel
 	}
 	switch found, err := a.projectExists(ctx, m.Project); {
 	case err != nil:
-		return failed(log, err)
+		return postgresFailed(log, err)
 	case !found:
 		return deadLetter(log, r.Reason)
 	}
@@ -555,7 +555,7 @@ func (a *Admission) reject(ctx context.Context, log *slog.Logger, m domain.Envel
 	}
 	// ponytail: rejeição repetida na reentrega; chave de deduplicação se incomodar.
 	if err := a.history.Reject(ctx, rejection); err != nil {
-		return failed(log, err)
+		return postgresFailed(log, err)
 	}
 	return deadLetter(log, r.Reason)
 }
@@ -567,10 +567,11 @@ func deadLetter(log *slog.Logger, reason domain.Reason) domain.Outcome {
 	return domain.DeadLetter(reason)
 }
 
-// failed is a Postgres failure: a transient one sends the message back to the
-// queue and pauses the consumer until Postgres answers; any other, which every
-// redelivery would meet again, dead-letters it as postgres_error.
-func failed(log *slog.Logger, err error) domain.Outcome {
+// postgresFailed decides the message's fate on a Postgres failure: a transient
+// one sends it back to the queue and pauses the consumer until Postgres
+// answers; any other, which every redelivery would meet again, dead-letters it
+// as postgres_error.
+func postgresFailed(log *slog.Logger, err error) domain.Outcome {
 	log.Error("postgres failed", "error", err)
 	if errors.Is(err, ports.ErrPostgresTransient) {
 		return domain.RetryPostgres

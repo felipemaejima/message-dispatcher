@@ -59,15 +59,15 @@ func (h *Events) handle(ctx context.Context, e domain.Event, err error) domain.O
 	case rejection != nil:
 		return h.reject(db, log, e.Envelope, *rejection)
 	case err != nil:
-		return failed(log, err)
+		return postgresFailed(log, err)
 	}
 	if err := h.history.Record(db, domain.HistoryBatch{Publication: &domain.PublicationRecord{Project: e.Project, ID: e.ID,
 		OccurredAt: e.OccurredAt, Type: domain.TypeEvent, Name: e.Name, RecipientCount: len(e.To), ReceivedAt: at}}); err != nil {
-		return failed(log, err)
+		return postgresFailed(log, err)
 	}
 	flows, err := h.flows.EventFlows(db, e.Project, e.Name)
 	if err != nil {
-		return failed(log, err)
+		return postgresFailed(log, err)
 	}
 	if len(flows) == 0 {
 		return domain.Ack
@@ -95,14 +95,14 @@ func (h *Events) handle(ctx context.Context, e domain.Event, err error) domain.O
 			return domain.Requeue
 		}
 		if err != nil {
-			return failed(flog, err)
+			return postgresFailed(flog, err)
 		}
 		run.Status, run.RecipientCount = domain.FlowRunExpanded, count
 		flog.Debug("flow expanded", "recipient_count", count)
 		runs = append(runs, run)
 	}
 	if err := h.history.Record(db, domain.HistoryBatch{FlowRuns: runs}); err != nil {
-		return failed(log, err)
+		return postgresFailed(log, err)
 	}
 	return domain.Ack
 }

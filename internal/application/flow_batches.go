@@ -56,14 +56,14 @@ func (h *FlowBatches) handle(ctx context.Context, b domain.FlowBatch, err error)
 	log = log.With("flow_run_id", domain.FlowRunID(b.Project, b.ID, b.Flow.ID).String())
 	live, err := h.flows.FlowExists(db, b.Project, b.Flow.ID)
 	if err != nil {
-		return failed(log, err)
+		return postgresFailed(log, err)
 	}
 	version, err := h.templates.TemplateVersion(db, b.Project, b.Template.Key, b.Template.Version)
 	if errors.Is(err, ports.ErrNotFound) { // versions are never deleted: a forged lot
 		return h.reject(db, log, b.Envelope, domain.Rejection{Reason: domain.ReasonInvalid, Errors: domain.FieldErrors{{Field: "template", Rule: "unknown"}}})
 	}
 	if err != nil {
-		return failed(log, err)
+		return postgresFailed(log, err)
 	}
 
 	names := slices.Sorted(maps.Keys(version.Content))
@@ -80,7 +80,7 @@ func (h *FlowBatches) handle(ctx context.Context, b domain.FlowBatch, err error)
 	}
 	states, err := h.history.Deliveries(db, b.Project, b.OccurredAt, ids)
 	if err != nil {
-		return failed(log, err)
+		return postgresFailed(log, err)
 	}
 	if allFinal(states, ids) {
 		return domain.Ack
@@ -95,7 +95,7 @@ func (h *FlowBatches) handle(ctx context.Context, b domain.FlowBatch, err error)
 			}
 		}
 		if err := h.history.Record(db, batch); err != nil {
-			return failed(log, err)
+			return postgresFailed(log, err)
 		}
 		logRecorded(log, batch, nil)
 		return domain.Ack
@@ -103,7 +103,7 @@ func (h *FlowBatches) handle(ctx context.Context, b domain.FlowBatch, err error)
 
 	routes, err := h.routes(db, version, names)
 	if err != nil {
-		return failed(log, err)
+		return postgresFailed(log, err)
 	}
 	var lookup []string
 	for _, r := range b.Recipients {
@@ -114,7 +114,7 @@ func (h *FlowBatches) handle(ctx context.Context, b domain.FlowBatch, err error)
 	registered := map[string]domain.RegisteredRecipient{}
 	if lookup != nil {
 		if registered, err = h.recipients.RegisteredRecipients(db, b.Project, lookup); err != nil {
-			return failed(log, err)
+			return postgresFailed(log, err)
 		}
 	}
 	required := withPrefix(version.Required, "recipient.")                    // the data.* were met in the expansion

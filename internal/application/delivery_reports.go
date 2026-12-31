@@ -39,7 +39,7 @@ func (h *DeliveryReports) handle(ctx context.Context, r domain.ReportRecord, err
 	}
 	recorded, err := h.history.RecordReport(context.WithoutCancel(ctx), r)
 	if err != nil {
-		return failed(log, err)
+		return postgresFailed(log, err)
 	}
 	log.Debug("delivery report "+string(domain.ReportResultOf(recorded)), "delivery_id", r.DeliveryID.String(), "type", r.Type)
 	return domain.Ack

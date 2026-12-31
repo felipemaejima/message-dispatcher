@@ -627,10 +627,18 @@ func TestSystemPublishingWhilePostgresFailsHasThePublicationRetriedForPostgres(t
 }
 
 // outage is the error the Postgres adapter gives when Postgres is down; dataError,
-// one it refuses the data with, which every redelivery would meet again.
+// one it refuses the data with, which every redelivery would meet again;
+// postgresFailures, each with the outcome a handler owes it.
 var (
-	outage    = fmt.Errorf("%w: connection reset", ports.ErrPostgresTransient)
-	dataError = errors.New(`ERROR: duplicate key value violates unique constraint "publications_pkey" (SQLSTATE 23505)`)
+	outage           = fmt.Errorf("%w: connection reset", ports.ErrPostgresTransient)
+	dataError        = errors.New(`ERROR: duplicate key value violates unique constraint "publications_pkey" (SQLSTATE 23505)`)
+	postgresFailures = []struct {
+		err  error
+		want domain.Outcome
+	}{
+		{outage, domain.RetryPostgres},
+		{dataError, domain.DeadLetter(domain.ReasonPostgresError)},
+	}
 )
 
 func TestSystemPublishingWhatPostgresRefusesHasItDeadLetteredAsPostgresErrorInsteadOfPausingTheWorker(t *testing.T) {

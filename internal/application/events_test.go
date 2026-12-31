@@ -333,13 +333,7 @@ func TestSystemPublishingAnEventWhileTheBrokerRefusesALotHasItRequeuedWithoutFlo
 }
 
 func TestSystemPublishingAnEventWhilePostgresFailsHasItRetriedForPostgresOrDeadLetteredWhenTheDataIsRefused(t *testing.T) {
-	for _, tc := range []struct {
-		err  error
-		want domain.Outcome
-	}{
-		{outage, domain.RetryPostgres},
-		{dataError, domain.DeadLetter(domain.ReasonPostgresError)},
-	} {
+	for _, tc := range postgresFailures {
 		for _, step := range []string{"save", "publication", "flow runs"} {
 			x := newExpansion(t)
 			x.flow(t, "receipts", "welcome", "staff")

@@ -357,13 +357,7 @@ func TestProviderGetsWithEachDeliveryOfALotTheReferenceItEchoesInItsReports(t *t
 }
 
 func TestLotWhilePostgresFailsIsRetriedForPostgresOrDeadLetteredWhenTheDataIsRefused(t *testing.T) {
-	for _, tc := range []struct {
-		err  error
-		want domain.Outcome
-	}{
-		{outage, domain.RetryPostgres},
-		{dataError, domain.DeadLetter(domain.ReasonPostgresError)},
-	} {
+	for _, tc := range postgresFailures {
 		for _, step := range []string{"deliveries", "registry"} {
 			l := newLot(t)
 			switch step {
