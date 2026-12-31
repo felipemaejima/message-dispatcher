@@ -324,7 +324,9 @@ func TestProjectSeesTheAttemptStartedWhenTheProviderWasCalledNotWhenItWasRecorde
 	history, pool := historyOn(t)
 	ctx := context.Background()
 	first := firstTouch(time.Now().UTC().Truncate(time.Microsecond))
-	history.Record(ctx, first)
+	if err := history.Record(ctx, first); err != nil {
+		t.Fatal(err)
+	}
 	second := outcome(first, domain.StatusSent, "", domain.ResultSucceeded, "")
 	called := first.Attempts[0].StartedAt.Add(4 * time.Second) // the Delivery waited 4 s for the Channel's bucket
 	second.Attempts[0].StartedAt = called
@@ -335,7 +337,9 @@ func TestProjectSeesTheAttemptStartedWhenTheProviderWasCalledNotWhenItWasRecorde
 
 	var started time.Time
 	var ms int64
-	pool.QueryRow(ctx, `SELECT started_at, duration_ms FROM attempts`).Scan(&started, &ms)
+	if err := pool.QueryRow(ctx, `SELECT started_at, duration_ms FROM attempts`).Scan(&started, &ms); err != nil {
+		t.Fatal(err)
+	}
 	if !started.Equal(called) || ms != 120 {
 		t.Errorf("started_at %v e duration_ms %d, quer %v e 120", started, ms, called)
 	}

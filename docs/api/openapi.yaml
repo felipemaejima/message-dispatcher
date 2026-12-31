@@ -2495,7 +2495,7 @@ components:
         started_at:
           type: string
           format: date-time
-          description: Início da chamada ao Provider, depois da espera pelo rate limit do Channel. Enquanto sending, a hora em que a Attempt foi gravada
+          description: Início da chamada ao Provider, depois das esperas do rate limit do Channel e do semáforo. Enquanto sending, a hora em que a Attempt foi gravada
         duration_ms:
           type: [integer, "null"]
           description: Duração só da chamada ao Provider, a partir do started_at; null enquanto sending

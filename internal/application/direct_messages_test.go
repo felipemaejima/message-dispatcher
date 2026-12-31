@@ -1256,7 +1256,7 @@ func TestWorkerStoppingWhileDeliveriesWaitForTheirTokensStopsWaitingRequeuesThem
 	})
 }
 
-func TestProjectReadingTheAttemptsOfDeliveriesTheWorkerStoppedBeforeSendingSeesTheHourTheyWereRecorded(t *testing.T) {
+func TestProjectReadingTheAttemptsOfDeliveriesTheWorkerStoppedBeforeSendingSeesTheTimeTheyWereRecorded(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorker()
 		w.rateLimited(1)
