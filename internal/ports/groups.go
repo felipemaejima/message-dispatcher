@@ -35,6 +35,12 @@ type Groups interface {
 	// ListMembers returns up to limit external_ids of the members of the Group
 	// key of project that sort after after, in byte order.
 	ListMembers(ctx context.Context, project, key, after string, limit int) ([]string, error)
+	// Audience hands page, in turn, the distinct members of the Groups groups
+	// of project but exclude, by external_id in byte order, up to size at a
+	// time, all read from one snapshot: who joins a Group while the pages go is
+	// not handed, and who leaves still is. An error of page stops it and comes
+	// back as is.
+	Audience(ctx context.Context, project string, groups, exclude []string, size int, page func(externalIDs []string) error) error
 }
 
 // UnknownRecipients: some external_ids of a members call have no Recipient in
