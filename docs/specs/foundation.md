@@ -178,7 +178,7 @@ O overlay de bench (`bench/compose.bench.yml`) é de [`benchmark`](benchmark.md#
 
 ## Fluxo v1 até `direct-message`
 
-O v1 saiu em [`direct-message`](direct-message.md#remoção-do-v1), com `RESEND_API_KEY`, `EMAIL_FROM` e o `payload.json` antigo. A dead-letter e o SIGTERM do `work` estão em [`direct-message`](direct-message.md#port-consumer-v2). Os argumentos `x-delivery-limit` e de delayed retry (`x-delayed-retry-type`, `x-delayed-retry-min`, `x-delayed-retry-max`) de `MESSAGES_QUEUE` estão na [Topologia de `delivery-guarantees`](delivery-guarantees.md#topologia).
+O v1 saiu em [`direct-message`](direct-message.md#remoção-do-v1), com `RESEND_API_KEY`, `EMAIL_FROM` e o `payload.json` antigo. A dead-letter e o SIGTERM do `work` estão em [`direct-message`](direct-message.md#port-consumer-v2). Os argumentos `x-delivery-limit` e de delayed retry (`x-delayed-retry-type`, `x-delayed-retry-min`, `x-delayed-retry-max`) de `MESSAGES_QUEUE` estão na [Topologia de `delivery-guarantees`](delivery-guarantees.md#topologia). A mesma função de topologia, chamada por `serve` e `work`, declara também a `<MESSAGES_QUEUE>.bulk`, com os mesmos argumentos, da [Fila `bulk` de `flows`](flows.md#fila-bulk).
 
 - **Publicar em dev**: pela API, `POST /v1/direct-messages` (`curl` no README), ou direto na fila com o `payload.json`. Saíram `make publish` e `make peek`.
 
@@ -270,7 +270,7 @@ Depois desta spec:
 | `POSTGRES_PORT`, `RABBITMQ_MANAGEMENT_PORT` | só no `make up`: portas do Postgres e do management no localhost (padrão `5432` e `15672`) |
 | `POSTGRES_PASSWORD`, `RABBITMQ_PASSWORD` | senhas da infra, vazias no exemplo: o prod recusa subir sem elas, e o `make up` usa `app` |
 | `RABBITMQ_BROKER_URL` | opcional: sobrescreve a URL que o `compose.yml` monta, para um RabbitMQ gerenciado. A `DATABASE_URL` não vai no `.env`: o `compose.yml` a monta, porque o Postgres é sempre o interno |
-| `MESSAGES_QUEUE` | nome da fila (padrão `messages`) |
+| `MESSAGES_QUEUE` | nome da fila (padrão `messages`); a `bulk` e a dead-letter derivam dele, `.bulk` e `.dead` |
 | `LOG_LEVEL` | nível do `slog` (padrão `info`) |
 
 As specs seguintes acrescentam as suas: `HISTORY_RETENTION_DAYS` (`direct-message`), `CREDENTIALS_KEY`/`CREDENTIALS_KEY_PREVIOUS` e `FAKE_PROVIDER_ENABLED` (`channels`), e `BROKER`, `COMPOSE_FILE`, `REDIS_PASSWORD` e `REDIS_URL` (`redis-broker`, que também tira o `rabbitmq` do `compose.yml` e põe cada broker num arquivo Compose próprio).
