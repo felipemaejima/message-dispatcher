@@ -328,7 +328,7 @@ Fora do v2: MJML, preview de Template, tipos ou JSON Schema no `required`, confe
 
 ## Critérios de aceite
 
-- Com uma chave `manage` ou `admin` e um Channel `fake`, `POST /v1/templates` com `subject` e `html` para esse Channel responde 201 com `version` 1 e `Location: /v1/templates/{key}`. Um `PUT` com outro `html` responde 200 com `version` 2, e `GET /v1/templates/{key}/versions` lista 1 e 2. Repetir o mesmo `PUT` responde 200 com `version` 2, sem nova linha de auditoria.
+- Com uma chave `manage` e um Channel `fake`, `POST /v1/templates` com `subject` e `html` para esse Channel responde 201 com `version` 1 e `Location: /v1/templates/{key}`. Um `PUT` com outro `html` responde 200 com `version` 2, e `GET /v1/templates/{key}/versions` lista 1 e 2. Repetir o mesmo `PUT` responde 200 com `version` 2, sem nova linha de auditoria.
 - Depois de `DELETE /v1/templates/{key}`, o `GET` da `key` responde 404 e `GET /v1/templates/{key}/versions/2` ainda devolve a versão 2. Um `POST` com a mesma `key` responde 201 com `version` 3, e `GET /v1/templates/{key}/versions` lista só a 3.
 - `DELETE /v1/channels/{name}` com um Template cuja versão atual declara o Channel responde 409 `in-use`, com a `key` em `templates`. Depois do soft delete do Template, responde 204.
 - Os testes unitários provam, com os fakes em memória:
