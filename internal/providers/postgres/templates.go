@@ -142,7 +142,8 @@ func (s *Templates) ListTemplateVersions(ctx context.Context, project, key strin
 	return out, nil
 }
 
-func (s *Templates) TemplateVersion(ctx context.Context, project, key string, version int) (domain.Template, error) {
+func (s *Templates) TemplateVersion(ctx context.Context, project, key string, version int) (_ domain.Template, err error) {
+	defer classify(&err)
 	r, err := db.New(s.pool).TemplateVersion(ctx, db.TemplateVersionParams{Project: project, Key: key, Version: int32(version)})
 	if err != nil {
 		return domain.Template{}, notFound(err)

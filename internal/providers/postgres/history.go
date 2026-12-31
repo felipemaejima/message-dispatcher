@@ -36,7 +36,8 @@ func NewHistory(pool *pgxpool.Pool) *History { return &History{pool} }
 // maxError is the most of a Provider's message an Attempt keeps.
 const maxError = 1024
 
-func (h *History) Deliveries(ctx context.Context, project string, occurredAt time.Time, ids []uuid.UUID) (map[uuid.UUID]domain.DeliveryState, error) {
+func (h *History) Deliveries(ctx context.Context, project string, occurredAt time.Time, ids []uuid.UUID) (_ map[uuid.UUID]domain.DeliveryState, err error) {
+	defer classify(&err)
 	rows, err := h.pool.Query(ctx, `SELECT id, status, attempt_count FROM deliveries
 		WHERE id = ANY($1) AND occurred_at = $2 AND project = $3`, pgUUIDs(ids), occurredAt, project)
 	if err != nil {
@@ -52,12 +53,13 @@ func (h *History) Deliveries(ctx context.Context, project string, occurredAt tim
 	return out, err
 }
 
-func (h *History) Record(ctx context.Context, batch domain.HistoryBatch) error {
+func (h *History) Record(ctx context.Context, batch domain.HistoryBatch) (err error) {
+	defer classify(&err)
 	start := time.Now()
 	var changed []changedDelivery
 	var done []doneAttempt
 	var runs []changedFlowRun
-	err := pgx.BeginFunc(ctx, h.pool, func(tx pgx.Tx) (err error) {
+	err = pgx.BeginFunc(ctx, h.pool, func(tx pgx.Tx) (err error) {
 		if p := batch.Publication; p != nil {
 			if _, err := tx.Exec(ctx, `INSERT INTO publications (project, id, occurred_at, type, name, recipient_count, received_at)
 				VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING`,
@@ -332,7 +334,8 @@ func recordAttempts(ctx context.Context, tx pgx.Tx, as []domain.AttemptRecord) (
 	return done, err
 }
 
-func (h *History) Reject(ctx context.Context, r domain.RejectedPublication) error {
+func (h *History) Reject(ctx context.Context, r domain.RejectedPublication) (err error) {
+	defer classify(&err)
 	var detail []byte
 	if r.Errors != nil {
 		// A field path echoes the body's keys, and jsonb refuses a NUL: it would requeue the Publication forever.
@@ -340,7 +343,6 @@ func (h *History) Reject(ctx context.Context, r domain.RejectedPublication) erro
 		for i, e := range r.Errors {
 			errs[i] = domain.FieldError{Field: noNUL(e.Field), Rule: e.Rule}
 		}
-		var err error
 		if detail, err = json.Marshal(errs); err != nil {
 			return err
 		}
@@ -349,7 +351,7 @@ func (h *History) Reject(ctx context.Context, r domain.RejectedPublication) erro
 	if r.PublicationID != nil {
 		id = pgUUID(*r.PublicationID)
 	}
-	_, err := h.pool.Exec(ctx, `INSERT INTO rejected_publications (project, received_at, publication_id, reason, detail)
+	_, err = h.pool.Exec(ctx, `INSERT INTO rejected_publications (project, received_at, publication_id, reason, detail)
 		VALUES ($1, $2, $3, $4, $5)`, r.Project, r.ReceivedAt, id, string(r.Reason), detail)
 	return err
 }
@@ -358,13 +360,13 @@ func (h *History) Reject(ctx context.Context, r domain.RejectedPublication) erro
 // of the report's type; it never goes through Record, so it counts in
 // dispatcher_delivery_reports_total and not in dispatcher_deliveries_total.
 // ponytail: um UPDATE por report; juntar reports em UPDATE … FROM unnest se o S10 acusar o Postgres.
-func (h *History) RecordReport(ctx context.Context, r domain.ReportRecord) (bool, error) {
+func (h *History) RecordReport(ctx context.Context, r domain.ReportRecord) (_ bool, err error) {
+	defer classify(&err)
 	q := db.New(h.pool)
 	// The four queries take the same params: one struct converts to each.
 	p := db.RecordDeliveredParams{ReportedAt: pgtype.Timestamptz{Time: r.ReportedAt, Valid: true}, Project: r.Project, Channel: r.Channel,
 		ID: pgUUID(r.DeliveryID), OccurredAt: pgtype.Timestamptz{Time: r.OccurredAt, Valid: true}}
 	var n int64
-	var err error
 	switch r.Type {
 	case domain.ReportDelivered:
 		n, err = q.RecordDelivered(ctx, p)

@@ -167,7 +167,8 @@ func sortedGroups(groups []string) []string {
 	return []string{}
 }
 
-func (s *Flows) EventFlows(ctx context.Context, project, name string) ([]domain.TriggeredFlow, error) {
+func (s *Flows) EventFlows(ctx context.Context, project, name string) (_ []domain.TriggeredFlow, err error) {
+	defer classify(&err)
 	rows, err := db.New(s.pool).EventFlows(ctx, db.EventFlowsParams{Project: project, Event: name})
 	out := make([]domain.TriggeredFlow, len(rows))
 	for i, r := range rows {
@@ -177,6 +178,7 @@ func (s *Flows) EventFlows(ctx context.Context, project, name string) ([]domain.
 	return out, err
 }
 
-func (s *Flows) FlowExists(ctx context.Context, project string, id int64) (bool, error) {
+func (s *Flows) FlowExists(ctx context.Context, project string, id int64) (_ bool, err error) {
+	defer classify(&err)
 	return db.New(s.pool).FlowExists(ctx, db.FlowExistsParams{Project: project, ID: id})
 }
