@@ -1102,6 +1102,8 @@ curl -H "Authorization: Bearer $project_key" "localhost:8080/v1/deliveries/$deli
 
 O `address` vem `null` para a chave `publish`, mesmo quando a Delivery teve um: ele pode ser o
 Address do cadastro de Recipients, que a `publish` não lê. A `manage` e a `admin` veem o valor.
+O `error` da Attempt, com o texto do Provider, aparece para todas as chaves, e o Provider pode
+repetir nele o destinatário.
 
 **Delivery reports.** O `reports` traz o que o Provider informou depois de aceitar a Delivery,
 cada campo com o horário do evento no Provider, ou `null` enquanto ele não informou:
