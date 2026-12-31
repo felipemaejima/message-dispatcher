@@ -46,6 +46,10 @@ func TestProjectConfiguringADiscordChannelWithAWebhookURLElsewhereIsRefused(t *t
 		"an internal host":        "https://postgres:5432/api/webhooks/1/t",
 		"a host that only ends in discord.com": "https://evil-discord.com/api/webhooks/1/t",
 		"a host that only starts with it":      "https://discord.com.evil.net/api/webhooks/1/t",
+		// U+0130 lowercases to "i" under Unicode folding, but net/http dials
+		// xn--discord-7he.com, a registrable domain of someone else's.
+		"a host that folds onto it":            "https://d\u0130scord.com/api/webhooks/1/t",
+		"the same host percent-encoded":        "https://d%C4%B0scord.com/api/webhooks/1/t",
 		"plain http":                           "http://discord.com/api/webhooks/1/t",
 		"another path":                         "https://discord.com/api/channels/1/messages",
 		"an id that is not digits":             "https://discord.com/api/webhooks/abc/t",

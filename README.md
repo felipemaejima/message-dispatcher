@@ -527,7 +527,7 @@ curl -H "Authorization: Bearer $project_key" -d '{"name": "alertas", "provider":
 
 A URL é cifrada no banco como toda credencial e nunca volta na leitura. Uma `webhook_url`
 que não seja `https://` para `discord.com`, `discordapp.com`, `canary.discord.com` ou
-`ptb.discord.com`, no caminho `/api/webhooks/<id>/<token>` e sem `?` nem `#`, responde 422
+`ptb.discord.com` (só ASCII), no caminho `/api/webhooks/<id>/<token>` e sem `?` nem `#`, responde 422
 `invalid-configuration` — a allowlist impede que um Channel aponte para um serviço da rede
 interna.
 

@@ -86,7 +86,7 @@ func (n *Notifier) ValidateChannel(_, credentials map[string]any) error {
 	// No "?" or "#" at all: Send appends its own ?wait=true, which a query would
 	// duplicate and a fragment would swallow, wait included. User is credentials
 	// that belong nowhere near a webhook.
-	if err != nil || u.Scheme != "https" || !webhookHosts[strings.ToLower(u.Host)] ||
+	if err != nil || u.Scheme != "https" || !webhookHosts[lowerASCII(u.Host)] ||
 		!webhookPath.MatchString(u.Path) || strings.ContainsAny(raw, "?#") || u.User != nil {
 		return errors.New("credentials.webhook_url must be https://<discord.com, discordapp.com, canary.discord.com or ptb.discord.com>/api/webhooks/<id>/<token>, with no query")
 	}
@@ -163,6 +163,25 @@ func (n *Notifier) Send(ctx context.Context, channel domain.ChannelConfig, deliv
 		detail += " retry_after " + strconv.FormatFloat(answer.RetryAfter, 'f', -1, 64) + "s"
 	}
 	return "", &domain.ProviderError{Class: class, HTTPStatus: resp.StatusCode, Code: code, Message: detail}
+}
+
+// lowerASCII is host lowercased, or "" when it is not all ASCII, which no
+// allowlisted host is. Unicode folding would make it one: strings.ToLower maps
+// U+0130 to "i", so "dİscord.com" would pass the allowlist while net/http dials
+// xn--discord-7he.com, a domain someone else can register.
+func lowerASCII(host string) string {
+	var b strings.Builder
+	for i := range len(host) {
+		c := host[i]
+		if c >= utf8.RuneSelf {
+			return ""
+		}
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
 }
 
 // ParseReports is always domain.ErrNoReports: Discord says nothing after it
