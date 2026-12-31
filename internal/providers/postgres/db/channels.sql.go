@@ -147,9 +147,10 @@ func (q *Queries) CreateChannel(ctx context.Context, arg CreateChannelParams) er
 	return err
 }
 
-const deleteChannel = `-- name: DeleteChannel :execrows
+const deleteChannel = `-- name: DeleteChannel :one
 DELETE FROM channels
 WHERE project = $1 AND name = $2
+RETURNING project, name, provider, address_label, settings, credentials, rate_limit, credentials_updated_at, created_at, updated_at
 `
 
 type DeleteChannelParams struct {
@@ -157,12 +158,23 @@ type DeleteChannelParams struct {
 	Name    string
 }
 
-func (q *Queries) DeleteChannel(ctx context.Context, arg DeleteChannelParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteChannel, arg.Project, arg.Name)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+// Returns the row deleted, the audit's before, as no concurrent write left it.
+func (q *Queries) DeleteChannel(ctx context.Context, arg DeleteChannelParams) (Channel, error) {
+	row := q.db.QueryRow(ctx, deleteChannel, arg.Project, arg.Name)
+	var i Channel
+	err := row.Scan(
+		&i.Project,
+		&i.Name,
+		&i.Provider,
+		&i.AddressLabel,
+		&i.Settings,
+		&i.Credentials,
+		&i.RateLimit,
+		&i.CredentialsUpdatedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const listChannels = `-- name: ListChannels :many

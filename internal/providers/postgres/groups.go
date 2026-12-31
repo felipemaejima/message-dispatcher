@@ -31,14 +31,14 @@ func (g *Groups) Group(ctx context.Context, project, key string) (domain.Group, 
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Group{}, ports.ErrNotFound
 	}
-	return domain.Group{Project: row.Project, Key: row.Key, CreatedAt: row.CreatedAt.Time}, err
+	return groupOf(row), err
 }
 
 func (g *Groups) ListGroups(ctx context.Context, project, after string, limit int) ([]domain.Group, error) {
 	rows, err := db.New(g.pool).ListGroups(ctx, db.ListGroupsParams{Project: project, After: after, MaxRows: int32(limit)})
 	out := make([]domain.Group, len(rows))
 	for i, row := range rows {
-		out[i] = domain.Group{Project: row.Project, Key: row.Key, CreatedAt: row.CreatedAt.Time}
+		out[i] = groupOf(row)
 	}
 	return out, err
 }
@@ -47,24 +47,37 @@ func (g *Groups) ListGroups(ctx context.Context, project, after string, limit in
 // statement. It reads the citing Flows first, which spares the cascade, that
 // runs before flow_groups' RESTRICT, in the common case. A Flow's write that
 // committed in between fails the RESTRICT, and the transaction starts over,
-// to see it.
+// to see it. The audit's before is the row the DELETE returned, in the same
+// transaction: a read before it could be of a Group deleted and recreated since.
 // ponytail: retry sem backoff nem teto; só repete se um Flow citou o Group no meio, e a volta seguinte o vê.
 func (g *Groups) DeleteGroup(ctx context.Context, project, key string, audit domain.AuditEntry) error {
 	for {
-		err := audited(ctx, g.pool, audit, func(q *db.Queries) error {
+		err := auditedBy(ctx, g.pool, func(q *db.Queries) (domain.AuditEntry, error) {
 			flows, err := q.FlowsCitingGroup(ctx, db.FlowsCitingGroupParams{Project: project, GroupKey: key})
 			if err != nil {
-				return err
+				return audit, err
 			}
 			if len(flows) > 0 {
-				return domain.InUse{Flows: flows}
+				return audit, domain.InUse{Flows: flows}
 			}
-			return found(q.DeleteGroup(ctx, db.DeleteGroupParams{Project: project, Key: key}))
+			row, err := q.DeleteGroup(ctx, db.DeleteGroupParams{Project: project, Key: key})
+			if errors.Is(err, pgx.ErrNoRows) {
+				return audit, ports.ErrNotFound
+			}
+			if err != nil {
+				return audit, err
+			}
+			audit.Before = groupOf(row)
+			return audit, nil
 		})
 		if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.ConstraintName != "flow_groups_group" {
 			return err
 		}
 	}
+}
+
+func groupOf(row db.Group) domain.Group {
+	return domain.Group{Project: row.Project, Key: row.Key, CreatedAt: row.CreatedAt.Time}
 }
 
 func (g *Groups) AddMembers(ctx context.Context, project, key string, externalIDs []string, audit domain.AuditEntry) error {

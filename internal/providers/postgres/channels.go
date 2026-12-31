@@ -104,18 +104,21 @@ func (c *Channels) UpdateChannel(ctx context.Context, channel domain.Channel, re
 	})
 }
 
+// DeleteChannel fills the audit's before with the row its DELETE returned, in
+// the audit's transaction: a read before it could be stale. The credentials
+// stay out of it, as in any audit of a Channel.
 func (c *Channels) DeleteChannel(ctx context.Context, project, name string, audit domain.AuditEntry) error {
-	return audited(ctx, c.pool, audit, func(q *db.Queries) error {
-		return found(q.DeleteChannel(ctx, db.DeleteChannelParams{Project: project, Name: name}))
+	return auditedBy(ctx, c.pool, func(q *db.Queries) (domain.AuditEntry, error) {
+		r, err := q.DeleteChannel(ctx, db.DeleteChannelParams{Project: project, Name: name})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return audit, ports.ErrNotFound
+		}
+		if err != nil {
+			return audit, err
+		}
+		audit.Before, err = c.channelOf(r)
+		return audit, err
 	})
-}
-
-// found is ports.ErrNotFound for a write that hit no row, which rolls back its audit entry.
-func found(rows int64, err error) error {
-	if err == nil && rows == 0 {
-		return ports.ErrNotFound
-	}
-	return err
 }
 
 // channelOf maps a channels row, decrypting its credentials: one no key opens

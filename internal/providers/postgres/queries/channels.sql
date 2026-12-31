@@ -24,9 +24,11 @@ SET provider = sqlc.arg(provider), address_label = sqlc.arg(address_label), sett
     credentials_updated_at = sqlc.arg(credentials_updated_at), updated_at = sqlc.arg(updated_at)
 WHERE project = sqlc.arg(project) AND name = sqlc.arg(name) AND updated_at = sqlc.arg(read_updated_at);
 
--- name: DeleteChannel :execrows
+-- name: DeleteChannel :one
+-- Returns the row deleted, the audit's before, as no concurrent write left it.
 DELETE FROM channels
-WHERE project = $1 AND name = $2;
+WHERE project = $1 AND name = $2
+RETURNING project, name, provider, address_label, settings, credentials, rate_limit, credentials_updated_at, created_at, updated_at;
 
 -- name: ChannelsByName :many
 SELECT project, name, provider, address_label, settings, credentials, rate_limit, credentials_updated_at, created_at, updated_at

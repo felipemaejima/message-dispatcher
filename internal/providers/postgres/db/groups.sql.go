@@ -106,9 +106,10 @@ func (q *Queries) CreateGroup(ctx context.Context, arg CreateGroupParams) error 
 	return err
 }
 
-const deleteGroup = `-- name: DeleteGroup :execrows
+const deleteGroup = `-- name: DeleteGroup :one
 DELETE FROM groups
 WHERE project = $1 AND key = $2
+RETURNING project, key, created_at
 `
 
 type DeleteGroupParams struct {
@@ -116,13 +117,13 @@ type DeleteGroupParams struct {
 	Key     string
 }
 
-// Its members go with it, by the cascade.
-func (q *Queries) DeleteGroup(ctx context.Context, arg DeleteGroupParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteGroup, arg.Project, arg.Key)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+// Its members go with it, by the cascade. Returns the row deleted, the audit's
+// before, as no concurrent write left it.
+func (q *Queries) DeleteGroup(ctx context.Context, arg DeleteGroupParams) (Group, error) {
+	row := q.db.QueryRow(ctx, deleteGroup, arg.Project, arg.Key)
+	var i Group
+	err := row.Scan(&i.Project, &i.Key, &i.CreatedAt)
+	return i, err
 }
 
 const group = `-- name: Group :one

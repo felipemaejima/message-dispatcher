@@ -64,6 +64,7 @@ func (c *Channels) DeleteChannel(_ context.Context, project, name string, audit 
 	if i < 0 {
 		return ports.ErrNotFound
 	}
+	audit.Before = c.Stored[i]
 	c.Stored = slices.Delete(c.Stored, i, i+1)
 	c.Audit = append(c.Audit, audit)
 	return nil

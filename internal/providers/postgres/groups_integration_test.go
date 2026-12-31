@@ -9,6 +9,7 @@ import (
 
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
 	"github.com/felipemaejima/message-dispatcher/internal/ports"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -118,6 +119,42 @@ func TestIntegratedSystemChangingMembersWritesThemAndOneAuditRowOfTheChangedToge
 	}
 	if rows := auditRows(t, pool); len(rows) != 7 || !slices.Equal(rows[4:], want) {
 		t.Errorf("audit_log %q, quer as criações e %q", rows, want)
+	}
+}
+
+func TestIntegratedSystemDeletingAGroupRecreatedSinceItsReadAuditsTheGroupItDeleted(t *testing.T) {
+	groups, _, pool := groupsOn(t)
+	ctx := context.Background()
+	read, err := groups.Group(ctx, "acme", "vip") // the DELETE's read, before another DELETE and a recreation
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := groups.DeleteGroup(ctx, "acme", "vip", membersEntry("delete")); err != nil {
+		t.Fatal(err)
+	}
+	recreated, entry := groupCreation("acme", "vip")
+	recreated.CreatedAt = recreated.CreatedAt.Add(time.Hour)
+	entry.After, entry.OccurredAt = recreated, recreated.CreatedAt
+	if err := groups.CreateGroup(ctx, recreated, entry); err != nil {
+		t.Fatal(err)
+	}
+
+	gone := membersEntry("delete")
+	gone.Before = read
+	if err := groups.DeleteGroup(ctx, "acme", "vip", gone); err != nil {
+		t.Fatalf("erro apagando: %v", err)
+	}
+
+	rows, err := pool.Query(ctx, `SELECT coalesce(before::text, 'NULL') FROM audit_log WHERE action = 'delete' ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{`{"key": "vip", "created_at": "2026-01-02T03:04:05.123456Z"}`, `{"key": "vip", "created_at": "2026-01-02T04:04:05.123456Z"}`}; !slices.Equal(before, want) {
+		t.Errorf("befores %q, quer %q: cada um o Group que apagou", before, want)
 	}
 }
 

@@ -171,7 +171,7 @@ O merge roda no adapter, sob o lock da linha, para que um `PATCH` e um `save` co
   4. `UPDATE … FROM unnest(…)`.
 
   A entrada vai ordenada por `external_id`, então dois `save` concorrentes travam as linhas na mesma ordem, sem deadlock.
-- **Desvio** do mecanismo de [`tenancy`](tenancy.md#audit_log): ali, a `application` monta a entrada de auditoria inteira. No `PATCH` de Recipient, ela monta o ator, a ação e o recurso, e o adapter preenche o `before`/`after` com a linha travada e o resultado. O merge só é correto sob o lock, e o lock não atravessa o port. No `DELETE` de Recipient, do mesmo jeito, o adapter preenche o `before` com a linha que o `DELETE … RETURNING` apagou, e não com uma leitura anterior que um `PATCH` ou `save` concorrente deixaria velha. O Recipient não tem segredo, então não há nada a redigir.
+- **Desvio** do mecanismo de [`tenancy`](tenancy.md#audit_log): ali, a `application` monta a entrada de auditoria inteira. No `PATCH` de Recipient, ela monta o ator, a ação e o recurso, e o adapter preenche o `before`/`after` com a linha travada e o resultado. O merge só é correto sob o lock, e o lock não atravessa o port. No `DELETE` de Recipient, do mesmo jeito, o adapter preenche o `before` com a linha que o `DELETE … RETURNING` apagou, e não com uma leitura anterior que um `PATCH` ou `save` concorrente deixaria velha. O `DELETE` de Group faz o mesmo: o `before` é o Group que o `DELETE … RETURNING` apagou, e não um homônimo apagado e recriado no meio. Nem o Recipient nem o Group têm segredo, então não há nada a redigir.
 - **Criação**: o `INSERT … RETURNING` devolve o Recipient como gravado, e o 201 o responde nessa forma, a mesma do `GET`.
 
 ### Membros
@@ -271,7 +271,7 @@ Fora do v2: opt-out e preferências do Recipient, segmento por regra, contagem d
   - que apagar o Recipient ou o Group leva os membros junto;
   - que um Recipient apagado no meio do `POST` de membros não deixa membro órfão;
   - que um Recipient apagado no meio do `Save` faz o `Save` falhar com erro comum, para o retry, sem gravar nada;
-  - que o `before` do `DELETE` de Recipient é a linha apagada, e o 201 do `POST` traz o Recipient como gravado;
+  - que o `before` do `DELETE` de Recipient e do de Group é a linha apagada, e o 201 do `POST` traz o Recipient como gravado;
   - que a escrita e a sua linha de `audit_log` entram juntas ou não entram;
   - que a listagem por `external_id` segue a ordem dos bytes.
 - `make ci` passa, inclusive o `sqlc generate` sem diff e o drift do OpenAPI com as rotas novas.
