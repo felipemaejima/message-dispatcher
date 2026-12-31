@@ -52,6 +52,17 @@ type Notifier interface {
 }
 ```
 
+**Onde mora o contrato de cada método**, que esta spec não concentra:
+
+| Método | Contrato em |
+|---|---|
+| `Fields` | aqui ([`Fields`](#fields-o-que-o-provider-declara) e [Checagem declarativa](#checagem-declarativa)), menos o `MaxAttempts`, de [`delivery-guarantees`](delivery-guarantees.md#máximo-de-attempts) |
+| `ValidateChannel` | aqui ([`ValidateChannel`: a validação semântica](#validatechannel-a-validação-semântica)) |
+| `Send` | [`direct-message`](direct-message.md#classificação-do-send), com as classes de erro e o que vira Attempt |
+| `ParseReports` | [`delivery-reports`](delivery-reports.md#o-port-notifier-parsereports), com a rota que o chama |
+
+Um Provider concreto tem spec própria, que junta as quatro pontas: [`discord`](discord.md) é a primeira.
+
 ### `Fields`: o que o Provider declara
 
 `domain.ProviderFields` traz três listas, duas declarações escalares e os tipos em `internal/domain`:
