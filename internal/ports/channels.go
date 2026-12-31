@@ -25,8 +25,9 @@ type Channels interface {
 	// It writes the credentials only when newCredentials: else it keeps the
 	// stored ones as they are, also unreadable ones.
 	UpdateChannel(ctx context.Context, channel domain.Channel, readUpdatedAt time.Time, newCredentials bool, audit domain.AuditEntry) error
-	// DeleteChannel removes the Channel name of project, with its audit entry,
-	// together or neither, and returns ErrNotFound when there is none.
+	// DeleteChannel removes the Channel name of project, with audit, whose
+	// Before it fills with the Channel deleted, together or neither, and
+	// returns ErrNotFound when there is none.
 	DeleteChannel(ctx context.Context, project, name string, audit domain.AuditEntry) error
 	// ChannelsByName returns, in one query, the Channels of project among names;
 	// a name it does not have is just absent, and unreadable ones come Unreadable.

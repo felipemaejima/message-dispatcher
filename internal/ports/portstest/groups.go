@@ -60,6 +60,7 @@ func (g *Groups) DeleteGroup(_ context.Context, project, key string, audit domai
 	if flows := g.Flows.citing(project, func(f domain.Flow) bool { return slices.Contains(f.Groups, key) }); flows != nil {
 		return domain.InUse{Flows: flows}
 	}
+	audit.Before = g.Stored[i]
 	g.Stored = slices.Delete(g.Stored, i, i+1)
 	g.Members = slices.DeleteFunc(g.Members, func(m Member) bool { return m.Project == project && m.Group == key })
 	g.Audit = append(g.Audit, audit)

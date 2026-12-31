@@ -200,17 +200,17 @@ func (s *Channels) updateOnce(ctx context.Context, actor domain.Key, project, na
 
 // Delete removes the Channel name of project, with its audit entry, made by
 // actor. It returns ports.ErrNotFound, or domain.InUse with the Templates whose
-// current version declares it.
+// current version declares it. The store fills the entry's before with the
+// row it deleted, which a read before it could leave stale.
 func (s *Channels) Delete(ctx context.Context, actor domain.Key, project, name string) error {
-	current, err := s.Get(ctx, project, name)
-	if err != nil {
+	if _, err := s.Get(ctx, project, name); err != nil { // the 404 before the 409
 		return err
 	}
 	if err := s.inUse(ctx, project, name, func(domain.Template) bool { return true }); err != nil {
 		return err
 	}
 	return s.channels.DeleteChannel(ctx, project, name, domain.AuditEntry{Project: project, Actor: domain.ActorOf(actor),
-		Action: domain.ActionDelete, ResourceType: domain.ResourceChannel, ResourceID: name, Before: current, OccurredAt: now()})
+		Action: domain.ActionDelete, ResourceType: domain.ResourceChannel, ResourceID: name, OccurredAt: now()})
 }
 
 // inUse is domain.InUse with the keys of the live Templates of project whose

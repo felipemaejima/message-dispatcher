@@ -15,10 +15,12 @@ WHERE project = sqlc.arg(project) AND key > sqlc.arg(after)
 ORDER BY key
 LIMIT sqlc.arg(max_rows);
 
--- name: DeleteGroup :execrows
--- Its members go with it, by the cascade.
+-- name: DeleteGroup :one
+-- Its members go with it, by the cascade. Returns the row deleted, the audit's
+-- before, as no concurrent write left it.
 DELETE FROM groups
-WHERE project = $1 AND key = $2;
+WHERE project = $1 AND key = $2
+RETURNING project, key, created_at;
 
 -- name: LockGroupKey :one
 -- A members call holds it, so the Group cannot be deleted in the middle.

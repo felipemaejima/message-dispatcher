@@ -121,6 +121,41 @@ func TestIntegratedSystemChangingMembersWritesThemAndOneAuditRowOfTheChangedToge
 	}
 }
 
+func TestIntegratedSystemDeletingAGroupRecreatedSinceItsReadAuditsTheGroupItDeleted(t *testing.T) {
+	groups, _, pool := groupsOn(t)
+	ctx := context.Background()
+	read, err := groups.Group(ctx, "acme", "vip") // the DELETE's read, before another DELETE and a recreation
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := groups.DeleteGroup(ctx, "acme", "vip", membersEntry("delete")); err != nil {
+		t.Fatal(err)
+	}
+	recreated, entry := groupCreation("acme", "vip")
+	recreated.CreatedAt = recreated.CreatedAt.Add(time.Hour)
+	entry.After, entry.OccurredAt = recreated, recreated.CreatedAt
+	if err := groups.CreateGroup(ctx, recreated, entry); err != nil {
+		t.Fatal(err)
+	}
+
+	gone := membersEntry("delete")
+	gone.Before = read
+	if err := groups.DeleteGroup(ctx, "acme", "vip", gone); err != nil {
+		t.Fatalf("erro apagando: %v", err)
+	}
+
+	var before []string
+	rows, _ := pool.Query(ctx, `SELECT coalesce(before::text, 'NULL') FROM audit_log WHERE action = 'delete' ORDER BY id`)
+	for rows.Next() {
+		var s string
+		_ = rows.Scan(&s)
+		before = append(before, s)
+	}
+	if want := []string{`{"key": "vip", "created_at": "2026-01-02T03:04:05.123456Z"}`, `{"key": "vip", "created_at": "2026-01-02T04:04:05.123456Z"}`}; !slices.Equal(before, want) {
+		t.Errorf("befores %q, quer %q: cada um o Group que apagou", before, want)
+	}
+}
+
 func TestIntegratedSystemNamingUnregisteredMembersGetsThemInByteOrderAndNothingWritten(t *testing.T) {
 	groups, _, pool := groupsOn(t, "u1", "U2")
 	ctx := context.Background()

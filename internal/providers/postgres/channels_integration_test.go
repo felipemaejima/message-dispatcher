@@ -298,6 +298,36 @@ func TestIntegratedSystemDeletingAChannelFreesItsNameAndWritesItsAuditRow(t *tes
 	}
 }
 
+func TestIntegratedSystemDeletingAChannelPatchedSinceItsReadAuditsTheLastStoredVersionWithoutCredentials(t *testing.T) {
+	channels, pool := channelsOn(t)
+	ctx := context.Background()
+	ch, entry := channelCreation("acme", "email")
+	if err := channels.CreateChannel(ctx, ch, entry); err != nil {
+		t.Fatalf("erro criando: %v", err)
+	}
+	read, err := channels.Channel(ctx, "acme", "email") // the DELETE's read, before a concurrent PATCH
+	if err != nil {
+		t.Fatal(err)
+	}
+	patched, audit := channelUpdate(ch)
+	if err := channels.UpdateChannel(ctx, patched, ch.UpdatedAt, false, audit); err != nil {
+		t.Fatalf("erro alterando: %v", err)
+	}
+
+	if err := channels.DeleteChannel(ctx, "acme", "email", domain.AuditEntry{Project: "acme", Actor: entry.Actor, Action: "delete",
+		ResourceType: "channel", ResourceID: "email", Before: read, OccurredAt: patched.UpdatedAt.Add(time.Hour)}); err != nil {
+		t.Fatalf("erro apagando: %v", err)
+	}
+
+	var before string
+	if err := pool.QueryRow(ctx, `SELECT before::text FROM audit_log WHERE action = 'delete'`).Scan(&before); err != nil ||
+		before != `{"name": "email", "provider": "resend", "settings": {"from": "hello@acme.com"}, "created_at": "2026-01-02T03:04:05.123456Z", `+
+			`"rate_limit": 2.5, "updated_at": "2026-01-02T04:04:05.123456Z", "address_label": "email", `+
+			`"credentials_updated_at": "2026-01-02T03:04:05.123456Z"}` {
+		t.Errorf("before %s (%v), quer a versão do PATCH, sem credenciais", before, err)
+	}
+}
+
 func TestWritingAChannelThatIsGoneWritesNothingAndLeavesNoAuditRow(t *testing.T) {
 	channels, pool := channelsOn(t)
 	ctx := context.Background()

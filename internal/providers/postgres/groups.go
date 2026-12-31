@@ -47,19 +47,25 @@ func (g *Groups) ListGroups(ctx context.Context, project, after string, limit in
 // statement. It reads the citing Flows first, which spares the cascade, that
 // runs before flow_groups' RESTRICT, in the common case. A Flow's write that
 // committed in between fails the RESTRICT, and the transaction starts over,
-// to see it.
+// to see it. The audit's before is the row the DELETE returned, in the same
+// transaction: a read before it could be of a Group deleted and recreated since.
 // ponytail: retry sem backoff nem teto; só repete se um Flow citou o Group no meio, e a volta seguinte o vê.
 func (g *Groups) DeleteGroup(ctx context.Context, project, key string, audit domain.AuditEntry) error {
 	for {
-		err := audited(ctx, g.pool, audit, func(q *db.Queries) error {
+		err := auditedBy(ctx, g.pool, func(q *db.Queries) (domain.AuditEntry, error) {
 			flows, err := q.FlowsCitingGroup(ctx, db.FlowsCitingGroupParams{Project: project, GroupKey: key})
 			if err != nil {
-				return err
+				return audit, err
 			}
 			if len(flows) > 0 {
-				return domain.InUse{Flows: flows}
+				return audit, domain.InUse{Flows: flows}
 			}
-			return found(q.DeleteGroup(ctx, db.DeleteGroupParams{Project: project, Key: key}))
+			row, err := q.DeleteGroup(ctx, db.DeleteGroupParams{Project: project, Key: key})
+			if errors.Is(err, pgx.ErrNoRows) {
+				return audit, ports.ErrNotFound
+			}
+			audit.Before = domain.Group{Project: row.Project, Key: row.Key, CreatedAt: row.CreatedAt.Time}
+			return audit, err
 		})
 		if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.ConstraintName != "flow_groups_group" {
 			return err

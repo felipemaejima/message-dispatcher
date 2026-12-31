@@ -223,6 +223,7 @@ Entregue nesta spec, em `internal/application`, com testes unitários sobre o fa
 Cada escrita de Channel grava a sua linha no `audit_log`, pelo mecanismo de `tenancy`:
 - `resource_type` `channel`, `resource_id` = `name`, `action` `create`, `update` ou `delete`;
 - `before`/`after` com a forma de leitura do Channel. As `credentials` nunca entram, nem cifradas. Uma troca de credencial aparece como `credentials_updated_at` diferente.
+- O `before` do `delete` é a linha que o `DELETE … RETURNING` apagou, preenchida pelo adapter na transação da auditoria, como no [`DELETE` de Recipient](recipients-groups.md#merge-sob-lock): um `PATCH` concorrente não o deixa velho.
 
 ## Fluxo v1 até `direct-message`
 
@@ -285,6 +286,6 @@ Fora do v2: testar a credencial no cadastro, fallback para um Channel da instân
   - o cache: uma query por miss para todos os nomes que faltam, nenhuma query dentro dos 30 s (inclusive para o nome inexistente), recarga depois do TTL, e credencial ilegível tratada como não configurada;
   - a cifragem: o blob decifra só com a mesma AAD, e a chave anterior decifra quando a atual falha;
   - o `fake`: `error_rate` 1 sempre devolve erro, 0 nunca, e o `ctx` cancelado interrompe a espera.
-- O teste de integração do adapter Postgres prova que a coluna `credentials` não contém o texto em claro, que o blob copiado para outro Channel não decifra, que a escrita e a sua linha de `audit_log` entram juntas ou não entram, que a alteração sobre um `updated_at` que não é mais o da linha não grava nada, e que o `rotate-credentials` pula a linha alterada no meio. Ele também prova o que a cifragem no adapter tira do alcance dos fakes: com a chave atual errada e a anterior certa, um `PATCH` só de `settings` decifra pela anterior; e, depois do `rotate-credentials` e sem a chave velha, um `PATCH` só de `settings` ainda decifra.
+- O teste de integração do adapter Postgres prova que a coluna `credentials` não contém o texto em claro, que o blob copiado para outro Channel não decifra, que a escrita e a sua linha de `audit_log` entram juntas ou não entram, que a alteração sobre um `updated_at` que não é mais o da linha não grava nada, que o `rotate-credentials` pula a linha alterada no meio, e que o `before` do `DELETE` é a última versão gravada, mesmo depois de um `PATCH` posterior à leitura da `application`. Ele também prova o que a cifragem no adapter tira do alcance dos fakes: com a chave atual errada e a anterior certa, um `PATCH` só de `settings` decifra pela anterior; e, depois do `rotate-credentials` e sem a chave velha, um `PATCH` só de `settings` ainda decifra.
 - Uma mensagem v1 publicada pelo management continua sendo entregue pelo Resend.
 - `make ci` passa, inclusive o `sqlc generate` sem diff e o drift do OpenAPI com as rotas novas.
