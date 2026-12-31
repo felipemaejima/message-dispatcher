@@ -314,8 +314,8 @@ func recordAttempts(ctx context.Context, tx pgx.Tx, as []domain.AttemptRecord) (
 			provider_message_id, http_status, provider_code, error)
 		SELECT * FROM unnest($1::uuid[], $2::timestamptz[], $3::int[], $4::timestamptz[], $5::bigint[], $6::text[], $7::text[],
 			$8::text[], $9::int[], $10::text[], $11::text[])
-		ON CONFLICT (delivery_id, number, occurred_at) DO UPDATE SET duration_ms = excluded.duration_ms, result = excluded.result,
-			provider_message_id = excluded.provider_message_id, http_status = excluded.http_status,
+		ON CONFLICT (delivery_id, number, occurred_at) DO UPDATE SET started_at = excluded.started_at, duration_ms = excluded.duration_ms,
+			result = excluded.result, provider_message_id = excluded.provider_message_id, http_status = excluded.http_status,
 			provider_code = excluded.provider_code, error = excluded.error
 		WHERE attempts.result = 'sending'
 		RETURNING delivery_id, started_at, duration_ms, result, provider`,

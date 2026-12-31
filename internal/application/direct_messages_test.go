@@ -1085,6 +1085,26 @@ func TestSystemPublishingToARateLimitedChannelHasTheTailBeyond5sDeferredWithoutR
 	})
 }
 
+func TestProjectReadingTheAttemptsOfARateLimitedChannelSeesWhenEachProviderCallStartedAndHowLongItTook(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorker()
+		w.rateLimited(1)
+		w.notifier.onSend = func(context.Context) { time.Sleep(200 * time.Millisecond) } // the Provider takes 200 ms to answer
+		recorded := time.Now()
+
+		w.handle(t, manyRecipients(t, 3))
+
+		for i := range 3 {
+			id := domain.DeliveryID("acme", uuid.MustParse(publicationUUID), "", fmt.Sprintf("e:u-%02d", i), "email")
+			a := w.history.Attempts[portstest.AttemptKey{Delivery: id, Number: 1}]
+			// u-00 is sent at once; each next one waits for its token, 1 s after the previous one.
+			if want := recorded.Add(time.Duration(i) * time.Second); !a.StartedAt.Equal(want) || a.Duration != 200*time.Millisecond {
+				t.Errorf("u-%02d's Attempt started at %v and took %v, want %v and 200ms", i, a.StartedAt, a.Duration, want)
+			}
+		}
+	})
+}
+
 func TestRecipientsOfARateLimitedChannelNeverGetSendsFasterThanItsRateWhenTheProviderAnswersSlowly(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorker()
@@ -1228,6 +1248,12 @@ func TestWorkerStoppingWhileDeliveriesWaitForTheirTokensStopsWaitingRequeuesThem
 		}
 		if took := time.Since(start); took != 0 {
 			t.Errorf("took %v, want 0s: the others do not wait out their tokens", took)
+		}
+		for _, who := range []string{"u-01", "u-02"} { // never sent: the Attempt keeps the hour it was recorded
+			id := domain.DeliveryID("acme", uuid.MustParse(publicationUUID), "", "e:"+who, "email")
+			if a := w.history.Attempts[portstest.AttemptKey{Delivery: id, Number: 1}]; a.Result != domain.ResultSending || !a.StartedAt.Equal(start) {
+				t.Errorf("%s's Attempt %+v, want sending, started at %v", who, a, start)
+			}
 		}
 		channels, _ := w.channels.Channels(context.Background(), "acme", []string{"email"})
 		if wait := channels["email"].Limiter.Reserve().Delay(); wait != time.Second {

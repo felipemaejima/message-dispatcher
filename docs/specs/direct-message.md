@@ -272,7 +272,7 @@ Quatro tabelas particionadas por `RANGE` diário, sem partição `DEFAULT` e sem
 
 - **`publications`**: uma linha por Publication aceita, com `type`, `recipient_count` e `received_at`. Sem `content` nem `to`.
 - **`deliveries`**: a linha nasce no primeiro toque. Não há `pending` gravado.
-- **`attempts`**: o `number` é o `attempt_count` da Delivery depois do incremento. O `started_at` é gravado na primeira transação, e a duração e o desfecho na segunda. Uma Attempt que ficou em `sending` por crash fica assim para sempre.
+- **`attempts`**: o `number` é o `attempt_count` da Delivery depois do incremento. O `started_at` é o início da chamada ao Provider: a primeira transação grava provisoriamente a hora dela, e a segunda o corrige para a hora tomada logo antes do `Send`, depois da espera no bucket do Channel e no semáforo. O `duration_ms` é só o do `Send`, medido a partir desse `started_at`, e a segunda transação o grava junto do desfecho. Uma Attempt cuja segunda transação não aconteceu (SIGTERM antes do `Send`, pane de Postgres, crash) fica com o `started_at` provisório. Uma Attempt que ficou em `sending` por crash fica assim para sempre.
 - **`rejected_publications`**: só nas rejeições decididas pelo worker e só quando o `project` existe. Leva o `id` se ele veio, o `reason` e, em `invalid`, os erros `{field, rule}` em `detail`, sem o corpo. O `field` ecoa as chaves do corpo, e o adapter tira dele o NUL, que o `jsonb` recusa: sem isso, o `Reject` falharia e a Publication voltaria à fila para sempre. O poison, decidido pelo broker, fica fora.
 
 ### Port do histórico
