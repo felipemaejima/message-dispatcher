@@ -228,6 +228,7 @@ func TestIntegratedSystemSendingContentTheConfigurationRefusesGets422WithEachFie
 		`{"key": "welcome", "content": {"sms": {"text": "t"}}}`:  {"content.sms unknown"},
 		`{"key": "welcome", "content": {"gone": {"text": "t"}}}`: {"content.gone unknown"},
 		email(`"subject": "s", "html": "h", "body": "b"`):        {"content.email.body unknown"},
+		email(`"subject": "s", "html": "h", "": "x"`):            {"content.email. unknown"},
 		email(`"html": "h"`):                                                    {"content.email.subject required"},
 		html(strings.Repeat("a", 64<<10+1)):                                     {"content.email.html too_large"},
 		html(`{{define \"x\"}}x{{end}}`):                                        {"content.email.html forbidden"},

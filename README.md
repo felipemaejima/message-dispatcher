@@ -577,7 +577,7 @@ o caminho (`content.email.html`) e a regra:
 | `required` | campo obrigatório ausente ou vazio |
 | `too_large` | fonte acima de 64 KiB |
 | `syntax` | não compila: `html/template` no campo `html`, `text/template` nos `text` e `line`; uma função fora dos builtins do Go também cai aqui |
-| `forbidden` | `define`, `template`, `block` ou `call`; `range` sobre algo que não é uma cadeia de campos (`{{range 10}}`, `{{range $n}}`, `{{range (index .data "x")}}`); `range` além do orçamento: cada `range` itera até 1.000 elementos, e o campo não roda mais que 1.000 × 1.000 corpos (um par aninhado, ou 1.000 `range` lado a lado, cabe; três pares, não) |
+| `forbidden` | `define`, `template`, `block` ou `call`; `range` sobre algo que não é uma cadeia de campos (`{{range 10}}`, `{{range $n}}`, `{{range (index .data "x")}}`); `range` além do orçamento: cada `range` itera até 1.000 elementos, e o campo não roda mais que 1.000 × 1.000 corpos (um par aninhado, ou 1.000 `range` lado a lado, cabe; um par mais qualquer outro `range`, não) |
 | `escape` | no campo `html`, um erro de escape do `html/template`, como `<a href="{{.data.u}}` sem fechar as aspas |
 
 As mensagens do compilador dos erros `syntax` e `escape` vêm no `detail`, uma por linha, com o

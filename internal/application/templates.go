@@ -128,9 +128,13 @@ func (s *Templates) prepare(ctx context.Context, t *domain.Template, broken doma
 		if i := slices.IndexFunc(channels, func(c domain.Channel) bool { return c.Name == name }); i >= 0 {
 			provider = channels[i].Provider
 		}
+		if s.notifiers[provider] == nil {
+			refused.Errors = append(refused.Errors, domain.FieldError{Field: "content." + name, Rule: "unknown"})
+			continue
+		}
 		_, errs := compile(s.notifiers, provider, t.Content[name])
 		for _, e := range errs {
-			e.Field = strings.TrimSuffix("content."+name+"."+e.Field, ".") // "": the Channel's own
+			e.Field = "content." + name + "." + e.Field
 			refused.Errors = append(refused.Errors, e)
 			if e.Message != "" {
 				detail = append(detail, e.Field+": "+e.Message)

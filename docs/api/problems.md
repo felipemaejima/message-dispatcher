@@ -96,7 +96,7 @@ Em `POST /v1/templates` e `PUT /v1/templates/{key}`, sobre o conteúdo de cada C
 
 - o Channel inexistente no Project, ou com Provider fora do registro: `errors` com `{"field": "content.<channel>", "rule": "unknown"}`, sem checar os campos dele;
 - a checagem declarativa contra o `content` que o Provider declara: `unknown` (campo não declarado) ou `required` (obrigatório ausente ou vazio), com o caminho no `field` (`content.email.subject`);
-- as regras estruturais: `too_large` (fonte acima de 64 KiB), `syntax` (não compila, ou usa uma função fora dos builtins), `forbidden` (`define`, `template`, `block`, `call`, `range` que não é sobre uma cadeia de campos, mais de 2 `range` aninhados) e `escape` (no campo `html`, um erro de escape do `html/template`). As mensagens do compilador de `syntax` e `escape` vão no `detail`, uma por linha, com o caminho do campo; elas trazem a linha e um trecho da fonte, que é do próprio autor.
+- as regras estruturais: `too_large` (fonte acima de 64 KiB), `syntax` (não compila, ou usa uma função fora dos builtins), `forbidden` (`define`, `template`, `block`, `call`, `range` que não é sobre uma cadeia de campos, `range` além do orçamento: cada `range` itera até 1.000 elementos, e o campo não roda mais que 1.000 × 1.000 corpos, então um par aninhado ou 1.000 `range` lado a lado cabem, e um par mais qualquer outro `range` não) e `escape` (no campo `html`, um erro de escape do `html/template`). As mensagens do compilador de `syntax` e `escape` vão no `detail`, uma por linha, com o caminho do campo; elas trazem a linha e um trecho da fonte, que é do próprio autor.
 
 `flows` reaproveita este `type`.
 
