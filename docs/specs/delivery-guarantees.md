@@ -158,7 +158,7 @@ O adiamento não pode gastar Attempt, e `direct-message` grava a Attempt `sendin
 
 6. **Primeiro toque**, como em `direct-message`, com o máximo de Attempts [acima](#máximo-de-attempts).
 7. **Reserva** (novo): para cada Channel com limiter, as Deliveries que ganhariam Attempt, na ordem do `to`, reservam um token cada (`Reserve`). Se a espera de uma reserva passa de **5 s**, ela é cancelada (`Cancel`) e essa Delivery e as seguintes do Channel ficam **adiadas**: não ganham Attempt nesta volta. Uma Delivery nova adiada não ganha linha. Uma já existente fica como está.
-8. **Primeira transação**, só com as Deliveries que não foram adiadas. Se ela falha, as reservas são canceladas, e o desfecho é `retry(postgres)`.
+8. **Primeira transação**, só com as Deliveries que não foram adiadas. Se ela falha, as reservas são canceladas, e o desfecho é `retry(postgres)`, ou `dead_letter(postgres_error)` num erro de dados.
 9. **Envio**: a goroutine de cada Channel espera o horário de cada reserva, toma o [semáforo](#semáforo-por-channel) e espera o último envio do Channel na réplica mais 1/taxa antes de chamar o `Send`. Ler e avançar o último envio é um passo só, sob mutex. Assim um `Send` lento atrasa os seguintes, mesmo os de outra Publication, e eles nunca saem colados. A espera real pode então passar dos 5 s do teto, que vale só para a reserva.
 10. **Segunda transação**, como em `direct-message`.
 11. **Desfecho** pela [precedência](#port-consumer).

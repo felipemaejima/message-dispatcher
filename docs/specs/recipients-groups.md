@@ -145,7 +145,7 @@ Este trecho troca o [interino de `direct-message`](direct-message.md#interino-at
 - **`attributes`**: na Direct message, só entram no cadastro pelo `save`, porque ela não usa Template. Os números chegam ao cadastro com todos os dígitos que vieram na Publication: o worker lê o envelope sem passar os números por `float64`.
 - **NUL e número longo em `attributes`**: a validação do envelope, de `internal/domain`, comum à API e ao worker, recusa em `to[i].attributes`, com ou sem `save`, um NUL (`\u0000`) em qualquer chave ou string, com `{"field": "to[i].attributes", "rule": "nul"}`, e um número acima do [teto](#teto-dos-números), com `"rule": "range"`. Na API é o 400 `validation`; no worker, a rejeição dos passos 1 a 3. Vale sem `save` também, para a regra ser uma só: os `attributes` de um Recipient são o que o cadastro guarda.
 - **O que o jsonb ainda recusasse**, no `save`: com o teto, nenhum número do envelope passa do `numeric`, mas o adapter continua traduzindo a recusa do Postgres como rede de segurança. A recusa não muda numa reentrega, então o desfecho não é `retry(postgres)`, que repetiria a Publication para sempre: é a rejeição dos passos 1 a 3, `dead_letter(invalid)` com a linha em `rejected_publications`, sem Delivery nem Recipient gravados. O erro é `{"field": "to.attributes", "rule": "range"}` (ou `"nul"`), sem a posição no `to`, porque o Postgres recusa o lote sem dizer qual Recipient. Decidido assim para não entregar sem cadastrar o que o sistema pediu, sem que ele saiba.
-- **Pane de Postgres** no 4a ou no 5a: `retry(postgres)`, como em [`delivery-guarantees`](delivery-guarantees.md).
+- **Pane de Postgres** no 4a ou no 5a: `retry(postgres)`, e qualquer outra falha dele, `dead_letter(postgres_error)`, como em [`delivery-guarantees`](delivery-guarantees.md#pausa-por-pane-de-postgres).
 - **Fora do `audit_log`**: o `save` da Direct message, como o do Event, é escrita do worker. A fila não autentica, então não há uma chave como ator.
 - **Uma regra só**: a escolha do Address (inline em L, senão o cadastrado em L) é uma função de `internal/domain`, que o `flow_batch` de `flows` reaproveita.
 
@@ -166,7 +166,7 @@ O merge roda no adapter, sob o lock da linha, para que um `PATCH` e um `save` co
 - **`Patch`**, uma transação: `SELECT … FOR UPDATE` do Recipient, merge, `UPDATE` e a linha de auditoria. Se nada mudou, desfaz a transação, sem escrita.
 - **`Save`**, uma transação para todos os Recipients com `save` da Publication:
   1. `INSERT … SELECT FROM unnest(…) ON CONFLICT DO NOTHING` cria vazios os que faltam;
-  2. `SELECT … FOR UPDATE` de todos. Um Recipient apagado entre o 1 e o 2 não volta no `SELECT`: o adapter desfaz a transação e devolve um erro comum, que o worker trata como pane de Postgres (`retry(postgres)`). A reentrega refaz o `save`, porque nenhuma Delivery foi gravada, e cria de novo o apagado. Assim o `save` nunca some calado para um Recipient;
+  2. `SELECT … FOR UPDATE` de todos. Um Recipient apagado entre o 1 e o 2 não volta no `SELECT`: o adapter desfaz a transação e devolve um erro marcado como transitório, que o worker trata como pane de Postgres (`retry(postgres)`, ver [Transitório](delivery-guarantees.md#transitório)). A reentrega refaz o `save`, porque nenhuma Delivery foi gravada, e cria de novo o apagado. Assim o `save` nunca some calado para um Recipient;
   3. merge;
   4. `UPDATE … FROM unnest(…)`.
 
