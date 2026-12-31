@@ -235,6 +235,7 @@ func TestReplicaBootingDoesNotWaitForAnotherReplicasTickStillDeletingKeys(t *tes
 	if err != nil {
 		t.Fatalf("erro abrindo a transação: %v", err)
 	}
+	defer tx.Rollback(ctx) // a test failing early frees the connection the pool's Close waits for
 	if _, err := tx.Exec(ctx, `SELECT 1 FROM idempotency_keys FOR UPDATE`); err != nil {
 		t.Fatalf("erro travando a chave: %v", err)
 	}
