@@ -8,10 +8,13 @@ import (
 	"net"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/puddle/v2"
 
+	"github.com/felipemaejima/message-dispatcher/internal/domain"
 	"github.com/felipemaejima/message-dispatcher/internal/ports"
 )
 
@@ -45,13 +48,12 @@ func TestWorkerPausesOnlyForAPostgresFailureThatMayPassAndDeadLettersTheRest(t *
 		}
 	}
 
-	notFound := ports.ErrNotFound
 	data := map[string]error{
 		"23505 unique violation":     &pgconn.PgError{Code: "23505"},
 		"57014 query canceled":       &pgconn.PgError{Code: "57014"},
 		"23514 no partition":         &pgconn.PgError{Code: "23514"},
 		"42P01 undefined table":      &pgconn.PgError{Code: "42P01"},
-		"not found, for the core":    notFound,
+		"not found, for the core":    ports.ErrNotFound,
 		"an unreadable stored value": errors.New("json: cannot unmarshal"),
 	}
 	for name, err := range data {
@@ -65,5 +67,52 @@ func TestWorkerPausesOnlyForAPostgresFailureThatMayPassAndDeadLettersTheRest(t *
 	var none error
 	if classify(&none); none != nil {
 		t.Errorf("nil: %v, want nil", none)
+	}
+}
+
+// A closed pool fails every call without touching the network, as an outage
+// would: each method the worker calls must hand it back marked transient.
+func TestWorkerPausesWhenPostgresIsDownWhicheverMethodItCalls(t *testing.T) {
+	config, err := pgxpool.ParseConfig("postgres://app@127.0.0.1:1/app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := pgxpool.NewWithConfig(context.Background(), config) // lazy: MinConns 0 connects nothing
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool.Close()
+	channels, err := NewChannels(pool, newKey(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, recipients, flows := NewHistory(pool), NewRecipients(pool), NewFlows(pool)
+	ctx := context.Background()
+	project := "acme"
+	calls := map[string]func() error{
+		"Deliveries": func() error { _, err := history.Deliveries(ctx, project, time.Now(), nil); return err },
+		"Record":     func() error { return history.Record(ctx, domain.HistoryBatch{}) },
+		"Reject":     func() error { return history.Reject(ctx, domain.RejectedPublication{Project: project}) },
+		"RecordReport": func() error {
+			_, err := history.RecordReport(ctx, domain.ReportRecord{Project: project, Type: domain.ReportDelivered})
+			return err
+		},
+		"Project": func() error { _, err := NewProjects(pool).Project(ctx, project); return err },
+		"SaveRecipients": func() error {
+			return recipients.SaveRecipients(ctx, project, map[string]domain.RecipientPatch{"u1": {}}, time.Now())
+		},
+		"RegisteredRecipients": func() error { _, err := recipients.RegisteredRecipients(ctx, project, []string{"u1"}); return err },
+		"ChannelsByName":       func() error { _, err := channels.ChannelsByName(ctx, project, []string{"email"}); return err },
+		"EventFlows":           func() error { _, err := flows.EventFlows(ctx, project, "order.paid"); return err },
+		"FlowExists":           func() error { _, err := flows.FlowExists(ctx, project, 1); return err },
+		"TemplateVersion":      func() error { _, err := NewTemplates(pool).TemplateVersion(ctx, project, "welcome", 1); return err },
+		"Audience": func() error {
+			return NewGroups(pool).Audience(ctx, project, []string{"staff"}, nil, 1000, func([]string) error { return nil })
+		},
+	}
+	for name, call := range calls {
+		if err := call(); !errors.Is(err, ports.ErrPostgresTransient) {
+			t.Errorf("%s: %v, want it marked transient", name, err)
+		}
 	}
 }

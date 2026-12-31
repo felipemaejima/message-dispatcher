@@ -126,6 +126,8 @@ O adapter Postgres marca o erro transitório com o sentinela `ports.ErrPostgresT
 
 Fora da lista fica todo o resto, como uma constraint violada (`23505`), uma partição ausente, um `57014` (query cancelada) ou um valor que o adapter não consegue ler.
 
+- **Worker antes do `migrate`**: sem as tabelas, o Postgres responde `42P01` (tabela inexistente), que não é transitório, e as mensagens consumidas vão para a `.dead` como `postgres_error`, em vez de pausar o worker. Aceito: a ordem é do deploy (o Compose sobe o `work` depois do `migrate`), e o `42P01` passa no `Ping`, então pausar giraria sem fim do mesmo jeito que um erro de dados. Depois do `migrate`, as mensagens voltam republicadas da `.dead` (o replay), como em [Erro de dados](#erro-de-dados-postgres_error).
+
 ### Erro de dados: `postgres_error`
 
 - O handler devolve `dead_letter(postgres_error)`, com log `error` `postgres failed` contendo o erro, nunca o corpo. A decisão fica no ponto único por onde passam os quatro handlers, e os brokers não mudam: o `dead_letter` já é genérico nos dois adapters.
@@ -311,7 +313,7 @@ Fora do v2: limitador global entre réplicas, reprocessar a dead-letter pela API
   - a reserva: com `rate_limit`, a cauda além de 5 s fica adiada sem linha nem Attempt, a Delivery `retrying` adiada fica como está, a primeira transação que falha e o SIGTERM durante a espera cancelam as reservas, um `Send` lento não faz os seguintes saírem abaixo de 1/taxa, nem os de outra Publication, e o Channel sem `rate_limit` nunca espera;
   - a recarga do cache aplica uma taxa nova no limiter existente e o mantém quando outra chamada varre a entrada durante a query, e o semáforo limita as chamadas simultâneas a um Channel ao seu tamanho;
   - a pausa: a falha transitória de Postgres nos quatro handlers, inclusive a do `Reject`, devolve `retry(postgres)`, e qualquer outra devolve `dead_letter(postgres_error)`, com o log `error` sem o corpo;
-  - o helper do adapter Postgres classifica como transitório cada SQLSTATE da lista, o erro de rede, o EOF, o `ConnectError`, o pool fechado e o contexto vencido, e devolve como estão um `23505` e um `57014`;
+  - o helper do adapter Postgres classifica como transitório cada SQLSTATE da lista, o erro de rede, o EOF, o `ConnectError`, o pool fechado e o contexto vencido, e devolve como estão um `23505` e um `57014`; e cada um dos doze métodos que o worker chama devolve com o sentinela o erro de um pool fechado, sem rede, para que um método sem o helper não troque a pane por dead-letters;
   - o `Idempotency-Key`: o header fora da regra dá 400, as aspas do draft são removidas, a mesma chave em outro Project é outra chave, e o replay publica o mesmo objeto;
   - o adapter RabbitMQ, com um canal falso: `retry(attempt, n)` vira `reject` com `n` > `x-delivery-count` e `nack` com `n` ≤ `x-delivery-count`.
 - O teste de integração do adapter RabbitMQ, com atrasos curtos passados à função de topologia, prova que:
