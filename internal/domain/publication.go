@@ -126,26 +126,26 @@ func (r *Rejection) Error() string {
 // API, and validates its structure. On a *Rejection it still returns the
 // project and id it could read, for the log. Unknown fields are ignored.
 func ParseDirectMessage(body []byte) (DirectMessage, error) {
-	p, err := parseBody(body, TypeDirectMessage)
-	switch p := p.(type) {
-	case DirectMessage:
-		return p, err
-	case Envelope:
-		return DirectMessage{Envelope: p}, err
-	}
-	return DirectMessage{}, err
+	return parseAs(body, TypeDirectMessage, func(e Envelope) DirectMessage { return DirectMessage{Envelope: e} })
 }
 
 // ParseEvent is ParseDirectMessage for an Event.
 func ParseEvent(body []byte) (Event, error) {
-	p, err := parseBody(body, TypeEvent)
+	return parseAs(body, TypeEvent, func(e Envelope) Event { return Event{Envelope: e} })
+}
+
+// parseAs is parseBody of body as typ, read as T, or, refused before its type
+// was known, the Envelope it could read in a T.
+func parseAs[T any](body []byte, typ string, wrap func(Envelope) T) (T, error) {
+	p, err := parseBody(body, typ)
 	switch p := p.(type) {
-	case Event:
+	case T:
 		return p, err
 	case Envelope:
-		return Event{Envelope: p}, err
+		return wrap(p), err
 	}
-	return Event{}, err
+	var zero T
+	return zero, err
 }
 
 // ParsePublication reads a body off the queue by its type: a DirectMessage, an
