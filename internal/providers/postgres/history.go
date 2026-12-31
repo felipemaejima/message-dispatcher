@@ -510,8 +510,9 @@ func RunPartitionJob(ctx context.Context, pool *pgxpool.Pool, retentionDays int,
 		return created, dropped, 0, nil
 	}
 	// A replica booting waits for the lock: it must not wait for a backlog of keys.
+	// The batches go through the pool: a failed unlock has closed conn.
 	unlock()
-	deleted, err = deleteStaleIdempotencyKeys(ctx, conn, now.Add(-idempotencyKeyTTL))
+	deleted, err = deleteStaleIdempotencyKeys(ctx, pool, now.Add(-idempotencyKeyTTL))
 	return created, dropped, deleted, err
 }
 
@@ -524,10 +525,10 @@ const idempotencyKeysBatch = 10_000
 // tables. The outer filter spares a key the INSERT took over after the
 // subquery chose it. A failing batch stops it; the committed ones stay, and
 // it returns how many they deleted.
-func deleteStaleIdempotencyKeys(ctx context.Context, conn *pgxpool.Conn, cutoff time.Time) (int, error) {
+func deleteStaleIdempotencyKeys(ctx context.Context, pool *pgxpool.Pool, cutoff time.Time) (int, error) {
 	deleted := 0
 	for {
-		tag, err := conn.Exec(ctx, `DELETE FROM idempotency_keys WHERE (project, key) IN (
+		tag, err := pool.Exec(ctx, `DELETE FROM idempotency_keys WHERE (project, key) IN (
 				SELECT project, key FROM idempotency_keys WHERE created_at < $1 ORDER BY created_at LIMIT $2)
 			AND created_at < $1`, cutoff, idempotencyKeysBatch)
 		if err != nil {
