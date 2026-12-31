@@ -69,7 +69,7 @@ func TestWorkerRetryingADeliveryRejectsOnlyWhenItsAttemptPassesTheDeliveryCount(
 			d.Headers["x-delivery-count"] = tc.count
 		}
 
-		apply(d, tc.out, deadLettered)
+		apply(d, domain.QueueDefault, tc.out, deadLettered)
 
 		if ack.settled != tc.want {
 			t.Errorf("%s: settled %q, want %q", tc.name, ack.settled, tc.want)
@@ -94,52 +94,56 @@ func TestOperatorCountsEachOutcomeTheWorkerAppliedToTheBroker(t *testing.T) {
 		{"dead-letter confirmed", nil, domain.DeadLetter(domain.ReasonInvalid), deadLettered, "dead_letter"},
 		{"dead-letter not confirmed, back by nack", nil, domain.DeadLetter(domain.ReasonInvalid), deadLetterRefused, "requeued"},
 	} {
-		d := amqp.Delivery{Acknowledger: &acknowledger{}, Headers: amqp.Table{}}
-		if tc.count != nil {
-			d.Headers["x-delivery-count"] = tc.count
-		}
-		before := testutil.ToFloat64(consumerOutcomes.WithLabelValues(tc.want))
+		for _, queue := range []domain.Queue{domain.QueueDefault, domain.QueueBulk} {
+			d := amqp.Delivery{Acknowledger: &acknowledger{}, Headers: amqp.Table{}}
+			if tc.count != nil {
+				d.Headers["x-delivery-count"] = tc.count
+			}
+			before := testutil.ToFloat64(consumerOutcomes.WithLabelValues(tc.want, string(queue)))
 
-		apply(d, tc.out, tc.deadLetter)
+			apply(d, queue, tc.out, tc.deadLetter)
 
-		if got := testutil.ToFloat64(consumerOutcomes.WithLabelValues(tc.want)) - before; got != 1 {
-			t.Errorf("%s: outcome %q grew by %v, want 1", tc.name, tc.want, got)
+			if got := testutil.ToFloat64(consumerOutcomes.WithLabelValues(tc.want, string(queue))) - before; got != 1 {
+				t.Errorf("%s on %s: outcome %q grew by %v, want 1", tc.name, queue, tc.want, got)
+			}
 		}
 	}
 }
 
 func TestOperatorCountsEachPublicationTheWorkerDeadLetteredByItsReason(t *testing.T) {
 	for _, reason := range []domain.Reason{domain.ReasonMalformed, domain.ReasonTooLarge, domain.ReasonInvalid} {
-		before := testutil.ToFloat64(rejectedPublications.WithLabelValues(string(reason)))
+		for _, queue := range []domain.Queue{domain.QueueDefault, domain.QueueBulk} {
+			before := testutil.ToFloat64(rejectedPublications.WithLabelValues(string(reason), string(queue)))
 
-		apply(amqp.Delivery{Acknowledger: &acknowledger{}}, domain.DeadLetter(reason), deadLettered)
+			apply(amqp.Delivery{Acknowledger: &acknowledger{}}, queue, domain.DeadLetter(reason), deadLettered)
 
-		if got := testutil.ToFloat64(rejectedPublications.WithLabelValues(string(reason))) - before; got != 1 {
-			t.Errorf("rejected %q grew by %v, want 1", reason, got)
+			if got := testutil.ToFloat64(rejectedPublications.WithLabelValues(string(reason), string(queue))) - before; got != 1 {
+				t.Errorf("rejected %q on %s grew by %v, want 1", reason, queue, got)
+			}
 		}
 	}
 }
 
 func TestOperatorDoesNotCountARejectionWhoseDeadLetterWentBackToTheQueue(t *testing.T) {
-	before := testutil.ToFloat64(rejectedPublications.WithLabelValues(string(domain.ReasonUnknownType)))
+	before := testutil.ToFloat64(rejectedPublications.WithLabelValues(string(domain.ReasonUnknownType), "default"))
 
-	apply(amqp.Delivery{Acknowledger: &acknowledger{}}, domain.DeadLetter(domain.ReasonUnknownType), deadLetterRefused)
+	apply(amqp.Delivery{Acknowledger: &acknowledger{}}, domain.QueueDefault, domain.DeadLetter(domain.ReasonUnknownType), deadLetterRefused)
 
-	if got := testutil.ToFloat64(rejectedPublications.WithLabelValues(string(domain.ReasonUnknownType))) - before; got != 0 {
+	if got := testutil.ToFloat64(rejectedPublications.WithLabelValues(string(domain.ReasonUnknownType), "default")) - before; got != 0 {
 		t.Errorf("rejected %q grew by %v, want 0", domain.ReasonUnknownType, got)
 	}
 }
 
 func TestOperatorDoesNotCountAnOutcomeTheBrokerNeverGotOnAClosedChannel(t *testing.T) {
-	before := testutil.ToFloat64(consumerOutcomes.WithLabelValues("dead_letter"))
-	rejected := testutil.ToFloat64(rejectedPublications.WithLabelValues(string(domain.ReasonOutOfWindow)))
+	before := testutil.ToFloat64(consumerOutcomes.WithLabelValues("dead_letter", "default"))
+	rejected := testutil.ToFloat64(rejectedPublications.WithLabelValues(string(domain.ReasonOutOfWindow), "default"))
 
-	apply(amqp.Delivery{Acknowledger: &acknowledger{failing: true}}, domain.DeadLetter(domain.ReasonOutOfWindow), deadLettered)
+	apply(amqp.Delivery{Acknowledger: &acknowledger{failing: true}}, domain.QueueDefault, domain.DeadLetter(domain.ReasonOutOfWindow), deadLettered)
 
-	if got := testutil.ToFloat64(consumerOutcomes.WithLabelValues("dead_letter")) - before; got != 0 {
+	if got := testutil.ToFloat64(consumerOutcomes.WithLabelValues("dead_letter", "default")) - before; got != 0 {
 		t.Errorf("outcome dead_letter grew by %v, want 0", got)
 	}
-	if got := testutil.ToFloat64(rejectedPublications.WithLabelValues(string(domain.ReasonOutOfWindow))) - rejected; got != 0 {
+	if got := testutil.ToFloat64(rejectedPublications.WithLabelValues(string(domain.ReasonOutOfWindow), "default")) - rejected; got != 0 {
 		t.Errorf("rejected %q grew by %v, want 0", domain.ReasonOutOfWindow, got)
 	}
 }

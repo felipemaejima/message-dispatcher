@@ -19,12 +19,12 @@ import (
 var (
 	consumerOutcomes = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "dispatcher_consumer_outcomes_total",
-		Help: "Outcomes the worker applied to the broker.",
-	}, []string{"outcome"})
+		Help: "Outcomes the worker applied to the broker, by queue.",
+	}, []string{"outcome", "queue"})
 	rejectedPublications = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "dispatcher_rejected_publications_total",
-		Help: "Publications the worker dead-lettered, by reason.",
-	}, []string{"reason"})
+		Help: "Publications the worker dead-lettered, by reason and queue.",
+	}, []string{"reason", "queue"})
 )
 
 // prefetch is how many messages a replica handles at once, one goroutine each.
@@ -236,7 +236,7 @@ loop:
 			}
 			wg.Go(func() {
 				out := handler(handlers, d.Body)
-				apply(d, out, b.deadLetter)
+				apply(d, domain.QueueDefault, out, b.deadLetter)
 				if out == domain.RetryPostgres {
 					paused.Store(true)
 					select {
@@ -276,8 +276,9 @@ func connectionLost(err *amqp.Error) error {
 // goes back by nack. retry(attempt, n) rejects only when n passes the
 // x-delivery-count, so the count never exceeds the greatest failed Attempt;
 // every other return is a nack, which does not count. It counts the outcome
-// once its settlement is accepted (docs/specs/telemetry.md#consumer).
-func apply(d amqp.Delivery, out domain.Outcome, deadLetter func(context.Context, []byte, domain.Reason) error) {
+// once its settlement is accepted, labelled with queue, the one d came from
+// (docs/specs/telemetry.md#consumer).
+func apply(d amqp.Delivery, queue domain.Queue, out domain.Outcome, deadLetter func(context.Context, []byte, domain.Reason) error) {
 	var err error
 	outcome := "requeued"
 	switch {
@@ -291,7 +292,7 @@ func apply(d amqp.Delivery, out domain.Outcome, deadLetter func(context.Context,
 			break
 		}
 		if err = d.Ack(false); err == nil {
-			rejectedPublications.WithLabelValues(string(out.Reason)).Inc()
+			rejectedPublications.WithLabelValues(string(out.Reason), string(queue)).Inc()
 		}
 		outcome = "dead_letter"
 	case out.Kind == domain.OutcomeRetry && out.Cause == domain.CauseAttempt:
@@ -307,7 +308,7 @@ func apply(d amqp.Delivery, out domain.Outcome, deadLetter func(context.Context,
 		err = d.Nack(false, true)
 	}
 	if err == nil {
-		consumerOutcomes.WithLabelValues(outcome).Inc()
+		consumerOutcomes.WithLabelValues(outcome, string(queue)).Inc()
 	}
 }
 
