@@ -283,3 +283,37 @@ func TestAFlowCreatedWhileItsTemplateIsBeingDeletedIsRefused(t *testing.T) {
 		t.Errorf("erro %v, quer template unknown", err)
 	}
 }
+
+func TestAnEventReadsTheFlowsOfItsNameWithTheCurrentVersionOfTheirTemplateAndTheirGroups(t *testing.T) {
+	flows, templates, _, _ := flowsOn(t)
+	ctx := context.Background()
+	for _, f := range []string{"receipts", "audit"} {
+		flow, entry := flowCreation(f, "vip", "staff")
+		if _, err := flows.CreateFlow(ctx, flow, entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other, entry := flowCreation("other")
+	other.Event = "user.created"
+	if _, err := flows.CreateFlow(ctx, other, entry); err != nil {
+		t.Fatal(err)
+	}
+	tpl, tplEntry := templateWrite("receipt", "<p>{{.data.order_id}}</p>", "update")
+	tpl.Required = []string{"data.order_id"}
+	if _, err := templates.UpdateTemplate(ctx, tpl, tplEntry); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := flows.EventFlows(ctx, "acme", "order.paid")
+
+	if err != nil || len(got) != 2 || got[0].Key != "audit" || got[1].Key != "receipts" || got[0].ID == got[1].ID || got[0].ID == 0 {
+		t.Fatalf("Flows %+v (%v), quer audit e receipts, cada um com o seu id", got, err)
+	}
+	if f := got[1]; f.Template != (domain.TemplateRef{Key: "receipt", Version: 2}) || !slices.Equal(f.Required, []string{"data.order_id"}) ||
+		!slices.Equal(f.Groups, []string{"staff", "vip"}) {
+		t.Errorf("receipts %+v, quer a versão 2 de receipt com o required e os Groups em ordem", f)
+	}
+	if none, err := flows.EventFlows(ctx, "globex", "order.paid"); err != nil || len(none) != 0 {
+		t.Errorf("Flows de globex %+v (%v), quer nenhum", none, err)
+	}
+}
