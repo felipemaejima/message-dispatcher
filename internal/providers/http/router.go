@@ -185,8 +185,9 @@ func logRequests(logger *slog.Logger) gin.HandlerFunc {
 					attrs = append(attrs, "project", k.Project)
 				}
 			}
-			if extra, ok := c.Get(logAttrsKey); ok {
-				attrs = append(attrs, extra.([]any)...)
+			extra, _ := c.Get(logAttrsKey)
+			if extra, ok := extra.([]any); ok {
+				attrs = append(attrs, extra...)
 			}
 			level := slog.LevelDebug
 			switch {

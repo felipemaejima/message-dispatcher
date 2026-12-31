@@ -386,11 +386,7 @@ func (h *History) RecordReport(ctx context.Context, r domain.ReportRecord) (bool
 
 // countReport counts a RecordReport that did not fail.
 func countReport(r domain.ReportRecord, recorded bool) {
-	result := domain.ReportIgnored
-	if recorded {
-		result = domain.ReportRecorded
-	}
-	deliveryReportsTotal.WithLabelValues(r.Project, r.Channel, r.Provider, string(r.Type), string(result)).Inc()
+	deliveryReportsTotal.WithLabelValues(r.Project, r.Channel, r.Provider, string(r.Type), string(domain.ReportResultOf(recorded))).Inc()
 }
 
 func (h *History) RejectedPublications(ctx context.Context, f ports.RejectedFilter, limit int) ([]domain.RejectedPublication, error) {

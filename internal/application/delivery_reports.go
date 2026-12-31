@@ -41,10 +41,6 @@ func (h *DeliveryReports) handle(ctx context.Context, r domain.ReportRecord, err
 	if err != nil {
 		return failed(log, err)
 	}
-	result := domain.ReportIgnored
-	if recorded {
-		result = domain.ReportRecorded
-	}
-	log.Debug("delivery report "+string(result), "delivery_id", r.DeliveryID.String(), "type", r.Type)
+	log.Debug("delivery report "+string(domain.ReportResultOf(recorded)), "delivery_id", r.DeliveryID.String(), "type", r.Type)
 	return domain.Ack
 }
