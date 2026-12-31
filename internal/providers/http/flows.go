@@ -44,3 +44,48 @@ func getFlow(flows *application.Flows) gin.HandlerFunc {
 		return nil
 	})
 }
+
+// listFlows is GET /v1/flows: the page of the key's Project's Flows by key.
+func listFlows(flows *application.Flows) gin.HandlerFunc {
+	return handle(func(c *gin.Context) error {
+		k, _ := principal(c)
+		return pageByKey(c, domain.ValidSlug, func(after string, limit int) ([]domain.Flow, error) {
+			return flows.List(c.Request.Context(), k.Project, after, limit)
+		}, func(f domain.Flow) any { return f.Key })
+	})
+}
+
+// patchFlow is PATCH /v1/flows/{key}: 200 with the Flow. key is not a field of
+// the body, so sending it is the 400 of an unknown field.
+func patchFlow(flows *application.Flows) gin.HandlerFunc {
+	return handle(func(c *gin.Context) error {
+		var body struct {
+			Event    *string   `json:"event"`
+			Template *string   `json:"template"`
+			Groups   *[]string `json:"groups"`
+		}
+		if err := bind(c, &body); err != nil {
+			return err
+		}
+		actor, _ := principal(c)
+		f, err := flows.Update(c.Request.Context(), actor, actor.Project, c.Param("key"),
+			domain.FlowPatch{Event: body.Event, Template: body.Template, Groups: body.Groups})
+		if err != nil {
+			return err
+		}
+		c.JSON(http.StatusOK, f)
+		return nil
+	})
+}
+
+// deleteFlow is DELETE /v1/flows/{key}: 204, and the key is free at once.
+func deleteFlow(flows *application.Flows) gin.HandlerFunc {
+	return handle(func(c *gin.Context) error {
+		actor, _ := principal(c)
+		if err := flows.Delete(c.Request.Context(), actor, actor.Project, c.Param("key")); err != nil {
+			return err
+		}
+		c.Status(http.StatusNoContent)
+		return nil
+	})
+}

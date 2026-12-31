@@ -47,6 +47,43 @@ func (s *Flows) Get(ctx context.Context, project, key string) (domain.Flow, erro
 	return s.flows.Flow(ctx, project, key)
 }
 
+// List returns up to limit Flows of project after the key after, by key.
+func (s *Flows) List(ctx context.Context, project, after string, limit int) ([]domain.Flow, error) {
+	return s.flows.ListFlows(ctx, project, after, limit)
+}
+
+// Update applies patch to the Flow key of project, with its audit entry, made
+// by actor, and returns the result; a patch that changes nothing writes
+// nothing. Its errors are Create's, ports.ErrNotFound in place of
+// ports.ErrAlreadyExists.
+func (s *Flows) Update(ctx context.Context, actor domain.Key, project, key string, patch domain.FlowPatch) (domain.Flow, error) {
+	if !domain.ValidSlug(key) {
+		return domain.Flow{}, ports.ErrNotFound
+	}
+	var broken domain.FieldErrors
+	if patch.Event != nil && !domain.ValidEventName(*patch.Event) {
+		broken = append(broken, domain.FieldError{Field: "event", Rule: "pattern"})
+	}
+	if patch.Groups != nil {
+		broken = append(broken, groupsOutOfRule(*patch.Groups)...)
+	}
+	if broken != nil {
+		return domain.Flow{}, broken
+	}
+	return s.flows.UpdateFlow(ctx, project, key, patch, domain.AuditEntry{Project: project, Actor: domain.ActorOf(actor),
+		Action: domain.ActionUpdate, ResourceType: domain.ResourceFlow, ResourceID: key, OccurredAt: now()})
+}
+
+// Delete removes the Flow key of project, with its audit entry, made by
+// actor, or returns ports.ErrNotFound.
+func (s *Flows) Delete(ctx context.Context, actor domain.Key, project, key string) error {
+	if !domain.ValidSlug(key) {
+		return ports.ErrNotFound
+	}
+	return s.flows.DeleteFlow(ctx, project, key, domain.AuditEntry{Project: project, Actor: domain.ActorOf(actor),
+		Action: domain.ActionDelete, ResourceType: domain.ResourceFlow, ResourceID: key, OccurredAt: now()})
+}
+
 // groupsOutOfRule lists the keys of groups out of the slug rule or repeated.
 func groupsOutOfRule(groups []string) (broken domain.FieldErrors) {
 	seen := map[string]bool{}

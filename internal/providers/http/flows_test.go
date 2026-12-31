@@ -3,6 +3,7 @@ package http
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -211,5 +212,138 @@ func TestManagerReachingAFlowOfAnotherProjectOrOutOfTheRuleGets404(t *testing.T)
 	}
 	if len(st.flows.Stored) != 1 || len(st.flows.Audit) != 1 || st.flows.Stored[0].Event != "order.paid" {
 		t.Errorf("stored %v, audit %v, want the acme Flow untouched", st.flows.Stored, st.flows.Audit)
+	}
+}
+
+// flowBody decodes a read of a Flow.
+func flowBody(t *testing.T, w *httptest.ResponseRecorder) domain.Flow {
+	t.Helper()
+	var f domain.Flow
+	if err := json.Unmarshal(w.Body.Bytes(), &f); err != nil {
+		t.Fatalf("body %s: %v", w.Body.String(), err)
+	}
+	return f
+}
+
+func TestManagerListsTheFlowsOfItsProjectByKey(t *testing.T) {
+	r, _ := withFlows(t)
+	for _, key := range []string{"zeta", "alpha", "mid"} {
+		if w := postAs(r, "/v1/flows", "Bearer "+manageKey, `{"key": "`+key+`", "event": "order.paid", "template": "receipt"}`); w.Code != http.StatusCreated {
+			t.Fatalf("status %d, body %s", w.Code, w.Body.String())
+		}
+	}
+
+	first := get(r, "/v1/flows?limit=2", "Bearer "+manageKey)
+	var page struct {
+		Data       []domain.Flow `json:"data"`
+		NextCursor string        `json:"next_cursor"`
+	}
+	if err := json.Unmarshal(first.Body.Bytes(), &page); err != nil || first.Code != http.StatusOK {
+		t.Fatalf("status %d, body %s (%v)", first.Code, first.Body.String(), err)
+	}
+	if len(page.Data) != 2 || page.Data[0].Key != "alpha" || page.Data[1].Key != "mid" || page.NextCursor == "" ||
+		page.Data[0].Template != "receipt" || page.Data[0].Groups == nil {
+		t.Fatalf("page %+v, want alpha and mid, whole, and a cursor", page)
+	}
+	second := get(r, "/v1/flows?limit=2&cursor="+page.NextCursor, "Bearer "+manageKey)
+	if !strings.Contains(second.Body.String(), `"key":"zeta"`) || strings.Contains(second.Body.String(), `"key":"mid"`) {
+		t.Errorf("second page %s, want only zeta", second.Body.String())
+	}
+	if other := get(r, "/v1/flows", "Bearer "+globexKey); other.Code != http.StatusOK || !strings.Contains(other.Body.String(), `"data":[]`) {
+		t.Errorf("globex: status %d, body %s, want an empty page", other.Code, other.Body.String())
+	}
+}
+
+func TestManagerPatchingAFlowKeepsWhatItOmitsReplacesTheGroupsAndAuditsTheUpdate(t *testing.T) {
+	r, st := withFlows(t)
+	created := postAs(r, "/v1/flows", "Bearer "+manageKey, receipts)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("status %d, body %s", created.Code, created.Body.String())
+	}
+	before := flowBody(t, created)
+
+	w := patchAs(r, "/v1/flows/receipts", "Bearer "+manageKey, `{"template": "welcome", "groups": ["vip"]}`)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d, body %s, want 200", w.Code, w.Body.String())
+	}
+	got := flowBody(t, w)
+	if got.Key != "receipts" || got.Event != "order.paid" || got.Template != "welcome" || !slices.Equal(got.Groups, []string{"vip"}) ||
+		!got.CreatedAt.Equal(before.CreatedAt) || !got.UpdatedAt.After(before.UpdatedAt) {
+		t.Errorf("Flow %+v, want event kept, template welcome, groups [vip], updated_at moved", got)
+	}
+	if len(st.flows.Audit) != 2 {
+		t.Fatalf("audit %+v, want the create and the update", st.flows.Audit)
+	}
+	entry := st.flows.Audit[1]
+	if entry.Action != domain.ActionUpdate || entry.ResourceType != "flow" || entry.ResourceID != "receipts" ||
+		entry.Before.(domain.Flow).Template != "receipt" || entry.After.(domain.Flow).Template != "welcome" {
+		t.Errorf("entry %+v, want a flow update from receipt to welcome", entry)
+	}
+	if read := get(r, "/v1/flows/receipts", "Bearer "+manageKey); read.Body.String() != w.Body.String() {
+		t.Errorf("GET %s, want %s", read.Body.String(), w.Body.String())
+	}
+}
+
+func TestManagerPatchingAFlowWithNothingNewGets200WithoutWritingOrAuditing(t *testing.T) {
+	r, st := withFlows(t)
+	created := postAs(r, "/v1/flows", "Bearer "+manageKey, receipts)
+
+	for _, body := range []string{`{}`, `{"event": "order.paid", "template": "receipt", "groups": ["vip", "staff"]}`} {
+		w := patchAs(r, "/v1/flows/receipts", "Bearer "+manageKey, body)
+
+		if w.Code != http.StatusOK || w.Body.String() != created.Body.String() {
+			t.Errorf("%s: status %d, body %s, want 200 with %s", body, w.Code, w.Body.String(), created.Body.String())
+		}
+	}
+	if len(st.flows.Audit) != 1 {
+		t.Errorf("audit %+v, want only the create", st.flows.Audit)
+	}
+}
+
+func TestManagerPatchingAFlowOutOfTheRulesGetsTheErrorAndNothingWritten(t *testing.T) {
+	for body, want := range map[string]string{
+		`{"key": "other"}`:              "400 <nil> unknown",
+		`{"event": "Bad"}`:              "400 event pattern",
+		`{"groups": ["vip", "vip"]}`:    "400 groups[1] unique",
+		`{"groups": ["a b"]}`:           "400 groups[0] pattern",
+		`{"template": "gone"}`:          "422 template unknown",
+		`{"template": ""}`:              "422 template unknown",
+		`{"groups": ["vip", "nobody"]}`: "422 groups[1] unknown",
+	} {
+		r, st := withFlows(t)
+		if w := postAs(r, "/v1/flows", "Bearer "+manageKey, receipts); w.Code != http.StatusCreated {
+			t.Fatalf("status %d, body %s", w.Code, w.Body.String())
+		}
+
+		w := patchAs(r, "/v1/flows/receipts", "Bearer "+manageKey, body)
+
+		if got := fmt.Sprint(w.Code, " ", strings.Join(fieldErrors(t, w), ", ")); got != want {
+			t.Errorf("%s: got %s, want %s", body, got, want)
+		}
+		if len(st.flows.Audit) != 1 || st.flows.Stored[0].Template != "receipt" || len(st.flows.Stored[0].Groups) != 2 {
+			t.Errorf("%s: stored %+v, want the Flow untouched", body, st.flows.Stored)
+		}
+	}
+}
+
+func TestManagerDeletingAFlowFreesItsKeyAndAuditsTheDeletion(t *testing.T) {
+	r, st := withFlows(t)
+	created := postAs(r, "/v1/flows", "Bearer "+manageKey, receipts)
+
+	w := deleteAs(r, "/v1/flows/receipts", "Bearer "+manageKey)
+
+	if w.Code != http.StatusNoContent || len(st.flows.Stored) != 0 {
+		t.Fatalf("status %d, stored %v, want 204 and nothing stored", w.Code, st.flows.Stored)
+	}
+	entry := st.flows.Audit[1]
+	if entry.Action != domain.ActionDelete || entry.ResourceType != "flow" || entry.ResourceID != "receipts" || entry.After != nil {
+		t.Errorf("entry %+v, want a flow delete", entry)
+	}
+	if b, _ := json.Marshal(entry.Before); string(b) != created.Body.String() {
+		t.Errorf("before %s, want the Flow read %s", b, created.Body.String())
+	}
+	if again := postAs(r, "/v1/flows", "Bearer "+manageKey, receipts); again.Code != http.StatusCreated {
+		t.Errorf("recreate: status %d, body %s, want 201", again.Code, again.Body.String())
 	}
 }
