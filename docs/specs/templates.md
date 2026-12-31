@@ -54,7 +54,7 @@ O 2, o 3 e o 4 são independentes entre si. Cada ticket atualiza as docs que mud
 
 ### Soft delete
 
-Apagar um Template marca o Template como apagado: ele some das rotas de leitura, de `PUT` e da listagem, e a `key` fica livre para um Template novo, com outro id interno. As versões continuam legíveis por `GET /templates/{key}/versions/{n}`. A recusa de apagar um Template citado por um Flow chega com `flows` (ver [Fora desta spec](#fora-desta-spec)).
+Apagar um Template marca o Template como apagado: ele some das rotas de leitura, de `PUT` e da listagem, e a `key` fica livre para um Template novo, com outro id interno. As versões continuam legíveis por `GET /templates/{key}/versions/{n}`. Enquanto algum Flow citar o Template, o `DELETE` é recusado com 409 `in-use` e a extensão `flows` ([Template e Group em uso](flows.md#template-e-group-em-uso)).
 
 ## Validação no cadastro
 
@@ -321,7 +321,6 @@ Nenhuma variável nova.
 | A versão congelada na expansão, levada no `flow_batch`, e a versão do Template em `deliveries` e nos Flow runs | `flows` |
 | Decodificar o `data` do lote e os `attributes` lidos no lote com `UseNumber`, antes do `TemplateData` | `flows` |
 | O teto de elementos no `data` do Event (API e fila) e no `save` do Event | `flows` |
-| 409 (extensão `flows`) ao apagar um Template citado por um Flow, e 422 para um Flow com Template inexistente | `flows` |
 | Template e Flow no `setup()` do k6 dos cenários de Event → Flow | `benchmark` |
 
 Fora do v2: MJML, preview de Template, tipos ou JSON Schema no `required`, conferência cruzada entre a árvore e o `required`, funções próprias e templates reutilizáveis (`define`/`template`/`block`).

@@ -69,7 +69,7 @@ A função roda separada sobre `addresses` e sobre `attributes`. O documento do 
 - **`key`**: slug imutável, `^[a-z0-9-]{1,64}$`, único no Project, pela mesma função do slug de Project e do nome de Channel. Não há renomear.
 - **Leitura**: `{key, created_at}`, sem contagem de membros. Não há `PATCH`, porque a `key` é o único campo.
 - **Membros explícitos**: um Recipient pode estar em vários Groups. Não há segmento por regra.
-- **Exclusão física**: os membros saem junto, e a `key` fica livre na hora. A recusa de um Group citado por um Flow chega com `flows` (ver [Fora desta spec](#fora-desta-spec)). `// ponytail: cascata síncrona no DELETE; apagar os membros em lotes se um Group de 1M segurar o request.`
+- **Exclusão física**: os membros saem junto, e a `key` fica livre na hora. Enquanto algum Flow citar o Group, o `DELETE` é recusado com 409 `in-use` e a extensão `flows` ([Template e Group em uso](flows.md#template-e-group-em-uso)). `// ponytail: cascata síncrona no DELETE; apagar os membros em lotes se um Group de 1M segurar o request.`
 
 ### Membros em lote
 
@@ -237,7 +237,6 @@ Nenhuma variável nova.
 | O quê | Spec dona |
 |---|---|
 | `save` do Event na expansão, o `to` do Event, a audiência paginada dos Groups do Flow e a deduplicação de `to` ∪ Groups | `flows` |
-| 409 (extensão `flows`) ao apagar um Group citado por um Flow, e 422 para um Flow com Group inexistente | `flows` |
 | A leitura de `.recipient.attributes` e `.recipient.addresses` no lote, para os [Dados do template](templates.md#dados-do-template), e o `missing_data` | `flows` |
 | Como o S4 cadastra os 100k Recipients antes dos membros do Group | `benchmark` |
 
