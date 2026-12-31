@@ -1934,7 +1934,8 @@ components:
         Tem external_id, addresses ou os dois. Em cada Channel, o Address e o inline no rotulo
         do Channel, senao o cadastrado do external_id nesse rotulo; sem nenhum, a Delivery fica
         skipped com missing_address, ou com recipient_not_found se o external_id nao esta
-        cadastrado e nao veio Address inline. Com save, addresses e attributes entram no
+        cadastrado e nao veio Address inline. O missing_address vale so num Provider que exige
+        o Address: com address_optional (ver o schema Provider), a Delivery segue sem Address. Com save, addresses e attributes entram no
         cadastro por JSON Merge Patch, na primeira volta do worker, sem linha de auditoria.
       properties:
         external_id:
@@ -2156,11 +2157,11 @@ components:
     Provider:
       type: object
       description: O que um Provider declara para os seus Channels e para o conteudo de uma Delivery por ele
-      required: [name, settings, credentials, content]
+      required: [name, settings, credentials, content, address_optional]
       properties:
         name:
           type: string
-          description: O nome do Provider, o mesmo do campo provider do Channel (resend, fake)
+          description: O nome do Provider, o mesmo do campo provider do Channel (resend, discord, fake)
         settings:
           type: array
           description: Campos de settings do Channel, que nao sao segredo
@@ -2176,6 +2177,13 @@ components:
           description: Campos de conteudo de uma Delivery pelo Provider
           items:
             $ref: "#/components/schemas/ProviderField"
+        address_optional:
+          type: boolean
+          description: |
+            true quando o Provider alcanca o Recipient sem Address: um Recipient sem o
+            address_label do Channel recebe a Delivery, em vez de terminar skipped com
+            missing_address (o discord, cuja mensagem vai para um canal). O address_label
+            do Channel continua obrigatorio em todo Provider.
     ProviderField:
       type: object
       required: [name, kind, required]

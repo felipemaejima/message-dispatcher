@@ -125,7 +125,7 @@ func (h *FlowBatches) handle(ctx context.Context, b domain.FlowBatch, err error)
 		missing := domain.MissingPaths(required, data) != nil
 		for j := range names {
 			t := &targets[i*len(names)+j]
-			t.address, t.skipped = domain.AddressOn(routes[t.delivery.Channel].channel.AddressLabel, r.Addresses, reg.Addresses, found)
+			t.address, t.skipped = routes[t.delivery.Channel].addressFor(r.Addresses, reg.Addresses, found)
 			if t.skipped == "" && missing {
 				t.skipped = domain.MissingData
 			}

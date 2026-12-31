@@ -106,3 +106,27 @@ func TestSystemPublishingAttributesWithOver1000ItemsInAnArrayOrObjectHasTheFirst
 		}
 	}
 }
+
+func TestRecipientWithoutTheChannelsLabelIsDeliveredWhenTheProviderDoesNotRequireAnAddress(t *testing.T) {
+	registered := map[string]string{"email": "a@x.com"}
+
+	for name, c := range map[string]struct {
+		inline   map[string]string
+		found    bool
+		optional bool
+		address  string
+		reason   DeliveryReason
+	}{
+		"registered under another label, Address required": {nil, true, false, "", MissingAddress},
+		"registered under another label, Address optional": {nil, true, true, "", ""},
+		"inline under another label, Address optional":     {map[string]string{"email": "b@x.com"}, false, true, "", ""},
+		"not in the registry, Address optional":            {nil, false, true, "", RecipientNotFound},
+		"with the label, Address optional":                 {map[string]string{"discord_user_id": "1"}, true, true, "1", ""},
+	} {
+		address, reason := AddressOn("discord_user_id", c.inline, registered, c.found, c.optional)
+
+		if address != c.address || reason != c.reason {
+			t.Errorf("%s: got %q, %q; want %q, %q", name, address, reason, c.address, c.reason)
+		}
+	}
+}

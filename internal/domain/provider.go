@@ -26,13 +26,15 @@ type Field struct {
 }
 
 // ProviderFields is what a Provider declares: the Channel's settings and
-// credentials, the content a Delivery through it carries, and the most
+// credentials, the content a Delivery through it carries, whether a Recipient
+// without the Channel's Address label still gets the Delivery, and the most
 // Attempts a Delivery gets, from 0 to MaxAttempts, 0 meaning MaxAttempts.
 type ProviderFields struct {
-	Settings    []Field `json:"settings"`
-	Credentials []Field `json:"credentials"`
-	Content     []Field `json:"content"`
-	MaxAttempts int     `json:"-"`
+	Settings        []Field `json:"settings"`
+	Credentials     []Field `json:"credentials"`
+	Content         []Field `json:"content"`
+	AddressOptional bool    `json:"address_optional"`
+	MaxAttempts     int     `json:"-"`
 }
 
 // ChannelConfig is a Channel's settings and decrypted credentials, as the
