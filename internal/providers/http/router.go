@@ -51,6 +51,7 @@ type Services struct {
 	Templates       *application.Templates
 	Recipients      *application.Recipients
 	Groups          *application.Groups
+	Flows           *application.Flows
 	Notifiers       map[string]ports.Notifier // the Provider registry, keyed by Provider name
 	Publisher       ports.Publisher           // the broker POST /v1/direct-messages publishes to
 	IdempotencyKeys ports.IdempotencyKeys     // the Idempotency-Key of POST /v1/direct-messages
@@ -103,6 +104,9 @@ func router(logger *slog.Logger, s Services) *gin.Engine {
 	groups.POST("/:key/members", changeMembers(s.Groups, s.Groups.AddMembers))
 	groups.DELETE("/:key/members", changeMembers(s.Groups, s.Groups.RemoveMembers))
 	groups.GET("/:key/members", listMembers(s.Groups))
+	flows := v1.Group("/flows", authenticate(s.Keys), projectKeyCovering(domain.ScopeManage))
+	flows.POST("", createFlow(s.Flows))
+	flows.GET("/:key", getFlow(s.Flows))
 	v1.GET("/providers", authenticate(s.Keys), projectKeyCovering(domain.ScopeManage), listProviders(s.Notifiers))
 	v1.POST("/direct-messages", authenticate(s.Keys), projectKeyCovering(domain.ScopePublish), createDirectMessage(s.Publisher, s.IdempotencyKeys))
 	v1.GET("/publications/:id", authenticate(s.Keys), projectKeyCovering(domain.ScopePublish, domain.ScopeManage), getPublication(s.HistoryReader))

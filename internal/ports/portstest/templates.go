@@ -15,6 +15,7 @@ import (
 type Templates struct {
 	Versions []domain.Template
 	Audit    []domain.AuditEntry
+	Flows    *Flows // the Flows that may cite a Template; nil for none
 	live     []liveTemplate
 	ids      []int // the Template id of each of Versions
 	lastID   int

@@ -16,6 +16,7 @@ type Groups struct {
 	Stored     []domain.Group
 	Members    []Member
 	Recipients *Recipients
+	Flows      *Flows // the Flows that may cite a Group; nil for none
 	Audit      []domain.AuditEntry
 }
 
