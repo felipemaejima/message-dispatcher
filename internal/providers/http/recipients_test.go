@@ -3,6 +3,7 @@ package http
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -120,12 +121,27 @@ func storedRecipient(project, externalID string) domain.RegisteredRecipient {
 		Addresses: map[string]string{"email": "a@b.com", "phone": "+5511999999999"}, Attributes: map[string]any{}, CreatedAt: at, UpdatedAt: at}
 }
 
+// jsonList is a JSON array of n ones.
+func jsonList(n int) string { return "[" + strings.TrimSuffix(strings.Repeat("1,", n), ",") + "]" }
+
+// manyKeys is a JSON object of n keys, named prefix and a number.
+func manyKeys(prefix string, n int) string {
+	keys := make([]string, n)
+	for i := range keys {
+		keys[i] = fmt.Sprintf(`"%s%d": 1`, prefix, i)
+	}
+	return "{" + strings.Join(keys, ",") + "}"
+}
+
 func TestIntegratedSystemRegisteringARecipientOutOfTheRulesGets400ListingEachFieldAndNothingStored(t *testing.T) {
 	for body, want := range map[string][]string{
-		`{"external_id": "` + strings.Repeat("é", 256) + `"}`: {"external_id max"},
-		`{"external_id": "u\u0001"}`:                          {"external_id control"},
-		`{"external_id": "u\u0085"}`:                          {"external_id control"},
-		`{}`:                                                  {"external_id min"},
+		`{"external_id": "u1", "attributes": {"tags": ` + jsonList(1001) + `}}`:           {"attributes.tags too_many_items"},
+		`{"external_id": "u1", "attributes": ` + manyKeys("k", 1001) + `}`:                {"attributes too_many_items"},
+		`{"external_id": "u1", "attributes": {"a\u0000": ` + jsonList(1001) + `}}`:        {"attributes nul"},
+		`{"external_id": "` + strings.Repeat("é", 256) + `"}`:                             {"external_id max"},
+		`{"external_id": "u\u0001"}`:                                                      {"external_id control"},
+		`{"external_id": "u\u0085"}`:                                                      {"external_id control"},
+		`{}`:                                                                              {"external_id min"},
 		`{"external_id": "u1", "addresses": {"e-mail": "a@b.com"}}`:                       {"addresses.e-mail pattern"},
 		`{"external_id": "u1", "addresses": {"email": ""}}`:                               {"addresses.email required"},
 		`{"external_id": "u1", "addresses": {"email": null}}`:                             {"addresses.email required"},
@@ -390,6 +406,48 @@ func TestIntegratedSystemPatchingARecipientOutOfTheRulesGets400AndNothingChanges
 		if len(recipients.Audit) != 0 || len(recipients.Stored[0].Addresses) != 2 {
 			t.Errorf("%s: stored %v, want it unchanged", body, recipients.Stored)
 		}
+	}
+}
+
+// 900 keys stored and 200 new pass alone and sum 1,100: the result counts.
+func TestIntegratedSystemPatchingAttributesWhoseMergePasses1000KeysGets400AndNothingChanges(t *testing.T) {
+	stored := storedRecipient("acme", "u1")
+	stored.Attributes = map[string]any{}
+	for i := range 900 {
+		stored.Attributes[fmt.Sprintf("old%d", i)] = json.Number("1")
+	}
+	recipients := &portstest.Recipients{Stored: []domain.RegisteredRecipient{stored}}
+	r := withRecipients(recipients)
+
+	w := patchAs(r, "/v1/recipients/u1", "Bearer "+manageKey, `{"attributes": `+manyKeys("new", 200)+`}`)
+
+	if w.Code != http.StatusBadRequest || problemBody(t, w)["type"] != problemsURL+"validation" {
+		t.Fatalf("status %d, body %.300s, want 400 validation", w.Code, w.Body.String())
+	}
+	if got := fieldErrors(t, w); !slices.Equal(got, []string{"attributes too_many_items"}) {
+		t.Errorf("errors %q, want attributes too_many_items", got)
+	}
+	if len(recipients.Audit) != 0 || len(recipients.Stored[0].Attributes) != 900 {
+		t.Errorf("%d attributes stored, audit %v, want the 900 unchanged", len(recipients.Stored[0].Attributes), recipients.Audit)
+	}
+
+	if w := patchAs(r, "/v1/recipients/u1", "Bearer "+manageKey, `{"attributes": `+manyKeys("new", 100)+`}`); w.Code != http.StatusOK {
+		t.Errorf("1,000 keys: status %d, body %.300s, want 200", w.Code, w.Body.String())
+	}
+}
+
+func TestIntegratedSystemPatchingOnlyAnAddressOfARecipientStoredOverTheLimitGetsItChanged(t *testing.T) {
+	stored := storedRecipient("acme", "u1")
+	stored.Attributes = map[string]any{}
+	for i := range 1100 {
+		stored.Attributes[fmt.Sprintf("old%d", i)] = json.Number("1")
+	}
+	recipients := &portstest.Recipients{Stored: []domain.RegisteredRecipient{stored}}
+
+	w := patchAs(withRecipients(recipients), "/v1/recipients/u1", "Bearer "+manageKey, `{"addresses": {"email": "new@b.com"}}`)
+
+	if w.Code != http.StatusOK || recipients.Stored[0].Addresses["email"] != "new@b.com" {
+		t.Errorf("status %d, body %.300s, want 200 with the email changed", w.Code, w.Body.String())
 	}
 }
 

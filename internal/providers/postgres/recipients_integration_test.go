@@ -6,6 +6,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -412,6 +413,50 @@ func TestSaveOfAttributesJSONBCannotStoreGetsTheFieldErrorAndWritesNothing(t *te
 		if u1, _ := recipients.Recipient(ctx, "acme", "u1"); u1.Addresses["sms"] != "" {
 			t.Errorf("%s: u1 %v, quer sem o sms", attributes, u1.Addresses)
 		}
+	}
+}
+
+// keysFrom is an attributes value of n keys named prefix and a number.
+func keysFrom(prefix string, n int) map[string]any {
+	out := map[string]any{}
+	for i := range n {
+		out[prefix+strconv.Itoa(i)] = json.Number("1")
+	}
+	return out
+}
+
+// 900 keys stored and 200 new pass alone and sum 1,100: the merge under the
+// lock refuses the result, and nothing is written.
+func TestPatchOrSaveWhoseMergePasses1000KeysIsRefusedAndWritesNothing(t *testing.T) {
+	recipients, pool := recipientsOn(t)
+	ctx := context.Background()
+	r, entry := recipientCreation("acme", "u-z")
+	r.Attributes = keysFrom("old", 900)
+	if _, err := recipients.CreateRecipient(ctx, r, entry); err != nil {
+		t.Fatal(err)
+	}
+	added := keysFrom("new", 200)
+
+	_, patchErr := recipients.PatchRecipient(ctx, "acme", "u-z", domain.RecipientPatch{Attributes: &added}, patchEntry("acme", "u-z", time.Now().UTC()))
+	plan := map[string]any{"plan": "pro"}
+	saveErr := recipients.SaveRecipients(ctx, "acme", map[string]domain.RecipientPatch{"u-a": {Attributes: &plan}, "u-z": {Attributes: &added}}, time.Now().UTC())
+
+	var broken domain.FieldErrors
+	if want := (domain.FieldErrors{{Field: "attributes", Rule: "too_many_items"}}); !errors.As(patchErr, &broken) || !slices.Equal(broken, want) {
+		t.Errorf("Patch: erro %v, quer %v", patchErr, want)
+	}
+	var refused domain.RecipientRefused
+	if !errors.As(saveErr, &refused) || refused.ExternalID != "u-z" || !slices.Equal(refused.Errors, domain.FieldErrors{{Field: "attributes", Rule: "too_many_items"}}) {
+		t.Errorf("Save: erro %v, quer u-z recusado em attributes", saveErr)
+	}
+	if u, _ := recipients.Recipient(ctx, "acme", "u-z"); len(u.Attributes) != 900 {
+		t.Errorf("u-z com %d chaves, quer as 900", len(u.Attributes))
+	}
+	if _, err := recipients.Recipient(ctx, "acme", "u-a"); !errors.Is(err, ports.ErrNotFound) {
+		t.Errorf("u-a lido (%v), quer ports.ErrNotFound: o save inteiro é desfeito", err)
+	}
+	if rows := auditRows(t, pool); len(rows) != 1 {
+		t.Errorf("audit_log %q, quer só a criação", rows)
 	}
 }
 

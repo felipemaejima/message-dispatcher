@@ -31,7 +31,7 @@ Cada spec acrescenta aqui os `type`s que usa.
 }
 ```
 
-JSON malformado (sintaxe, tipo errado, corpo vazio, algo depois do valor) vem como um erro só, sem `field`: `{"rule": "json"}`. Campo desconhecido também, com `rule` `unknown`. Um valor fora do formato exigido (o slug de um Project, o `name` e o `address_label` de um Channel) vem com `rule` `pattern`, um valor fora da lista permitida (o `scope` de uma Project key) com `rule` `oneof`, e um número que precisa ser maior que zero (o `rate_limit` de um Channel) com `rule` `gt`. Em `POST /v1/direct-messages`, um header `Idempotency-Key` fora da regra (vazio, repetido, acima de 255 caracteres, ou com caractere fora de ASCII 0x20–0x7E, aspas ou barra invertida) vem nos `errors` com `field` `Idempotency-Key` e `rule` `pattern`. Nela, um NUL (`\u0000`) em qualquer chave ou string dos `attributes` de um Recipient do `to` vem com `field` `to[i].attributes` e `rule` `nul`, e um número com mais de 100 dígitos escrito por extenso (`1e100`, `1e-100`), com `rule` `range`; em `attributes` de `POST`/`PATCH /v1/recipients`, os mesmos vêm com `field` `attributes` e `rule` `nul` ou `range`. Num `PATCH /v1/channels/{name}` com `provider`, os `settings` e as `credentials` que faltam vêm com `rule` `required`, e o `name` no corpo é um campo desconhecido.
+JSON malformado (sintaxe, tipo errado, corpo vazio, algo depois do valor) vem como um erro só, sem `field`: `{"rule": "json"}`. Campo desconhecido também, com `rule` `unknown`. Um valor fora do formato exigido (o slug de um Project, o `name` e o `address_label` de um Channel) vem com `rule` `pattern`, um valor fora da lista permitida (o `scope` de uma Project key) com `rule` `oneof`, e um número que precisa ser maior que zero (o `rate_limit` de um Channel) com `rule` `gt`. Em `POST /v1/direct-messages`, um header `Idempotency-Key` fora da regra (vazio, repetido, acima de 255 caracteres, ou com caractere fora de ASCII 0x20–0x7E, aspas ou barra invertida) vem nos `errors` com `field` `Idempotency-Key` e `rule` `pattern`. Nela, um NUL (`\u0000`) em qualquer chave ou string dos `attributes` de um Recipient do `to` vem com `field` `to[i].attributes` e `rule` `nul`, e um número com mais de 100 dígitos escrito por extenso (`1e100`, `1e-100`), com `rule` `range`; em `attributes` de `POST`/`PATCH /v1/recipients`, os mesmos vêm com `field` `attributes` e `rule` `nul` ou `range`. Um array ou objeto de `attributes`, em qualquer profundidade, acima de 1.000 elementos ou chaves vem com `rule` `too_many_items` e o caminho da primeira violação no `field` (`to[i].attributes.tags`, `attributes.list[3]`); no `PATCH /v1/recipients/{external_id}`, conferido sobre o resultado do merge. Num `PATCH /v1/channels/{name}` com `provider`, os `settings` e as `credentials` que faltam vêm com `rule` `required`, e o `name` no corpo é um campo desconhecido. Num Template, o `content` vazio ou ausente vem com `rule` `min`, uma fonte com o caractere NUL com `rule` `control` em `content.<channel>.<campo>`, um `null` no lugar do conteúdo de um Channel ou de uma fonte com `rule` `type` em `content.<channel>` ou `content.<channel>.<campo>` (vem sozinho, como o `json`), um caminho do `required` fora da forma com `rule` `pattern` e um repetido com `rule` `unique` em `required[i]`, e um `required` acima de 1.000 caminhos com `rule` `max` em `required`, sem os erros de cada caminho; no `PUT /v1/templates/{key}`, a `key` no corpo é um campo desconhecido.
 
 ## unauthorized
 
@@ -64,6 +64,21 @@ JSON malformado (sintaxe, tipo errado, corpo vazio, algo depois do valor) vem co
 }
 ```
 
+## in-use
+
+**409.** O recurso é citado por outro, e a operação o deixaria sem serviço. Nada é gravado, nem a linha de auditoria. Uma extensão nomeia quem cita, em ordem asc: `templates`, com as `key` dos Templates (`flows` ganha a sua com os Flows). Em `DELETE /v1/channels/{name}`, a versão atual de um Template não apagado declara o Channel (versões antigas não contam). Em `PATCH /v1/channels/{name}` que troca o `provider`, a versão atual de um Template não apagado que declara o Channel não compila contra o Provider novo, e `templates` lista só esses. Apagar o Template, ou editá-lo para que passe, resolve.
+
+```json
+{
+  "type": "https://github.com/felipemaejima/message-dispatcher/blob/main/docs/api/problems.md#in-use",
+  "title": "Conflict",
+  "status": 409,
+  "detail": "the Templates listed cite it: nothing was written",
+  "request_id": "0b9e6c1e-6f0d-4c1a-9d4e-3f1f1d2a7c55",
+  "templates": ["welcome"]
+}
+```
+
 ## idempotency-key-in-flight
 
 **409.** Em `POST /v1/direct-messages`, outra requisição com o mesmo `Idempotency-Key` e o mesmo body ainda está publicando. Nada é publicado. Repita em alguns segundos: a trava é solta depois do publish e, se o `serve` caiu, vence sozinha em 30 s.
@@ -77,7 +92,13 @@ JSON malformado (sintaxe, tipo errado, corpo vazio, algo depois do valor) vem co
 - só no `PATCH`, as credenciais atuais, que o pedido não traz, ilegíveis com as chaves do processo: `errors` com `{"field": "credentials", "rule": "unreadable"}`. Mandar `credentials` novas resolve. No `PATCH`, o `provider` fora do registro também vale para o Provider atual do Channel;
 - a validação do próprio Provider (um `from` que não é e-mail): a mensagem no `detail`, sem `errors`. Ela nunca ecoa o valor de uma credencial.
 
-`templates` e `flows` reaproveitam este `type`.
+Em `POST /v1/templates` e `PUT /v1/templates/{key}`, sobre o conteúdo de cada Channel:
+
+- o Channel inexistente no Project, ou com Provider fora do registro: `errors` com `{"field": "content.<channel>", "rule": "unknown"}`, sem checar os campos dele;
+- a checagem declarativa contra o `content` que o Provider declara: `unknown` (campo não declarado) ou `required` (obrigatório ausente ou vazio), com o caminho no `field` (`content.email.subject`);
+- as regras estruturais: `too_large` (fonte acima de 64 KiB), `syntax` (não compila, ou usa uma função fora dos builtins), `forbidden` (`define`, `template`, `block`, `call`, `range` que não é sobre uma cadeia de campos, `range` além do orçamento: cada `range` itera até 1.000 elementos, e o campo não roda mais que 1.000 × 1.000 corpos, então um par aninhado ou 1.000 `range` lado a lado cabem, e um par mais qualquer outro `range` não) e `escape` (no campo `html`, um erro de escape do `html/template`). As mensagens do compilador de `syntax` e `escape` vão no `detail`, uma por linha, com o caminho do campo; elas trazem a linha e um trecho da fonte, que é do próprio autor.
+
+`flows` reaproveita este `type`.
 
 ## unknown-recipients
 

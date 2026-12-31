@@ -126,3 +126,22 @@ type RejectedPublication struct {
 	Reason        string
 	Detail        []byte
 }
+
+type Template struct {
+	ID             int64
+	Project        string
+	Key            string
+	CurrentVersion int32
+	CreatedAt      pgtype.Timestamptz
+	DeletedAt      pgtype.Timestamptz
+}
+
+type TemplateVersion struct {
+	Project    string
+	Key        string
+	Version    int32
+	TemplateID int64
+	Required   []string
+	Content    []byte
+	CreatedAt  pgtype.Timestamptz
+}

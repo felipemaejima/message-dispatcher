@@ -33,6 +33,7 @@ const (
 	ResourceProject    = "project"
 	ResourceProjectKey = "project_key"
 	ResourceChannel    = "channel"
+	ResourceTemplate   = "template"
 	ResourceRecipient  = "recipient"
 	ResourceGroup      = "group"
 

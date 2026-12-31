@@ -59,7 +59,9 @@ message-dispatcher/
 │   │   ├── instance_keys.go                # Cria, lista e revoga Instance keys
 │   │   ├── project_keys.go                 # Emite, lista e revoga Project keys (com a linha de auditoria)
 │   │   ├── projects.go                     # Cria (com a linha de auditoria) e lista os Projects
-│   │   └── recipients.go                   # Cadastra, altera por Merge Patch e apaga (com a linha de auditoria), lê e lista os Recipients
+│   │   ├── recipients.go                   # Cadastra, altera por Merge Patch e apaga (com a linha de auditoria), lê e lista os Recipients
+│   │   ├── template_cache.go               # Cache de versões compiladas, por Channel e Provider (sem chamador até os Flows)
+│   │   └── templates.go                    # Cria, versiona e apaga (soft delete) os Templates, compilando cada conteúdo
 │   ├── domain/
 │   │   ├── audit.go                        # Entrada e item da auditoria, e o ator de uma escrita
 │   │   ├── channel.go                      # Channel e as regras de name e address_label
@@ -71,7 +73,8 @@ message-dispatcher/
 │   │   ├── project.go                      # Project e a regra do slug
 │   │   ├── provider.go                     # Campos que um Provider declara, a checagem declarativa e a do conteúdo
 │   │   ├── publication.go                  # Envelope v2, validação da Direct message e motivos de dead-letter
-│   │   └── recipient.go                    # Recipient do cadastro, o MergePatch (RFC 7396) e as regras de external_id e de Address
+│   │   ├── recipient.go                    # Recipient do cadastro, o MergePatch (RFC 7396) e as regras de external_id e de Address
+│   │   └── template.go                     # Versão de Template, o schema required, a compilação, os dados e a renderização
 │   ├── ports/
 │   │   ├── audit_log.go                    # Interface: leitura da auditoria
 │   │   ├── channels.go                     # Interface: persistência dos Channels
@@ -83,6 +86,7 @@ message-dispatcher/
 │   │   ├── projects.go                     # Interface: persistência dos Projects
 │   │   ├── publisher.go                    # Interface: publicação na fila, com confirm
 │   │   ├── recipients.go                   # Interface: persistência dos Recipients, com o merge sob o lock da linha
+│   │   ├── templates.go                    # Interface: persistência dos Templates e das versões
 │   │   └── portstest/                      # Fakes em memória dos ports, para os testes unitários
 │   └── providers/
 │       ├── http/                           # A API (Gin), subcomando serve
@@ -108,6 +112,7 @@ message-dispatcher/
 │           ├── keys.go                     # Pool (pgxpool) e implementação do port de chaves
 │           ├── projects.go                 # Implementação do port de Projects
 │           ├── recipients.go               # Implementação do port de Recipients
+│           ├── templates.go                # Implementação do port de Templates: versões numeradas na transação
 │           ├── migrations/                 # Migrations SQL embutidas no binário
 │           ├── queries/                    # Queries SQL que o sqlc lê
 │           └── db/                         # Código gerado pelo sqlc (commitado, não edite)
@@ -358,6 +363,11 @@ mandar `credentials` novas resolve. Um Channel de um Provider que saiu do regist
 `credentials` muda o `credentials_updated_at`, e um `PATCH` com `{}` não grava nada. O
 `DELETE` responde 204 e apaga de vez: o `name` fica livre na hora.
 
+**Channel em uso**: enquanto a versão atual de um Template não apagado declarar o Channel, o
+`DELETE` responde 409 `in-use`, e trocar o `provider` também, se essa versão não compila
+contra o Provider novo. A extensão `templates` lista as `key`, e nada é gravado. Apagar o
+Template, ou editá-lo, resolve.
+
 **Não há fallback**: não existe Channel padrão da instância, e um Project sem Channels não
 entrega nada.
 
@@ -431,8 +441,16 @@ chave ou string (regra `nul`) ou um número com mais de 100 dígitos escrito por
 passa, `1e100` e `1e-100` não; regra `range`, porque o Postgres devolve o número por extenso em
 toda leitura), respondem 400 `validation`; `external_id` repetido no
 Project, 409 `already-exists` (o mesmo em outro Project é aceito). Recipient de outro Project, ou
-um `external_id` fora da regra no caminho, responde 404. `attributes` não tem teto próprio além
-do 1 MiB do body.
+um `external_id` fora da regra no caminho, responde 404.
+
+**Teto de elementos**: nenhum array e nenhum objeto de `attributes`, em qualquer profundidade,
+passa de 1.000 elementos ou chaves, porque um `range` de Template itera todos. O `POST` confere os
+`attributes` enviados e o `PATCH` confere o **resultado do merge**: 900 chaves gravadas mais 200
+novas somam 1.100 e respondem 400 `validation` com `{"field": "attributes", "rule":
+"too_many_items"}`, sem escrita. O `field` traz o caminho da primeira violação
+(`attributes.tags`, `attributes.list[3]`). No `PATCH`, esse 400 vem depois do 404 do Recipient
+inexistente, e um `PATCH` só de `addresses` não confere o teto. O tamanho total de `attributes`
+não tem teto próprio além do 1 MiB do body.
 
 O `PATCH` é uma **JSON Merge Patch** ([RFC 7396](https://www.rfc-editor.org/rfc/rfc7396)),
 lida como JSON qualquer que seja o `Content-Type`, aplicada separada sobre `addresses` e sobre
@@ -457,8 +475,13 @@ dígitos. O `save` é escrita do worker e não grava linha de auditoria: por iss
 sistemas de confiança ([ADR 0007](docs/adr/0007-save-overwrites-registry.md)). Um NUL (`\u0000`) em
 qualquer chave ou string de `attributes`, com ou sem `save`, é recusado pela validação do
 envelope: 400 `validation` na API, com `{"field": "to[i].attributes", "rule": "nul"}`, e o mesmo
-para um número com mais de 100 dígitos por extenso, com `"rule": "range"`; o worker rejeita a
-Publication com os mesmos erros (dead-letter `invalid`).
+para um número com mais de 100 dígitos por extenso, com `"rule": "range"`, e para um array ou
+objeto acima de 1.000 elementos ou chaves, com `"rule": "too_many_items"` e o caminho
+(`to[i].attributes.tags`); o worker rejeita a Publication com os mesmos erros (dead-letter
+`invalid`). Se o **resultado do merge** de um `save` passa do teto (900 chaves gravadas mais 200
+na Publication), o worker desfaz o `save` inteiro e rejeita a Publication toda, não só aquele
+Recipient: dead-letter `invalid`, com a linha em `rejected_publications` e o `field`
+`to[i].attributes` do primeiro Recipient que estoura, sem Delivery nem Recipient gravados.
 
 O `DELETE` responde 204 e apaga de vez: o `external_id` fica livre na hora, e o Recipient sai de
 todos os Groups, sem linha de auditoria para essa saída. **O histórico fica**: as Deliveries
@@ -498,6 +521,115 @@ as duas respondem 204. Nas rotas de membros, o Group é conferido primeiro: Grou
 responde 404 antes de qualquer 400 da lista. Cada chamada que muda algo grava uma linha de
 auditoria só (`add_members` com `after` `{"external_ids": [...]}` dos que entraram,
 `remove_members` com `before` dos que saíram); nenhuma quando nada mudou.
+
+### Templates
+
+Um **Template** é o conteúdo cadastrado que um Flow envia (Flows chegam numa spec futura; até
+lá o Template só é cadastrado). Ele traz um conteúdo para cada Channel do Project que declara,
+e cada conteúdo tem os campos que o Provider do Channel lista em `content` no
+`GET /v1/providers` (no fake e no Resend, `subject` e `html` obrigatórios e `text`
+opcional). Cada campo é a fonte de um template Go. Com uma Project key `manage` ou `admin`
+(403 para a `publish`):
+
+```bash
+curl -H "Authorization: Bearer $project_key" -d '{"key": "welcome", "required": ["data.name"],
+  "content": {"email": {"subject": "Oi {{.data.name}}", "html": "<p>Olá, {{.data.name}}</p>"}}}' \
+  localhost:8080/v1/templates                                                       # cria a versão 1
+curl -X PUT -H "Authorization: Bearer $project_key" -d '{"content": {"email": {"subject": "Oi",
+  "html": "<p>Olá</p>"}}}' localhost:8080/v1/templates/welcome                      # cria a versão 2
+curl -H "Authorization: Bearer $project_key" localhost:8080/v1/templates            # lista, por key
+curl -H "Authorization: Bearer $project_key" localhost:8080/v1/templates/welcome    # a versão atual
+curl -H "Authorization: Bearer $project_key" localhost:8080/v1/templates/welcome/versions     # as versões
+curl -H "Authorization: Bearer $project_key" localhost:8080/v1/templates/welcome/versions/1   # uma versão
+curl -X DELETE -H "Authorization: Bearer $project_key" localhost:8080/v1/templates/welcome    # soft delete
+```
+
+- **Versões**: toda edição (`PUT`, com `content` e `required` inteiros) cria uma versão nova,
+  numerada e imutável. Um `PUT` igual à versão atual responde 200 com ela, sem versão nova e
+  sem auditoria, então repetir um `PUT` não infla a numeração. A leitura traz
+  `{key, version, required, content, created_at}`, com as fontes como foram enviadas; a
+  listagem de Templates e a de versões trazem só `{key, version, created_at}`.
+- **A numeração nunca reinicia**: ela é por `key` no Project. Depois do soft delete de
+  `welcome` v3, um `POST` com `welcome` cria um Template novo em v4.
+- **Soft delete**: o `DELETE` responde 204, e o Template some da leitura, do `PUT`, da
+  listagem e de `/versions`; a `key` fica livre na hora. As versões nunca são apagadas:
+  `/versions/{n}` lê qualquer versão que já existiu sob a `key`, inclusive de um Template
+  apagado.
+- **`required`**: lista opcional de caminhos que a versão exige nos dados (`data.<k>`,
+  `data.a.b`, `recipient.external_id`, `recipient.attributes.<k>`,
+  `recipient.addresses.<rótulo>`), até 1.000. A API só confere a forma, não os dados (ver
+  [Dados e envio](#dados-e-envio)).
+- **Erros**: `key` fora de `^[a-z0-9-]{1,64}$`, `content` vazio, nome de Channel fora da regra,
+  fonte que não é string (`null` no lugar de uma fonte ou do conteúdo de um Channel vem com a
+  regra `type` no caminho dele) ou com NUL, caminho do `required` fora da forma ou repetido,
+  `required` acima de 1.000 caminhos (regra `max`), ou a `key` no corpo do `PUT`: 400
+  `validation`. `key` de um Template não apagado do Project: 409
+  `already-exists` (outro Project pode usá-la). Template de outro Project, apagado ou que nunca
+  existiu: 404, também no `PUT` (criar é sempre `POST`).
+
+**Validação no cadastro**: o `POST` e o `PUT` compilam cada conteúdo contra o Provider atual
+do Channel e respondem 422 `invalid-configuration` com todos os erros de uma vez, cada um com
+o caminho (`content.email.html`) e a regra:
+
+| Regra | Recusa |
+|---|---|
+| `unknown` | Channel inexistente no Project ou com Provider fora do registro (em `content.<channel>`); campo que o Provider não declara |
+| `required` | campo obrigatório ausente ou vazio |
+| `too_large` | fonte acima de 64 KiB |
+| `syntax` | não compila: `html/template` no campo `html`, `text/template` nos `text` e `line`; uma função fora dos builtins do Go também cai aqui |
+| `forbidden` | `define`, `template`, `block` ou `call`; `range` sobre algo que não é uma cadeia de campos (`{{range 10}}`, `{{range $n}}`, `{{range (index .data "x")}}`); `range` além do orçamento: cada `range` itera até 1.000 elementos, e o campo não roda mais que 1.000 × 1.000 corpos (um par aninhado, ou 1.000 `range` lado a lado, cabe; um par mais qualquer outro `range`, não) |
+| `escape` | no campo `html`, um erro de escape do `html/template`, como `<a href="{{.data.u}}` sem fechar as aspas |
+
+As mensagens do compilador dos erros `syntax` e `escape` vêm no `detail`, uma por linha, com o
+caminho do campo. Todo template roda com `missingkey=error`. Para um valor opcional, use
+`{{with index .data "x"}}…{{end}}`.
+
+#### Dados e envio
+
+O que segue vale quando os Flows enviarem por um Template (spec futura); a renderização já
+existe e é provada pelos testes unitários. Um template enxerga só:
+
+```json
+{"data": {…},
+ "recipient": {"external_id": "u1", "attributes": {…}, "addresses": {"email": "a@b.com"}}}
+```
+
+- **`.data`**: o `data` do Event, inteiro.
+- **`.recipient.attributes`** e **`.recipient.addresses`** (por rótulo,
+  `{{.recipient.addresses.email}}`): sempre presentes, mesmo vazios.
+  **`.recipient.external_id`**: só quando o Recipient tem um.
+- **Números**: um inteiro que cabe em `int64` chega como inteiro (`{{.data.id}}` com `1234567`
+  sai `1234567`, `{{if .data.zero}}` com `0` é falso, `{{eq .data.n 3}}` funciona), e o resto
+  como decimal (`{{printf "%.2f" .data.price}}` com `19.9` sai `19.90`; sobre um inteiro dá
+  `%!f(int64=…)`).
+- **Valor opcional**: com `missingkey=error`, uma chave ausente falha a renderização. Use
+  `{{with index .data "x"}}…{{end}}`: o `index` de uma chave ausente devolve vazio, e o `with`
+  pula o bloco.
+- **Falha de renderização**: uma chave ausente, mais de 1 MiB de saída num campo, um `range`
+  sobre um número (`{{range .data.n}}`) ou outro erro de execução. A Delivery fica `failed`
+  com `render_failed`, sem retry e sem Attempt.
+- **Campos `line`** (o `subject`): CR e LF saem depois de renderizar, como na Direct message.
+- **`required` no envio**: falta um caminho quando um segmento não existe, quando o valor é
+  `null` ou quando um segmento do meio não é objeto; uma string vazia conta como presente. Se
+  falta um caminho `data.*`, o Flow não envia nada e o seu run fica `blocked`; se falta um
+  `recipient.*`, só a Delivery daquele Recipient fica `skipped` com `missing_data`.
+- O worker compila cada versão uma vez por Channel e Provider e guarda o resultado em
+  memória: um Channel repontado para outro Provider recompila e confere o conteúdo de novo.
+
+**Comentários condicionais do Outlook**: o `html/template` remove todo comentário HTML, mas no
+campo `html` as tampas `<!--[if …]>` (opcionalmente com `<!-->` ou `<!-- -->` logo depois) e `<![endif]-->`
+(opcionalmente com `<!--` logo antes) saem como foram escritas. O que fica entre elas é
+template como o resto, com o escape por contexto: no botão VML abaixo, um `link`
+`javascript:alert(1)` sai `#ZgotmplZ`. Os outros comentários continuam sendo removidos, e uma
+condição com `{{…}}` não é tampa.
+
+```html
+<!--[if mso]><v:roundrect href="{{.data.link}}">Pagar</v:roundrect><![endif]-->
+```
+
+Cada escrita grava a sua linha de auditoria (`resource_type` `template`, `resource_id` a
+`key`) só com `{key, version}`: o conteúdo de qualquer linha se lê em `/versions/{n}`. A fonte
+de um template nunca entra em log.
 
 ### Direct messages
 
@@ -729,7 +861,7 @@ falha com `PRECONDITION_FAILED`, como num volume de antes do delayed retry e do
 `delivery-limit` de `delivery-guarantees`, ou da dead-letter da Direct message):
 
 ```bash
-docker compose -f compose.yml -f compose.dev.yml down -v
+make down-v
 ```
 
 ### Telemetria
@@ -949,6 +1081,7 @@ a query string; o valor do `Idempotency-Key` e a impressão digital; o texto do 
 |---|---|
 | `make up` | Sobe infra, `migrate`, `api` e `worker`, construídos do fonte |
 | `make down` | Derruba o ambiente (os volumes ficam) |
+| `make down-v` | Derruba o ambiente e apaga os volumes |
 | `make logs` | Acompanha os logs dos serviços |
 | `make migrate` | Roda o `migrate` |
 | `make instance-key ARGS=…` | Roda o `instance-key` (`ARGS=create`, `list` ou `"revoke <id>"`) pelos dois Compose |

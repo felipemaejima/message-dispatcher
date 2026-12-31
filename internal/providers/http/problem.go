@@ -25,6 +25,7 @@ const (
 	slugForbidden         slug = "forbidden"
 	slugNotFound          slug = "not-found"
 	slugAlreadyExists     slug = "already-exists"
+	slugInUse             slug = "in-use"
 	slugAmbiguousID       slug = "ambiguous-id"
 	slugPayloadTooLarge   slug = "payload-too-large"
 	slugInvalidConfig     slug = "invalid-configuration"
@@ -46,6 +47,8 @@ type problem struct {
 	Errors    domain.FieldErrors `json:"errors,omitempty"`
 	// Candidates are the occurred_at of an ambiguous-id, to repeat the call with.
 	Candidates []time.Time `json:"candidates,omitempty"`
+	// Templates are the keys of the Templates that cite the resource of an in-use.
+	Templates []string `json:"templates,omitempty"`
 	// Missing are the external_ids of an unknown-recipients without a Recipient.
 	Missing []string `json:"missing,omitempty"`
 }
@@ -66,7 +69,7 @@ func (p problem) Error() string { return p.Type + ": " + p.Detail }
 // handle is the only error path of a handler: a problem keeps its status,
 // domain.FieldErrors is a 400 validation, domain.InvalidConfiguration a 422,
 // ports.ErrNotFound a 404,
-// ports.ErrAlreadyExists a 409, ports.AmbiguousID a 409 with its candidates,
+// ports.ErrAlreadyExists a 409, domain.InUse a 409 with its Templates, ports.AmbiguousID a 409 with its candidates,
 // ports.UnknownRecipients a 422 with its missing,
 // domain.ErrIdempotencyKeyReused a 422, domain.ErrIdempotencyKeyInFlight a 409, a body over the cap is a 413, any other error is
 // a 500 whose message reaches the log, never the body.
@@ -106,6 +109,7 @@ func abort(c *gin.Context, err error) {
 	var broken domain.FieldErrors
 	var refused domain.InvalidConfiguration
 	var ambiguous ports.AmbiguousID
+	var inUse domain.InUse
 	var unknown ports.UnknownRecipients
 	var tooLarge *http.MaxBytesError
 	switch {
@@ -117,6 +121,9 @@ func abort(c *gin.Context, err error) {
 		p.Errors = refused.Errors
 	case errors.Is(err, ports.ErrAlreadyExists):
 		p = newProblem(http.StatusConflict, slugAlreadyExists, "")
+	case errors.As(err, &inUse):
+		p = newProblem(http.StatusConflict, slugInUse, "the Templates listed cite it: nothing was written")
+		p.Templates = inUse.Templates
 	case errors.As(err, &ambiguous):
 		p = newProblem(http.StatusConflict, slugAmbiguousID, "the id was published at more than one occurred_at: repeat with one of the candidates")
 		for _, at := range ambiguous.Candidates {

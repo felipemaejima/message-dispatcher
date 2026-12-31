@@ -22,13 +22,20 @@ import (
 // A unique violation of a natural key is ports.ErrAlreadyExists; any other (an
 // id or hash collision) stays an internal error.
 func audited(ctx context.Context, pool *pgxpool.Pool, entry domain.AuditEntry, write func(*db.Queries) error) error {
-	params, err := auditParams(entry)
-	if err != nil {
-		return err
-	}
-	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	return auditedBy(ctx, pool, func(q *db.Queries) (domain.AuditEntry, error) { return entry, write(q) })
+}
+
+// auditedBy is audited for a write that only knows its entry once done, as a
+// Template version numbered in the transaction.
+func auditedBy(ctx context.Context, pool *pgxpool.Pool, write func(*db.Queries) (domain.AuditEntry, error)) error {
+	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		q := db.New(tx)
-		if err := write(q); err != nil {
+		entry, err := write(q)
+		if err != nil {
+			return err
+		}
+		params, err := auditParams(entry)
+		if err != nil {
 			return err
 		}
 		return q.CreateAuditEntry(ctx, params)
@@ -56,7 +63,7 @@ func auditParams(entry domain.AuditEntry) (db.CreateAuditEntryParams, error) {
 
 // naturalKeys are the unique constraints a client picks the value of; later
 // specs add theirs.
-var naturalKeys = map[string]bool{"projects_pkey": true, "channels_pkey": true, "recipients_pkey": true, "groups_pkey": true}
+var naturalKeys = map[string]bool{"projects_pkey": true, "channels_pkey": true, "templates_project_key": true, "recipients_pkey": true, "groups_pkey": true}
 
 // jsonb is v as JSON, or SQL NULL for nil (never the jsonb null).
 func jsonb(v any) ([]byte, error) {

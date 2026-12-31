@@ -169,7 +169,7 @@ Nenhuma variável nova: o `serve` e o `instance-key` usam o `DATABASE_URL` que `
 | `project` obrigatório no payload, carimbado pela API, e dead-letter de Publication com Project ausente ou inexistente | `direct-message` |
 | Rotas de publicação e de consulta do histórico, com os seus escopos | `direct-message` |
 | Linhas de auditoria de Channels, com as credenciais redigidas | `channels` |
-| Linhas de auditoria de Templates e Flows | `templates`, `flows` |
+| Linhas de auditoria de Flows | `flows` |
 | Rota de webhook fora do Bearer | `delivery-reports` |
 
 Fora do v2: login humano, JWT/OAuth, gestão de Instance keys pela API, leitura da auditoria pela Instance key, emissão de chave pelo `admin`, expiração de chave, renomear ou apagar Project e rate limit da API (fica com o proxy do operador).

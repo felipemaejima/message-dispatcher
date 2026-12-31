@@ -522,6 +522,67 @@ func TestSystemSavingAttributesTheStoreCannotHoldHasThePublicationRejectedNotRet
 	}
 }
 
+// attributesWithKeys is an attributes value with n keys.
+func attributesWithKeys(n int) map[string]any {
+	out := map[string]any{}
+	for i := range n {
+		out[fmt.Sprintf("k%04d", i)] = i
+	}
+	return out
+}
+
+func TestSystemPublishingAttributesOver1000ItemsHasThePublicationRejectedAtTheirPath(t *testing.T) {
+	w := newWorker()
+	tags := make([]any, domain.MaxItems+1)
+	for i := range tags {
+		tags[i] = "t"
+	}
+
+	out := w.handle(t, publish(t, func(m map[string]any) {
+		m["to"] = []any{
+			map[string]any{"external_id": "u-1", "attributes": attributesWithKeys(domain.MaxItems)},
+			map[string]any{"external_id": "u-2", "attributes": map[string]any{"tags": tags}},
+		}
+	}))
+
+	if out != domain.DeadLetter(domain.ReasonInvalid) || len(w.history.Stored) != 0 {
+		t.Errorf("outcome %+v with deliveries %v, want dead_letter(invalid) with none", out, w.history.Stored)
+	}
+	want := domain.FieldErrors{{Field: "to[1].attributes.tags", Rule: "too_many_items"}}
+	if r := w.history.Rejected; len(r) != 1 || !reflect.DeepEqual(r[0].Errors, want) {
+		t.Errorf("rejected %+v, want one with %v", r, want)
+	}
+}
+
+// 900 keys registered and 200 saved pass the envelope alone and sum 1,100.
+func TestSystemSavingAttributesWhoseMergePasses1000KeysHasThePublicationRejectedAndNothingSaved(t *testing.T) {
+	w := newWorker()
+	full := attributesWithKeys(900)
+	w.registry.Stored = []domain.RegisteredRecipient{{Project: "acme", ExternalID: "u-z", Addresses: map[string]string{"email": "z@x.com"}, Attributes: full}}
+	added := map[string]any{}
+	for i := range 200 {
+		added[fmt.Sprintf("new%d", i)] = true
+	}
+
+	out := w.handle(t, publish(t, func(m map[string]any) {
+		m["to"] = []any{
+			map[string]any{"external_id": "u-a", "save": true, "attributes": map[string]any{"plan": "pro"}}, // saved first, by external_id
+			map[string]any{"external_id": "u-z", "save": true, "attributes": added},
+		}
+	}))
+
+	if out != domain.DeadLetter(domain.ReasonInvalid) || len(w.history.Stored) != 0 {
+		t.Errorf("outcome %+v with deliveries %v, want dead_letter(invalid) with none", out, w.history.Stored)
+	}
+	want := domain.FieldErrors{{Field: "to[1].attributes", Rule: "too_many_items"}}
+	if r := w.history.Rejected; len(r) != 1 || r[0].Reason != domain.ReasonInvalid || !reflect.DeepEqual(r[0].Errors, want) {
+		t.Errorf("rejected %+v, want one invalid with %v", r, want)
+	}
+	if got := w.registry.Stored; len(got) != 1 || !reflect.DeepEqual(got[0].Attributes, attributesWithKeys(900)) {
+		t.Errorf("registry %d Recipients, want u-z alone and unchanged", len(got))
+	}
+}
+
 // failingRecord is the in-memory history whose Record number fail (1-based) fails.
 type failingRecord struct {
 	*portstest.History

@@ -13,11 +13,12 @@ import (
 // manage or admin key.
 type Channels struct {
 	channels  ports.Channels
+	templates ports.Templates
 	notifiers map[string]ports.Notifier // the Provider registry, by Provider name
 }
 
-func NewChannels(channels ports.Channels, notifiers map[string]ports.Notifier) *Channels {
-	return &Channels{channels, notifiers}
+func NewChannels(channels ports.Channels, templates ports.Templates, notifiers map[string]ports.Notifier) *Channels {
+	return &Channels{channels, templates, notifiers}
 }
 
 // Get returns the Channel name of project, or ports.ErrNotFound, without asking
@@ -111,8 +112,10 @@ type ChannelPatch struct {
 // swap without settings and credentials, and domain.InvalidConfiguration when
 // patch swaps provider or touches settings or credentials and the Provider
 // refuses the result or the current credentials, needed and not sent, are
-// unreadable. When another write lands between its read and its write, it
-// starts over from the fresh Channel, until it writes or ctx ends.
+// unreadable. Last, a provider swap returns domain.InUse with the Templates
+// whose current version does not compile against the new Provider. When
+// another write lands between its read and its write, it starts over from the
+// fresh Channel, until it writes or ctx ends.
 func (s *Channels) Update(ctx context.Context, actor domain.Key, project, name string, patch ChannelPatch) (domain.Channel, error) {
 	if !domain.ValidSlug(name) {
 		return domain.Channel{}, ports.ErrNotFound
@@ -178,6 +181,14 @@ func (s *Channels) updateOnce(ctx context.Context, actor domain.Key, project, na
 			return domain.Channel{}, err
 		}
 	}
+	if swap {
+		if err := s.inUse(ctx, project, name, func(t domain.Template) bool {
+			_, errs := compile(s.notifiers, channel.Provider, t.Content[name])
+			return errs != nil
+		}); err != nil {
+			return domain.Channel{}, err
+		}
+	}
 	channel.UpdatedAt = at
 	audit := domain.AuditEntry{Project: project, Actor: domain.ActorOf(actor), Action: domain.ActionUpdate,
 		ResourceType: domain.ResourceChannel, ResourceID: name, Before: current, After: channel, OccurredAt: at}
@@ -188,14 +199,38 @@ func (s *Channels) updateOnce(ctx context.Context, actor domain.Key, project, na
 }
 
 // Delete removes the Channel name of project, with its audit entry, made by
-// actor, or returns ports.ErrNotFound.
+// actor. It returns ports.ErrNotFound, or domain.InUse with the Templates whose
+// current version declares it.
 func (s *Channels) Delete(ctx context.Context, actor domain.Key, project, name string) error {
 	current, err := s.Get(ctx, project, name)
 	if err != nil {
 		return err
 	}
+	if err := s.inUse(ctx, project, name, func(domain.Template) bool { return true }); err != nil {
+		return err
+	}
 	return s.channels.DeleteChannel(ctx, project, name, domain.AuditEntry{Project: project, Actor: domain.ActorOf(actor),
 		Action: domain.ActionDelete, ResourceType: domain.ResourceChannel, ResourceID: name, Before: current, OccurredAt: now()})
+}
+
+// inUse is domain.InUse with the keys of the live Templates of project whose
+// current version declares the Channel name and refuses, or nil if none does.
+// ponytail: sem trava entre Template e Channel; FOR UPDATE no Channel e FOR KEY SHARE na escrita do Template se a corrida aparecer.
+func (s *Channels) inUse(ctx context.Context, project, name string, refuses func(domain.Template) bool) error {
+	declaring, err := s.templates.CurrentVersionsDeclaring(ctx, project, name)
+	if err != nil {
+		return err
+	}
+	var keys []string
+	for _, t := range declaring {
+		if refuses(t) {
+			keys = append(keys, t.Key)
+		}
+	}
+	if keys != nil {
+		return domain.InUse{Templates: keys}
+	}
+	return nil
 }
 
 // orEmpty is m, or {} for nil: an omitted or null object is empty.

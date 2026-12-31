@@ -276,6 +276,7 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 		logger.Error("api stopped", "error", err)
 		return 1
 	}
+	templates := postgres.NewTemplates(pool)
 	// Without the broker at boot the api does not start; later, a dropped connection reopens on the next publish.
 	broker, err := rabbitmq.Dial(cfg.brokerURL, cfg.queue, domain.RetryMinDelay, domain.RetryMaxDelay, rabbitmq.DeliveryLimit)
 	if err != nil {
@@ -293,7 +294,8 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 			Projects:        application.NewProjects(postgres.NewProjects(pool)),
 			ProjectKeys:     application.NewProjectKeys(postgres.NewKeys(pool), postgres.NewProjects(pool)),
 			AuditLog:        postgres.NewAuditLog(pool),
-			Channels:        application.NewChannels(channels, registry),
+			Channels:        application.NewChannels(channels, templates, registry),
+			Templates:       application.NewTemplates(templates, channels, registry),
 			Recipients:      application.NewRecipients(postgres.NewRecipients(pool)),
 			Groups:          application.NewGroups(postgres.NewGroups(pool)),
 			Notifiers:       registry,

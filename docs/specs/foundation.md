@@ -190,6 +190,7 @@ O Go continua em container `golang:1.27`, sem nada além de Docker no host.
 |---|---|
 | `make up` | `docker compose -f compose.yml -f compose.dev.yml up -d --build --wait`: infra, `migrate`, `api` e `worker`, do fonte. Mudou código, roda de novo, sem hot reload. |
 | `make down` | derruba o ambiente |
+| `make down-v` | derruba o ambiente e apaga os volumes |
 | `make logs` | acompanha os logs dos serviços |
 | `make migrate` | roda o serviço `migrate` (`run --rm`) |
 | `make test` | testes unitários (`-short -race`, sem rede), e os testes dos scripts do bench (`bench/*_test.sh`, bash e awk no host) desde [`benchmark`](benchmark.md) |

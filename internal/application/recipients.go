@@ -33,17 +33,23 @@ func (s *Recipients) List(ctx context.Context, project, after string, limit int)
 
 // Create stores the Recipient externalID in actor's Project, with addresses and
 // attributes (nil is {}) and its audit entry. It returns domain.FieldErrors for
-// an external_id, Address label, Address value or attributes out of the rule, and
-// ports.ErrAlreadyExists for an external_id taken in the Project. The
-// Recipient returned is the one stored, in the store's form of its numbers.
-// ponytail: attributes sem teto próprio; merges sucessivos podem crescer a linha, teto por Recipient se pesar.
+// an external_id, Address label, Address value or attributes out of the rule,
+// domain.CheckItemLimit's included, and ports.ErrAlreadyExists for an
+// external_id taken in the Project. The Recipient returned is the one stored,
+// in the store's form of its numbers.
+// ponytail: attributes sem teto de tamanho próprio; merges sucessivos podem crescer a linha, teto por Recipient se pesar.
 func (s *Recipients) Create(ctx context.Context, actor domain.Key, externalID string, addresses, attributes map[string]any) (domain.RegisteredRecipient, error) {
 	var broken domain.FieldErrors
 	if rule := domain.ExternalIDRule(externalID); rule != "" {
 		broken = append(broken, domain.FieldError{Field: "external_id", Rule: rule})
 	}
 	broken = append(broken, addressesOutOfRule(addresses, false)...)
-	if broken = append(broken, attributesOutOfRule(attributes)...); broken != nil {
+	if out := attributesOutOfRule(attributes); out != nil {
+		broken = append(broken, out...)
+	} else {
+		broken = append(broken, domain.CheckItemLimit(attributes, "attributes")...)
+	}
+	if broken != nil {
 		return domain.RegisteredRecipient{}, broken
 	}
 	at := now()
@@ -85,9 +91,11 @@ func attributesOutOfRule(attributes map[string]any) domain.FieldErrors {
 // entry, made by actor, and returns the result; a result equal to the current
 // writes nothing. It returns ports.ErrNotFound, and domain.FieldErrors for an
 // Address label or Address value, other than null, or attributes out of the
-// rule; the current attributes kept it already, so the patch's is what is checked. The merge
-// runs in the store, under the row's lock, so a concurrent write is not lost:
-// the store fills the entry's before and after.
+// rule; the current attributes kept it already, so the patch's is what is
+// checked, but for domain.CheckItemLimit, which the store's merge checks on the
+// result, after the ErrNotFound. The merge runs in the store, under the row's
+// lock, so a concurrent write is not lost: the store fills the entry's before
+// and after.
 func (s *Recipients) Patch(ctx context.Context, actor domain.Key, project, externalID string, patch domain.RecipientPatch) (domain.RegisteredRecipient, error) {
 	if domain.ExternalIDRule(externalID) != "" {
 		return domain.RegisteredRecipient{}, ports.ErrNotFound

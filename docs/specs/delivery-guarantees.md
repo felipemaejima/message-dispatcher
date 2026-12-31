@@ -59,7 +59,7 @@ A função de topologia de `direct-message`, chamada por `serve` e `work`, decla
 
 - Os atrasos são constantes de `internal/domain` (`RetryMinDelay`, `RetryMaxDelay`), ao lado do máximo de 8 Attempts. O `delivery-limit` é constante do adapter RabbitMQ. A função recebe os três como parâmetro, para que o teste de integração use atrasos curtos.
 - A `.dead` não muda.
-- **Argumentos mudam a fila**: um volume de dev com a fila declarada por `direct-message` precisa de `docker compose down -v`. Não há release antes da `v2.0.0`.
+- **Argumentos mudam a fila**: um volume de dev com a fila declarada por `direct-message` precisa de `make down-v`. Não há release antes da `v2.0.0`.
 
 ### Delayed retry no RabbitMQ 4.3
 

@@ -13,5 +13,5 @@ type Project struct {
 
 var slug = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
 
-// ValidSlug says whether s is a slug: what names a Project, a Channel or a Group.
+// ValidSlug says whether s is a slug: what names a Project, a Channel, a Group or a Template.
 func ValidSlug(s string) bool { return slug.MatchString(s) }
