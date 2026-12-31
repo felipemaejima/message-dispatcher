@@ -11,20 +11,8 @@ import (
 
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
 	"github.com/felipemaejima/message-dispatcher/internal/ports"
-	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/promauto"
+	"github.com/felipemaejima/message-dispatcher/internal/providers/brokers/metrics"
 	amqp "github.com/rabbitmq/amqp091-go"
-)
-
-var (
-	consumerOutcomes = promauto.NewCounterVec(prometheus.CounterOpts{
-		Name: "dispatcher_consumer_outcomes_total",
-		Help: "Outcomes the worker applied to the broker, by queue.",
-	}, []string{"outcome", "queue"})
-	rejectedPublications = promauto.NewCounterVec(prometheus.CounterOpts{
-		Name: "dispatcher_rejected_publications_total",
-		Help: "Messages the worker dead-lettered, Publications, flow_batch and delivery_report alike, by reason and queue.",
-	}, []string{"reason", "queue"})
 )
 
 // prefetch is how many messages a replica handles at once, one goroutine each.
@@ -326,35 +314,31 @@ func connectionLost(err *amqp.Error) error {
 // (docs/specs/telemetry.md#consumer).
 func apply(d amqp.Delivery, queue domain.Queue, out domain.Outcome, deadLetter func(context.Context, []byte, domain.Reason) error) {
 	var err error
-	outcome := "requeued"
+	outcome := metrics.OutcomeLabel(out)
 	switch {
 	case out.Kind == domain.OutcomeAck:
-		outcome, err = "ack", d.Ack(false)
+		err = d.Ack(false)
 	case out.Kind == domain.OutcomeDeadLetter:
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if deadLetter(ctx, d.Body, out.Reason) != nil {
-			err = d.Nack(false, true)
+			outcome, err = "requeued", d.Nack(false, true)
 			break
 		}
 		if err = d.Ack(false); err == nil {
-			rejectedPublications.WithLabelValues(string(out.Reason), string(queue)).Inc()
+			metrics.RejectedPublications.WithLabelValues(string(out.Reason), string(queue)).Inc()
 		}
-		outcome = "dead_letter"
 	case out.Kind == domain.OutcomeRetry && out.Cause == domain.CauseAttempt:
-		outcome = "retry"
 		if int64(out.Attempt) > deliveryCount(d) {
 			err = d.Reject(true)
 		} else {
 			err = d.Nack(false, true)
 		}
-	case out.Kind == domain.OutcomeRetry && out.Cause == domain.CauseRateLimit:
-		outcome, err = "deferred", d.Nack(false, true)
 	default:
 		err = d.Nack(false, true)
 	}
 	if err == nil {
-		consumerOutcomes.WithLabelValues(outcome, string(queue)).Inc()
+		metrics.ConsumerOutcomes.WithLabelValues(outcome, string(queue)).Inc()
 	}
 }
 

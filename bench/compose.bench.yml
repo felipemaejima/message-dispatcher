@@ -1,4 +1,5 @@
-# Overlay de bench (docs/specs/benchmark.md), sobre compose.yml e compose.dev.yml, com -p dispatcher-bench.
+# Overlay de bench (docs/specs/benchmark.md), por ultimo sobre compose.yml, compose.rabbitmq.yml, compose.dev.yml
+# e compose.rabbitmq.dev.yml, com -p dispatcher-bench.
 # Nenhuma porta publicada: o k6 e o psql rodam na rede do projeto. O !reset exige Docker Compose 2.24+.
 services:
   postgres:

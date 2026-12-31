@@ -23,6 +23,7 @@ import (
 	"github.com/felipemaejima/message-dispatcher/internal/domain"
 	"github.com/felipemaejima/message-dispatcher/internal/ports"
 	"github.com/felipemaejima/message-dispatcher/internal/providers/brokers/rabbitmq"
+	"github.com/felipemaejima/message-dispatcher/internal/providers/brokers/redis"
 	httpapi "github.com/felipemaejima/message-dispatcher/internal/providers/http"
 	"github.com/felipemaejima/message-dispatcher/internal/providers/notifiers/fake"
 	"github.com/felipemaejima/message-dispatcher/internal/providers/notifiers/resend"
@@ -132,21 +133,34 @@ func loadCredentialsConfig(getenv func(string) string) (credentialsConfig, error
 // serveConfig is what serve reads: the credentials config, the broker and the telemetry port.
 type serveConfig struct {
 	credentialsConfig
-	brokerURL     string
+	broker        string // rabbitmq or redis
+	brokerURL     string // the chosen broker's: RABBITMQ_BROKER_URL or REDIS_URL
 	queue         string
 	telemetryAddr string
 }
 
 // loadServeConfig reports every missing or invalid variable at once.
+// BROKER is rabbitmq when unset, and only its URL is required.
 // MESSAGES_QUEUE is messages when unset.
 func loadServeConfig(getenv func(string) string) (serveConfig, error) {
 	creds, credsErr := loadCredentialsConfig(getenv)
-	brokerURL, missing := required(getenv, "RABBITMQ_BROKER_URL")
-	cfg := serveConfig{credentialsConfig: creds, brokerURL: brokerURL, queue: getenv("MESSAGES_QUEUE"), telemetryAddr: telemetryAddr(getenv)}
+	cfg := serveConfig{credentialsConfig: creds, broker: getenv("BROKER"), queue: getenv("MESSAGES_QUEUE"), telemetryAddr: telemetryAddr(getenv)}
+	if cfg.broker == "" {
+		cfg.broker = "rabbitmq"
+	}
+	var brokerErr error
+	switch cfg.broker {
+	case "rabbitmq":
+		cfg.brokerURL, brokerErr = required(getenv, "RABBITMQ_BROKER_URL")
+	case "redis":
+		cfg.brokerURL, brokerErr = required(getenv, "REDIS_URL")
+	default:
+		brokerErr = fmt.Errorf("BROKER %q must be rabbitmq or redis", cfg.broker)
+	}
 	if cfg.queue == "" {
 		cfg.queue = "messages"
 	}
-	return cfg, errors.Join(credsErr, missing)
+	return cfg, errors.Join(credsErr, brokerErr)
 }
 
 // workConfig is what work reads: serve's and the history retention.
@@ -278,7 +292,7 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 	}
 	templates := postgres.NewTemplates(pool)
 	// Without the broker at boot the api does not start; later, a dropped connection reopens on the next publish.
-	broker, err := rabbitmq.Dial(cfg.brokerURL, cfg.queue, domain.RetryMinDelay, domain.RetryMaxDelay, rabbitmq.DeliveryLimit)
+	broker, err := dialPublisher(ctx, cfg)
 	if err != nil {
 		logger.Error("api stopped", "error", err)
 		return 1
@@ -330,6 +344,49 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 	return 0
 }
 
+// publisher is what serve needs of the chosen broker: the Publisher, its
+// /health check and its Close.
+type publisher interface {
+	ports.Publisher
+	Ping(context.Context) error
+	Close() error
+}
+
+// dialPublisher opens the broker cfg chose and declares its topology.
+func dialPublisher(ctx context.Context, cfg serveConfig) (publisher, error) {
+	switch cfg.broker {
+	case "redis":
+		return redis.Dial(ctx, cfg.brokerURL, cfg.queue, domain.RetryMinDelay, domain.RetryMaxDelay, redis.ClaimMinIdle, redis.HeartbeatInterval)
+	default:
+		return rabbitmq.Dial(cfg.brokerURL, cfg.queue, domain.RetryMinDelay, domain.RetryMaxDelay, rabbitmq.DeliveryLimit)
+	}
+}
+
+// consumer is what work needs of the chosen broker: the Consumer, the
+// Publisher of the flow_batch lots, its /health check and its Close.
+type consumer interface {
+	ports.Consumer
+	ports.Publisher
+	Consuming() bool
+	Close() error
+}
+
+// dialConsumer opens the broker cfg chose and declares its topology. On Redis
+// it also starts the mover of the delayed messages, until ctx ends.
+func dialConsumer(ctx context.Context, cfg workConfig) (consumer, error) {
+	switch cfg.broker {
+	case "redis":
+		b, err := redis.Dial(ctx, cfg.brokerURL, cfg.queue, domain.RetryMinDelay, domain.RetryMaxDelay, redis.ClaimMinIdle, redis.HeartbeatInterval)
+		if err != nil {
+			return nil, err
+		}
+		go b.MoveDelayed(ctx)
+		return b, nil
+	default:
+		return rabbitmq.Dial(cfg.brokerURL, cfg.queue, domain.RetryMinDelay, domain.RetryMaxDelay, rabbitmq.DeliveryLimit)
+	}
+}
+
 func work(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
 	cfg, err := loadWorkConfig(getenv)
 	if code := boot("work", args, stderr, err); code != 0 {
@@ -341,11 +398,11 @@ func work(ctx context.Context, args []string, getenv func(string) string, stdout
 	// consumer is active only inside Consume with both queues consuming: off at
 	// boot, in a pause and after SIGTERM.
 	postgresUp := lateCheck{name: "postgres", logger: logger}
-	var consumer atomic.Pointer[rabbitmq.Broker]
+	var consuming atomic.Pointer[consumer]
 	telemetrySrv, err := telemetry.Listen(cfg.telemetryAddr, version, []telemetry.Check{
 		{Name: "postgres", Func: postgresUp.check},
 		{Name: "consumer", Func: func(context.Context) error {
-			if b := consumer.Load(); b == nil || !b.Consuming() || ctx.Err() != nil {
+			if b := consuming.Load(); b == nil || !(*b).Consuming() || ctx.Err() != nil {
 				return errNotReady
 			}
 			return nil
@@ -396,13 +453,13 @@ func work(ctx context.Context, args []string, getenv func(string) string, stdout
 			}
 		}
 	}()
-	broker, err := rabbitmq.Dial(cfg.brokerURL, cfg.queue, domain.RetryMinDelay, domain.RetryMaxDelay, rabbitmq.DeliveryLimit)
+	broker, err := dialConsumer(ctx, cfg)
 	if err != nil {
 		logger.Error("worker stopped", "error", err)
 		return 1
 	}
 	defer broker.Close()
-	consumer.Store(broker)
+	consuming.Store(&broker)
 	logger.Info("topology declared", "queue", cfg.queue)
 	logger.Info("worker started", "queue", cfg.queue, "telemetry_addr", cfg.telemetryAddr)
 

@@ -41,12 +41,12 @@ Um endpoint só, com semântica de readiness. O Compose tem um estado de health 
 | Processo | Checagem | Nome em `failing` |
 |---|---|---|
 | `serve` | `pool.Ping` no Postgres | `postgres` |
-| `serve` | conexão de publish com o broker | `broker` |
+| `serve` | conexão de publish com o broker (RabbitMQ, ou o `PING` do Redis) | `broker` |
 | `work` | `pool.Ping` no Postgres | `postgres` |
 | `work` | consumer ativo nas duas filas | `consumer` |
 
 - **Timeout de 1 s por checagem**, em sequência. Responde `200 {"status":"ok"}` ou `503 {"status":"unavailable","failing":["postgres"]}`, com os nomes da tabela, nessa ordem.
-- **Broker no `serve`**: o `Publisher` RabbitMQ ganha `Ping(ctx) error` no tipo concreto, fora do port. Com a conexão aberta, devolve nil. Com ela fechada, tenta reabri-la pelo mesmo caminho do publish ([`direct-message`](direct-message.md#topologia)) e devolve o erro se não conseguir. Assim o health também cura a conexão, sem esperar o próximo publish.
+- **Broker no `serve`**: o `Publisher` RabbitMQ ganha `Ping(ctx) error` no tipo concreto, fora do port. Com a conexão aberta, devolve nil. Com ela fechada, tenta reabri-la pelo mesmo caminho do publish ([`direct-message`](direct-message.md#topologia)) e devolve o erro se não conseguir. Assim o health também cura a conexão, sem esperar o próximo publish. O `Publisher` Redis de [`redis-broker`](redis-broker.md#port-publisher), com `BROKER=redis`, ganha o mesmo `Ping`, que é um `PING`: o pool do go-redis reabre a conexão sozinho, e o `Ping` respeita o contexto.
 - **Consumer ativo no `work`**: o `Consumer` RabbitMQ ganha `Consuming() bool` no tipo concreto, fora do port, como o `Ping` do `serve`. É verdadeiro só dentro do `Consume` e com as duas filas, a normal e a [`bulk`](flows.md#fila-bulk), consumindo: com uma só, o `consumer` aparece em `failing`. Quem sabe quantas filas consomem é o adapter, e não o `cmd/`, que só sabe que chamou o `Consume`. Até o `Dial` do broker, a checagem falha por `errNotReady`. Fica desligado durante o job de partições do boot, durante a pausa por pane de Postgres de [`delivery-guarantees`](delivery-guarantees.md#pausa-por-pane-de-postgres) e depois do SIGTERM. Uma conexão de broker perdida faz o `work` sair ([`direct-message`](direct-message.md#topologia)), então não há checagem de broker à parte.
 - **Sem interface nova**: as checagens são funções montadas no `cmd/main.go` e passadas ao listener como uma lista de (nome, função). O core não sabe do health.
 - O corpo do 503 não traz o texto do erro. A causa vai no log `error` da própria falha. A falha do `consumer` vem da pausa, que já tem o seu (`consumer paused`); a de `postgres` e `broker`, com o processo ocioso, não teria nenhum, então a checagem a loga ela mesma:
@@ -127,7 +127,7 @@ Medidas no adapter Postgres do port `History` de [`direct-message`](direct-messa
 
 ### `Consumer`
 
-Medidas no adapter RabbitMQ, **depois que o desfecho é aplicado** ao broker.
+Medidas no adapter RabbitMQ, **depois que o desfecho é aplicado** ao broker, e no adapter Redis, depois do `EXEC` ([`redis-broker`](redis-broker.md#telemetria)).
 
 - **`consumer_outcomes_total`**, com o `outcome` da tabela de [`delivery-guarantees`](delivery-guarantees.md#port-consumer):
 
@@ -141,21 +141,23 @@ Medidas no adapter RabbitMQ, **depois que o desfecho é aplicado** ao broker.
   | `dead_letter(reason)` | `dead_letter` |
 
   Conta o que foi aplicado: um `dead_letter` cujo publish na `.dead` falhou e voltou por `nack` conta `requeued`. O `ack`, `nack` ou `reject` que o amqp091-go recusa (canal já fechado) não conta nada: o broker devolve a mensagem sozinho.
-- **`rejected_publications_total`**: uma unidade por `dead_letter` aplicado (publish na `.dead` confirmado e `ack` na original), com o `reason` do enum de [`direct-message`](direct-message.md#motivos-de-dead-letter) (`malformed`, `too_large`, `unsupported_version`, `unknown_type`, `invalid`, `unknown_project`, `out_of_window`). Conta também `malformed` e `too_large`, que não ganham linha em `rejected_publications`, e a dead-letter de um `flow_batch` ou de um [`delivery_report`](delivery-reports.md#worker-o-delivery_report), que não são Publications: a métrica conta toda dead-letter que o worker decide, para que a profundidade da `.dead` menos a soma dela continue sendo o poison (ver abaixo). O log separa o caso: `delivery report dead-lettered`. Sem `project`: a Publication inválida pode não ter.
+- **`rejected_publications_total`**: uma unidade por `dead_letter` aplicado (publish na `.dead` confirmado e `ack` na original), com o `reason` do enum de [`direct-message`](direct-message.md#motivos-de-dead-letter) (`malformed`, `too_large`, `unsupported_version`, `unknown_type`, `invalid`, `unknown_project`, `out_of_window` e, só no Redis, `delivery_limit`). Conta também `malformed`, `too_large` e `delivery_limit`, que não ganham linha em `rejected_publications`, e a dead-letter de um `flow_batch` ou de um [`delivery_report`](delivery-reports.md#worker-o-delivery_report), que não são Publications: a métrica conta toda dead-letter que o worker decide, para que, no RabbitMQ, a profundidade da `.dead` menos a soma dela continue sendo o poison (ver abaixo; no Redis, o poison já conta como `delivery_limit`). O log separa o caso: `delivery report dead-lettered`. Sem `project`: a Publication inválida pode não ter.
 - **Rótulo `queue`** nas duas: a fila de onde a mensagem veio, `default` ou `bulk` ([Fila `bulk`](flows.md#fila-bulk)), com os valores do `domain.Queue`.
 - O adiamento por rate limit não gera linha no histórico. Ele só aparece como `deferred`, sem `project` nem `channel`, e o log `warn` leva os dois.
 
 ### Poison
 
-A resolução do [Contrato de telemetria](https://github.com/felipemaejima/message-dispatcher/issues/20#issuecomment-8125158539) deixou para a spec confirmar se o poison chega ao consumer. **Não chega**:
+A resolução do [Contrato de telemetria](https://github.com/felipemaejima/message-dispatcher/issues/20#issuecomment-8125158539) deixou para a spec confirmar se o poison chega ao consumer. **No RabbitMQ, não chega**:
 - no RabbitMQ 4.3, o broker decide o `delivery-limit` quando a mensagem é devolvida: com o `delivery-count` acima do limite, ela vai direto para a `.dead`, com `x-death` `delivery_limit` (fato confirmado em [`delivery-guarantees`](delivery-guarantees.md#delayed-retry-no-rabbitmq-43), no código do `rabbit_fifo` da 4.3). O consumer nunca a recebe de novo, e o adapter não tem o que contar;
 - com o `reject` só quando `n` > `x-delivery-count`, o `delivery-count` só passa de 20 com um poison que derruba o worker repetidas vezes ([`delivery-guarantees`](delivery-guarantees.md#retryattempt-n-reject-ou-nack)). Quem cai não conta.
 
-Por isso, `rejected_publications_total` conta só a dead-letter decidida pelo worker, e o sinal do poison vem do broker, pelo plugin `rabbitmq_prometheus`, ligado na imagem oficial:
+Por isso, no RabbitMQ, `rejected_publications_total` conta só a dead-letter decidida pelo worker, e o sinal do poison vem do broker, pelo plugin `rabbitmq_prometheus`, ligado na imagem oficial:
 - `rabbitmq_global_messages_dead_lettered_delivery_limit_total{queue_type="rabbit_quorum_queue"}` ([`metrics.md`](https://github.com/rabbitmq/rabbitmq-server/blob/main/deps/rabbitmq_prometheus/metrics.md)), no `/metrics` padrão da porta 15692. A `.dead` recebe o poison das duas filas, a normal e a [`bulk`](flows.md#fila-bulk), e não tem dead-letter própria, então todo incremento é poison de uma delas, e o contador soma as duas;
 - a profundidade da `.dead` soma as duas origens, a dead-letter do worker e o poison, das duas filas. A diferença para `rejected_publications_total` é o poison.
 
 O README aponta as duas. Conferido num nó 4.3.9 (`curl rabbitmq:15692/metrics` na rede do Compose, com um poison forçado): o contador sai no `/metrics` padrão, com um rótulo a mais, `dead_letter_strategy`, que é `at_most_once` na topologia de [`direct-message`](direct-message.md#topologia) (sem `x-dead-letter-strategy`). A profundidade por fila sai em `rabbitmq_detailed_queue_messages{vhost,queue}`, e o `/metrics` padrão traz `rabbitmq_queue_messages` sem rótulo, a soma de todas as filas.
+
+**No Redis, chega ao adapter**, e ele o conta direto ([`redis-broker`](redis-broker.md#reclaim-e-poison)): o Redis não tem limite de entregas, então o adapter lê o contador da reply do `CLAIM` e, acima de 20, manda a entrada para a `.dead` com `reason` `delivery_limit`, sem chamar o handler. Conta `outcome` `dead_letter` e `rejected_publications_total{reason="delivery_limit"}`, que é o sinal do poison no Redis, sem exporter, e loga `warn` com `reason` e `queue`, sem `project` nem `publication_id`, que o adapter não lê.
 
 ### HTTP
 
@@ -225,7 +227,7 @@ Em nenhum nível:
 |---|---|
 | `debug` | request 2xx; Delivery `sent` ou `skipped`; cada Attempt; Delivery report descartado na rota de webhook (`delivery report discarded`, com `project`, `channel` e `provider`) |
 | `info` | boot (com as portas: `api started` com `addr` e `telemetry_addr`, `worker started` com `queue` e `telemetry_addr`), topologia declarada (`topology declared`, com `queue`, depois do `Dial` do broker em `serve` e `work`), desligamento; tick do job de partições que criou ou apagou algo, com as contagens; `rotate-credentials` com as contagens; retomada do consumo depois da pausa; request 4xx; Delivery que vai para `retrying` |
-| `warn` | Delivery `failed`; dead-letter, com `reason` e, quando existem, `project` e `publication_id` (a de um `delivery_report` é `delivery report dead-lettered`, com `reason` e, quando existem, `project` e `channel`); adiamento por rate limit, com `project` e `channel`; Flow `blocked`, com `flow_run_id` e `missing`; lote que o broker não aceitou, com `flow_run_id`; corpo de webhook assinado que o adapter não entende (`webhook body not understood`, com `project`, `channel` e `provider`) |
+| `warn` | Delivery `failed`; dead-letter, com `reason` e, quando existem, `project` e `publication_id` (a de um `delivery_report` é `delivery report dead-lettered`, com `reason` e, quando existem, `project` e `channel`); adiamento por rate limit, com `project` e `channel`; Flow `blocked`, com `flow_run_id` e `missing`; lote que o broker não aceitou, com `flow_run_id`; corpo de webhook assinado que o adapter não entende (`webhook body not understood`, com `project`, `channel` e `provider`); script do mover do atraso do Redis que falhou, com `queue` e `error` ([`redis-broker`](redis-broker.md#mover-do-atraso)) |
 | `error` | Postgres ou broker fora, inclusive a checagem do `/health` que passa a falhar (`health check failed`, uma vez por entrada em falha, ver [`/health`](#health)), a pausa por pane de Postgres (uma vez por pausa) e a conexão do broker perdida; credencial que nenhuma chave decifra, com `project` e `channel`; request 5xx |
 
 - Sucesso por unidade só em `debug`. No padrão (`info`), o volume se vê pelas métricas.
@@ -269,7 +271,6 @@ Sem mudança no `GLOSSARY.md`, nos ADRs, no `payload.json` nem no OpenAPI: não 
 
 | O quê | Spec dona |
 |---|---|
-| Métricas do adapter Redis Streams (a dead-letter que ele mesmo faz conta direto em `rejected_publications_total`, inclusive o poison) e o `redis_exporter` | `redis-broker` |
 | Cenários, coleta e relatório do benchmark | [`benchmark`](benchmark.md) |
 
 Fora do v2: tracing distribuído (OTel, com o `traceparent` num header do broker, fora do payload), Prometheus, Grafana e Loki implantados, alertas, liveness separada e métricas de backlog dentro do app.

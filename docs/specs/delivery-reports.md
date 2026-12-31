@@ -287,7 +287,6 @@ Sem mudança no `GLOSSARY.md`, no [ADR 0005](../adr/0005-outcome-history.md), no
 
 | O quê | Spec dona |
 |---|---|
-| O `delivery_report` no stream `bulk` do adapter Redis Streams | `redis-broker` |
 | O gerador, a pré-carga e a medida do S10 | `benchmark` |
 
 Fora do v2: abertura e clique, supressão automática de Address, webhook de saída para o integrador, registro automático do webhook na API do Provider, deduplicação por `svix-id`, filtro de histórico por report, guardar o tipo de bounce e reports de outro Provider. Cada um volta só se o uso pedir.

@@ -392,7 +392,6 @@ Sem mudança no `GLOSSARY.md`, nos ADRs nem no `payload.json`: o lote e a fila `
 
 | O quê | Spec dona |
 |---|---|
-| Adapter Redis Streams com as duas filas como dois streams, e o sorted set do atraso guardando o stream de origem | `redis-broker` |
 | S3 e S4: o salto extra do lote, o Group de 100k e de 1M, o tamanho do lote, o `data` repetido e o head-of-line da `bulk` | `benchmark` |
 
 Fora do v2: envio agendado, justiça entre Projects, prioridade estrita ou campo de prioridade, flag de ativo no Flow, segmento por regra, motor de workflow com estado (digest, delay), atalho sem o salto do lote para o `to`, lote apontando para o Event no Postgres, regra de "em voo" e outbox na expansão. Cada um volta só se o benchmark ou o uso pedir.
