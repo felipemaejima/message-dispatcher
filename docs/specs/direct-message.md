@@ -157,7 +157,7 @@ Enum fechado em `internal/domain`, o mesmo valor no header `x-dispatcher-reason`
 | `malformed` | o corpo não é um objeto JSON |
 | `too_large` | acima de 1 MiB, só num `type` `direct_message` ou `event`: o worker lê o `type` primeiro, e o `flow_batch` de `flows` não tem teto ([`too_large` por tipo](flows.md#too_large-por-tipo)). Um corpo que não é objeto JSON continua `malformed` |
 | `unsupported_version` | `version` ausente ou diferente de 2 |
-| `unknown_type` | `type` ausente ou fora dos tratados pelo worker |
+| `unknown_type` | `type` ausente ou fora dos tratados pelo worker, de qualquer tamanho: acima de 1 MiB, um `type` desconhecido é `unknown_type`, não `too_large` |
 | `invalid` | a validação estrutural falhou; os erros vão no `detail` |
 | `unknown_project` | o `project` não existe |
 | `out_of_window` | `occurred_at` fora da janela |

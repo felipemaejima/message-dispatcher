@@ -240,7 +240,7 @@ Objeto interno da fila, fora do contrato público. Quem pode forjá-lo já está
 
 ### `too_large` por tipo
 
-O worker lê o `type` primeiro, e o teto de 1 MiB de [`direct-message`](direct-message.md#motivos-de-dead-letter) vale só para `direct_message` e `event`. Um corpo que não é objeto JSON continua `malformed`, e o `too_large` continua sem linha em `rejected_publications`, porque o envelope não é lido. Até o ticket 4, o `too_large` vinha antes de ler o corpo, e na branch de integração um lote acima de 1 MiB ia para a dead-letter com `too_large`.
+O worker lê o `type` primeiro, e o teto de 1 MiB de [`direct-message`](direct-message.md#motivos-de-dead-letter) vale só para `direct_message` e `event`. Acima de 1 MiB, ele decodifica só o `type`, com as mesmas regras da leitura completa (chave sensível a maiúsculas, escapes resolvidos, a última de chaves repetidas), e o `too_large` sai sem decodificar o resto do corpo. Um corpo que não é objeto JSON continua `malformed`, e o `too_large` continua sem linha em `rejected_publications`, porque o envelope não é lido. Um corpo acima de 1 MiB com outro `type`, ausente ou desconhecido, é lido inteiro e segue as regras de qualquer tamanho: `unknown_type`, com a linha em `rejected_publications` quando o `project` é de um Project que existe. Até o ticket 4, o `too_large` vinha antes de ler o corpo, e na branch de integração um lote acima de 1 MiB ia para a dead-letter com `too_large`.
 
 ## Worker: o `flow_batch`
 

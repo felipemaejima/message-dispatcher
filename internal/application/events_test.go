@@ -390,6 +390,18 @@ func TestWorkerTakesAFlowBatchOver1MiBAndDeadLettersAnEventOver1MiB(t *testing.T
 	}
 }
 
+func TestWorkerRecordsABodyOver1MiBOfAnUnknownTypeAsUnknownType(t *testing.T) {
+	w := newWorker()
+	handle := Handler(w.DirectMessages, newExpansion(t).Events, newLot(t).FlowBatches)
+	body := publish(t, func(m map[string]any) { m["type"], m["pad"] = "notice", strings.Repeat("x", domain.MaxPublicationSize) })
+
+	out := handle(context.Background(), body)
+
+	if r := w.history.Rejected; out != domain.DeadLetter(domain.ReasonUnknownType) || len(r) != 1 || r[0].Project != "acme" || r[0].Reason != domain.ReasonUnknownType {
+		t.Errorf("outcome %+v, rejections %+v, want dead_letter(unknown_type) with acme's row", out, r)
+	}
+}
+
 // lines is each JSON log line whose msg is msg.
 func (x *expansion) lines(t *testing.T, msg string) []map[string]any {
 	return (&worker{logs: x.logs}).lines(t, msg)
