@@ -1934,7 +1934,8 @@ components:
         Tem external_id, addresses ou os dois. Em cada Channel, o Address e o inline no rotulo
         do Channel, senao o cadastrado do external_id nesse rotulo; sem nenhum, a Delivery fica
         skipped com missing_address, ou com recipient_not_found se o external_id nao esta
-        cadastrado e nao veio Address inline. Com save, addresses e attributes entram no
+        cadastrado e nao veio Address inline. O missing_address vale so num Provider que exige
+        o Address: com address_optional (ver o schema Provider), a Delivery segue sem Address. Com save, addresses e attributes entram no
         cadastro por JSON Merge Patch, na primeira volta do worker, sem linha de auditoria.
       properties:
         external_id:

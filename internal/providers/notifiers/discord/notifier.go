@@ -142,9 +142,9 @@ func (n *Notifier) Send(ctx context.Context, channel domain.ChannelConfig, deliv
 		// retried gets the IP restricted ("you should not attempt to use it again").
 		class = domain.ClassPermanent
 	}
-	message := answer.Message
-	if message == "" {
-		message = resp.Status
+	detail := answer.Message
+	if detail == "" {
+		detail = resp.Status
 	}
 	code := ""
 	if answer.Code != nil { // 0 is a code of its own ("General error"), absent is not
@@ -153,9 +153,9 @@ func (n *Notifier) Send(ctx context.Context, channel domain.ChannelConfig, deliv
 	if class == domain.ClassRateLimited {
 		// The retry_after only goes in the message: an Attempt cannot ask for a
 		// delay, and the linear backoff already waits minutes, not seconds.
-		message += " retry_after " + strconv.FormatFloat(answer.RetryAfter, 'f', -1, 64) + "s"
+		detail += " retry_after " + strconv.FormatFloat(answer.RetryAfter, 'f', -1, 64) + "s"
 	}
-	return "", &domain.ProviderError{Class: class, HTTPStatus: resp.StatusCode, Code: code, Message: message}
+	return "", &domain.ProviderError{Class: class, HTTPStatus: resp.StatusCode, Code: code, Message: detail}
 }
 
 // ParseReports is always domain.ErrNoReports: Discord says nothing after it

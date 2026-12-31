@@ -106,11 +106,19 @@ type route struct {
 
 // routeOn is how ch delivers through notifier, without its content.
 func routeOn(ch CachedChannel, notifier ports.Notifier) route {
-	rt := route{channel: ch, notifier: notifier, maxAttempts: notifier.Fields().MaxAttempts, addressOptional: notifier.Fields().AddressOptional}
+	f := notifier.Fields()
+	rt := route{channel: ch, notifier: notifier, maxAttempts: f.MaxAttempts, addressOptional: f.AddressOptional}
 	if rt.maxAttempts == 0 {
 		rt.maxAttempts = domain.MaxAttempts
 	}
 	return rt
+}
+
+// addressFor is the Address a Recipient with the inline Addresses inline, and
+// registered in the registry when found, gets on this route, or the reason its
+// Delivery is skipped (domain.AddressOn).
+func (rt route) addressFor(inline, registered map[string]string, found bool) (string, domain.DeliveryReason) {
+	return domain.AddressOn(rt.channel.AddressLabel, inline, registered, found, rt.addressOptional)
 }
 
 // render is the content a Delivery with the template data data sends: the
@@ -198,7 +206,7 @@ func (h *DirectMessages) handle(ctx context.Context, m domain.DirectMessage, err
 	for _, r := range m.To {
 		reg, found := registered[r.ExternalID]
 		for _, name := range names {
-			address, skipped := domain.AddressOn(routes[name].channel.AddressLabel, r.Addresses, reg.Addresses, found, routes[name].addressOptional)
+			address, skipped := routes[name].addressFor(r.Addresses, reg.Addresses, found)
 			targets = append(targets, target{delivery: domain.DeliveryRecord{ID: ids[len(targets)], OccurredAt: m.OccurredAt, Project: m.Project,
 				PublicationID: m.ID, Channel: name, RecipientExternalID: r.ExternalID, At: at}, address: address, skipped: skipped})
 		}
