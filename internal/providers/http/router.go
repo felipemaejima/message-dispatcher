@@ -196,7 +196,7 @@ func logRequests(logger *slog.Logger) gin.HandlerFunc {
 			case status >= http.StatusBadRequest:
 				level = slog.LevelInfo
 			}
-			if status >= http.StatusInternalServerError && len(c.Errors) > 0 { // only abort's 500 is meant for the log
+			if status >= http.StatusInternalServerError && len(c.Errors) > 0 { // a 5xx's cause, from abort or c.Error, goes only to the log
 				attrs = append(attrs, "error", c.Errors.Errors())
 			}
 			logger.Log(c.Request.Context(), level, "request", attrs...)

@@ -176,7 +176,7 @@ Objeto interno da fila, fora do contrato público, como o `flow_batch`. Não é 
 
 ### Ordem
 
-1. **Validação** com a função de `internal/domain`, inclusive o `DecodeDeliveryRef` com o intervalo do `occurred_at`. Falhou: `dead_letter(invalid)`, ou `unsupported_version`, com os motivos de [`direct-message`](direct-message.md#motivos-de-dead-letter). Não há linha em `rejected_publications`: não é Publication, e quem o publicou foi a própria API. O log `warn` é `delivery report dead-lettered`, com o `reason`, e não o da Publication. Como a API já valida, só um `delivery_report` publicado direto na fila chega aqui inválido.
+1. **Validação** com a função de `internal/domain`, inclusive o `DecodeDeliveryRef` com o intervalo do `occurred_at`. Falhou: `dead_letter(invalid)`, ou `unsupported_version`, com os motivos de [`direct-message`](direct-message.md#motivos-de-dead-letter). Não há linha em `rejected_publications`: não é Publication, e quem o publicou foi a própria API. O log `warn` é `delivery report dead-lettered`, com o `reason`, e não o da Publication. A dead-letter conta em `dispatcher_rejected_publications_total`, como toda dead-letter do worker ([`telemetry`](telemetry.md#consumer)). Como a API já valida, só um `delivery_report` publicado direto na fila chega aqui inválido.
 2. **Gravação**: `RecordReport` do port `History`.
 3. **Desfecho**: `ack`. Uma falha de Postgres devolve `retry(postgres)`, que pausa o consumo como em [`delivery-guarantees`](delivery-guarantees.md#pausa-por-pane-de-postgres).
 
@@ -248,7 +248,7 @@ Sem filtro novo em `GET /deliveries`. Os escopos não mudam.
 - **`docs/api/openapi.yaml`**: o path `POST /webhooks/{project}/{channel}` com `security: []`, corpo `application/json` livre e as respostas da tabela; o objeto `reports` no schema da Delivery; o `webhook_secret` no exemplo de `credentials` do Resend.
 - **`docs/api/problems.md`**:
   - `unauthorized` passa a citar a assinatura inválida da rota de webhook, sem `WWW-Authenticate`;
-  - `unavailable` (503), novo: uma dependência de que o pedido precisa está fora, e repetir depois resolve.
+  - `unavailable` (503), novo: uma dependência de que o pedido precisa está fora, e repetir depois resolve. `POST /v1/direct-messages` e `POST /v1/events` passam a usá-lo também na falha ao publicar ([`direct-message`](direct-message.md#api-post-v1direct-messages)).
 
 ## `.env.example`
 

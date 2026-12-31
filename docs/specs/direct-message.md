@@ -87,7 +87,7 @@ Só Project key `publish` ou `admin`, com as regras gerais de [`foundation`](fou
 - **Tamanho depois do carimbo**: se o objeto carimbado passar de 1 MiB, responde 413. Assim um body de quase 1 MiB não é aceito pela API e mandado para a dead-letter pelo worker.
 - **Sem pré-checagem de Channel**: a API não confere se os Channels existem nem o conteúdo. A configuração pode mudar entre aceitar e entregar, e isso é do worker.
 - **Resposta**: `202 {"id", "occurred_at"}` com `Location: /v1/publications/{id}?occurred_at=…` (URL-escaped). O GET pode responder 404 até o worker consumir a Publication.
-- **Falha ao publicar** (broker fora, confirm negativo, mensagem sem rota, timeout de 5 s no confirm): 503 `unavailable`, como na [rota de webhook](delivery-reports.md#rota-de-webhook): é uma dependência fora, e repetir depois resolve. A causa fica no log. O cliente pode repetir: com o [`Idempotency-Key`](delivery-guarantees.md#idempotency-key), a repetição republica o mesmo `id`; sem ele, pode duplicar, e o README avisa.
+- **Falha ao publicar** (broker fora, confirm negativo, mensagem sem rota, timeout de 5 s no confirm): 503 `unavailable`, como na [rota de webhook](delivery-reports.md#rota-de-webhook): é uma dependência fora, e repetir depois resolve. O `detail` diz só que o broker não tomou a Publication e que é para repetir depois; a causa fica no log. O cliente pode repetir: com o [`Idempotency-Key`](delivery-guarantees.md#idempotency-key), a repetição republica o mesmo `id`; sem ele, pode duplicar, e o README avisa.
 
 | Caso | Status | `type` |
 |---|---|---|

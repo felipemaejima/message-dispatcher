@@ -124,8 +124,8 @@ func TestIntegratedSystemPublishingAnEventWhileTheBrokerFailsGets503UnavailableT
 
 	w := postEvent(s, publishKey, nil, orderPaid)
 
-	if w.Code != http.StatusServiceUnavailable || problemBody(t, w)["type"] != problemsURL+"unavailable" {
-		t.Errorf("status %d, body %s, want 503 unavailable", w.Code, w.Body.String())
+	if w.Code != http.StatusServiceUnavailable || problemBody(t, w)["type"] != problemsURL+"unavailable" || strings.Contains(w.Body.String(), "amqp") {
+		t.Errorf("status %d, body %s, want 503 unavailable without the broker's error", w.Code, w.Body.String())
 	}
 }
 
