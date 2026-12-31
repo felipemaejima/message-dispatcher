@@ -71,7 +71,7 @@ Uma função de `internal/domain` confere `settings` e `credentials` contra a de
 - `null` num campo declarado, ou `string` vazia num campo que não é `string`, é outro tipo JSON: `kind`, mesmo num campo opcional. Para não definir um campo opcional, omita-o.
 - `string` com o caractere NUL (`\u0000`) num campo declarado: `nul`, porque o jsonb do Postgres não guarda NUL. Vem depois de `required` e `kind`, então um NUL num campo que não é `string` continua `kind`. Uma chave com NUL não é declarada e continua `unknown`.
 
-Os números de `settings` são `float64`, como o `encoding/json` os decodifica, sem regra própria de teto: o `float64` já tem o seu (~1,8e308), e um número além dele não decodifica e responde 400 `json`.
+Os números de `settings` e `credentials` são `float64`, como o `encoding/json` os decodifica, sem regra própria de teto: o `float64` já tem o seu (~1,8e308), e um número além dele não decodifica e responde 400 `json`.
 
 Cada campo gera no máximo um erro. Os erros saem na ordem da declaração, e os `unknown` depois, por nome.
 

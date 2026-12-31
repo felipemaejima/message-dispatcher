@@ -440,9 +440,9 @@ como máscara. `name` fora de `^[a-z0-9-]{1,64}$`, `address_label` fora de
 `^[a-z][a-z0-9_]{0,63}$` ou `rate_limit` ≤ 0 respondem 400 `validation`; nome repetido no
 Project, 409 `already-exists` (o mesmo nome em outro Project é aceito); Provider fora do
 registro, campo que o Provider não declara, obrigatório ausente, de tipo errado ou `string`
-com NUL (`\u0000`, regra `nul`), 422 `invalid-configuration` com `errors`, e a recusa do próprio Provider (um `from` inválido),
-422 com a mensagem no `detail`. Channel de outro Project responde 404. O cadastro não
-testa a credencial contra o Provider.
+com NUL (`\u0000`, regra `nul`), 422 `invalid-configuration` com `errors`, e a recusa do
+próprio Provider (um `from` inválido), 422 com a mensagem no `detail`. Channel de outro
+Project responde 404. O cadastro não testa a credencial contra o Provider.
 
 O `PATCH` aceita `provider`, `address_label`, `settings`, `credentials` e `rate_limit`, e
 responde 200 com o Channel. Um campo enviado substitui o atual inteiro (`settings` e

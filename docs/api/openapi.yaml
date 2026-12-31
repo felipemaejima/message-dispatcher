@@ -300,8 +300,9 @@ paths:
         pattern, rule pattern; rate_limit <= 0, rule gt), depois 422 invalid-configuration
         (provider fora do registro ou ausente, rule unknown no field provider; a checagem
         declarativa, com o caminho JSON no field e a rule unknown, required, kind ou nul (string
-        com o caractere NUL, que o jsonb nao guarda); a validacao do Provider, com a mensagem no detail e sem errors), por ultimo 409
-        already-exists para um name que o Project ja tem. O mesmo name em outro Project e aceito.
+        com o caractere NUL, que o jsonb nao guarda); a validacao do Provider, com a mensagem no
+        detail e sem errors), por ultimo 409 already-exists para um name que o Project ja tem. O
+        mesmo name em outro Project e aceito.
       security:
         - bearer: []
       requestBody:
