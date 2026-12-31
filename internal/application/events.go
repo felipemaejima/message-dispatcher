@@ -17,7 +17,7 @@ import (
 // its audience, then records the Flow runs (docs/specs/flows.md#ordem). Safe
 // for concurrent use.
 type Events struct {
-	admission
+	*Admission
 	recipients ports.Recipients
 	flows      ports.Flows
 	groups     ports.Groups
@@ -25,10 +25,9 @@ type Events struct {
 	logger     *slog.Logger
 }
 
-func NewEvents(history ports.History, projects ports.Projects, recipients ports.Recipients, flows ports.Flows, groups ports.Groups,
-	publisher ports.Publisher, retentionDays int, logger *slog.Logger) *Events {
-	return &Events{admission: admission{history: history, projects: projects, retention: time.Duration(retentionDays) * 24 * time.Hour,
-		known: map[string]bool{}}, recipients: recipients, flows: flows, groups: groups, publisher: publisher, logger: logger}
+func NewEvents(admission *Admission, recipients ports.Recipients, flows ports.Flows, groups ports.Groups,
+	publisher ports.Publisher, logger *slog.Logger) *Events {
+	return &Events{Admission: admission, recipients: recipients, flows: flows, groups: groups, publisher: publisher, logger: logger}
 }
 
 // publishTimeout bounds the broker's confirm of a lot.

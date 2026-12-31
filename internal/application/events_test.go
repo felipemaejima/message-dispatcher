@@ -57,8 +57,8 @@ func newExpansion(t *testing.T) *expansion {
 		t.Fatal(err)
 	}
 	logger := slog.New(slog.NewJSONHandler(x.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	x.Events = NewEvents(x.history, &portstest.Projects{Stored: []domain.Project{{Slug: "acme"}}}, x.registry, x.flows, x.groups,
-		x.publisher, 30, logger)
+	x.Events = NewEvents(NewAdmission(x.history, &portstest.Projects{Stored: []domain.Project{{Slug: "acme"}}}, 30), x.registry, x.flows, x.groups,
+		x.publisher, logger)
 	return x
 }
 

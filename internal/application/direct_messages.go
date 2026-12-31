@@ -21,22 +21,22 @@ import (
 // Publication, makes its Deliveries, sends them through each Channel's Provider
 // and records the outcomes, in two transactions. Safe for concurrent use.
 type DirectMessages struct {
-	admission
+	*Admission
 	recipients ports.Recipients
 	channels   *ChannelCache
 	notifiers  map[string]ports.Notifier // the Provider registry, by Provider name
 	logger     *slog.Logger
 }
 
-func NewDirectMessages(history ports.History, projects ports.Projects, recipients ports.Recipients, channels *ChannelCache,
-	notifiers map[string]ports.Notifier, retentionDays int, logger *slog.Logger) *DirectMessages {
-	return &DirectMessages{admission: admission{history: history, projects: projects, retention: time.Duration(retentionDays) * 24 * time.Hour,
-		known: map[string]bool{}}, recipients: recipients, channels: channels, notifiers: notifiers, logger: logger}
+func NewDirectMessages(admission *Admission, recipients ports.Recipients, channels *ChannelCache,
+	notifiers map[string]ports.Notifier, logger *slog.Logger) *DirectMessages {
+	return &DirectMessages{Admission: admission, recipients: recipients, channels: channels, notifiers: notifiers, logger: logger}
 }
 
-// admission is what a Publication passes before its handler acts on it: its
-// structure, its Project and its window. Safe for concurrent use.
-type admission struct {
+// Admission is what a Publication passes before its handler acts on it: its
+// structure, its Project and its window. The worker's three handlers share
+// one, and with it the cache of Projects found. Safe for concurrent use.
+type Admission struct {
 	history   ports.History
 	projects  ports.Projects
 	retention time.Duration // HISTORY_RETENTION_DAYS
@@ -45,10 +45,16 @@ type admission struct {
 	known map[string]bool // Projects found: never deleted in v2, so kept without expiry
 }
 
+// NewAdmission is the Admission of the Publications recorded in history, of
+// the Projects in projects, that occurred within retentionDays.
+func NewAdmission(history ports.History, projects ports.Projects, retentionDays int) *Admission {
+	return &Admission{history: history, projects: projects, retention: time.Duration(retentionDays) * 24 * time.Hour, known: map[string]bool{}}
+}
+
 // admit is the outcome of the Publication e that err refused, whose Project
 // does not exist or that occurred out of the window around at; ok when it
 // passes them all.
-func (a *admission) admit(ctx context.Context, log *slog.Logger, e domain.Envelope, err error, at time.Time) (domain.Outcome, bool) {
+func (a *Admission) admit(ctx context.Context, log *slog.Logger, e domain.Envelope, err error, at time.Time) (domain.Outcome, bool) {
 	if r := (*domain.Rejection)(nil); errors.As(err, &r) {
 		return a.reject(ctx, log, e, *r), false
 	}
@@ -508,7 +514,7 @@ func (h *DirectMessages) routes(ctx context.Context, m domain.DirectMessage, nam
 
 // projectExists asks Postgres once per Project found, and every time for one
 // not found: no negative cache.
-func (a *admission) projectExists(ctx context.Context, slug string) (bool, error) {
+func (a *Admission) projectExists(ctx context.Context, slug string) (bool, error) {
 	a.mu.Lock()
 	found := a.known[slug]
 	a.mu.Unlock()
@@ -531,7 +537,7 @@ func (a *admission) projectExists(ctx context.Context, slug string) (bool, error
 // reject records a Publication refused before any Delivery, for its Project to
 // see, and dead-letters it. Nothing is recorded without a Project that exists:
 // malformed and too_large never read one.
-func (a *admission) reject(ctx context.Context, log *slog.Logger, m domain.Envelope, r domain.Rejection) domain.Outcome {
+func (a *Admission) reject(ctx context.Context, log *slog.Logger, m domain.Envelope, r domain.Rejection) domain.Outcome {
 	if m.Project == "" {
 		return deadLetter(log, r.Reason)
 	}

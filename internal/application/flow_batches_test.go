@@ -55,8 +55,8 @@ func newLot(t *testing.T) *lot {
 	l.flow = triggered[0].FlowRef
 	logger := slog.New(slog.NewJSONHandler(l.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	notifiers := map[string]ports.Notifier{"mail": l.notifier}
-	l.FlowBatches = NewFlowBatches(l.history, &portstest.Projects{Stored: []domain.Project{{Slug: "acme"}}}, l.registry, l.flows, l.templates,
-		NewChannelCache(l.channels, logger), NewTemplateCache(notifiers), notifiers, 30, logger)
+	l.FlowBatches = NewFlowBatches(NewAdmission(l.history, &portstest.Projects{Stored: []domain.Project{{Slug: "acme"}}}, 30), l.registry, l.flows, l.templates,
+		NewChannelCache(l.channels, logger), NewTemplateCache(notifiers), notifiers, logger)
 	return l
 }
 
