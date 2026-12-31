@@ -113,6 +113,11 @@ func (s *Flows) EventFlows(ctx context.Context, project, name string) ([]domain.
 	return out, nil
 }
 
+func (s *Flows) FlowExists(_ context.Context, project string, id int64) (bool, error) {
+	i := slices.Index(s.ids, id)
+	return i >= 0 && s.Stored[i].Project == project, nil
+}
+
 // citing returns the keys of the Flows of project that cites says cite the
 // resource, in byte order, or nil.
 func (s *Flows) citing(project string, cites func(domain.Flow) bool) []string {

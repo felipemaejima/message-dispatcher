@@ -35,4 +35,7 @@ type Flows interface {
 	// name, each with the current version of its Template and the keys of its
 	// Groups in byte order, by key.
 	EventFlows(ctx context.Context, project, name string) ([]domain.TriggeredFlow, error)
+	// FlowExists says whether project has the Flow of internal id id: a Flow
+	// deleted, or created again with its key, does not.
+	FlowExists(ctx context.Context, project string, id int64) (bool, error)
 }

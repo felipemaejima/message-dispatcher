@@ -42,7 +42,8 @@ type Recipients interface {
 	// attributes, and another error, to be retried, when a Recipient is deleted
 	// in the middle; any way it writes nothing.
 	SaveRecipients(ctx context.Context, project string, patches map[string]domain.RecipientPatch, at time.Time) error
-	// RecipientAddresses returns the Addresses of each Recipient of project among
-	// externalIDs, by external_id, in one query: one not registered has no key.
-	RecipientAddresses(ctx context.Context, project string, externalIDs []string) (map[string]map[string]string, error)
+	// RegisteredRecipients returns the Addresses and attributes of each
+	// Recipient of project among externalIDs, by external_id, in one query: one
+	// not registered has no key. The attributes' numbers stay json.Number.
+	RegisteredRecipients(ctx context.Context, project string, externalIDs []string) (map[string]domain.RegisteredRecipient, error)
 }

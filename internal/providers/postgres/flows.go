@@ -176,3 +176,7 @@ func (s *Flows) EventFlows(ctx context.Context, project, name string) ([]domain.
 	}
 	return out, err
 }
+
+func (s *Flows) FlowExists(ctx context.Context, project string, id int64) (bool, error) {
+	return db.New(s.pool).FlowExists(ctx, db.FlowExistsParams{Project: project, ID: id})
+}

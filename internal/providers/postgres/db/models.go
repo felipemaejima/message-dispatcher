@@ -61,6 +61,10 @@ type Delivery struct {
 	AttemptCount        int32
 	CreatedAt           pgtype.Timestamptz
 	UpdatedAt           pgtype.Timestamptz
+	FlowID              pgtype.Int8
+	FlowKey             pgtype.Text
+	TemplateKey         pgtype.Text
+	TemplateVersion     pgtype.Int4
 }
 
 type Flow struct {

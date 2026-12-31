@@ -13,9 +13,9 @@ import (
 )
 
 // Recipients is an in-memory ports.Recipients; not safe for concurrent use but
-// for RecipientAddresses. Audit holds the entries the writes stored; Err, when
-// set, fails SaveRecipients and RecipientAddresses; AddressReads counts the
-// RecipientAddresses calls.
+// for RegisteredRecipients. Audit holds the entries the writes stored; Err, when
+// set, fails SaveRecipients and RegisteredRecipients; AddressReads counts the
+// RegisteredRecipients calls.
 type Recipients struct {
 	Stored       []domain.RegisteredRecipient
 	Audit        []domain.AuditEntry
@@ -107,15 +107,15 @@ func (r *Recipients) SaveRecipients(_ context.Context, project string, patches m
 	return nil
 }
 
-func (r *Recipients) RecipientAddresses(_ context.Context, project string, externalIDs []string) (map[string]map[string]string, error) {
+func (r *Recipients) RegisteredRecipients(_ context.Context, project string, externalIDs []string) (map[string]domain.RegisteredRecipient, error) {
 	r.AddressReads.Add(1)
 	if r.Err != nil {
 		return nil, r.Err
 	}
-	out := map[string]map[string]string{}
+	out := map[string]domain.RegisteredRecipient{}
 	for _, id := range externalIDs {
 		if i := r.index(project, id); i >= 0 {
-			out[id] = r.Stored[i].Addresses
+			out[id] = r.Stored[i]
 		}
 	}
 	return out, nil
