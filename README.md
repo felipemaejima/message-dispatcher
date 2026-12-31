@@ -167,11 +167,15 @@ message-dispatcher/
 
 ## Como executar
 
+**Primeira vez?** O [Getting started](docs/getting-started.md) leva do zero a uma mensagem
+entregue em dez minutos, com a imagem publicada e um webhook do Discord. Esta seção é a
+referência de quem já conhece o projeto.
+
 ### Pré-requisitos
 
 - [Docker](https://docs.docker.com/get-docker/) com Compose, Docker Engine 25 ou mais novo (o `start_interval` dos healthchecks)
 - `make` (`sudo apt install make`)
-- Para entregar e-mail de verdade, uma conta no [Resend](https://resend.com) com domínio verificado (o dev funciona com o Provider `fake`)
+- Para entregar de verdade, um Provider: um webhook de canal do **Discord** (sai em um minuto) ou uma conta no [Resend](https://resend.com) com domínio verificado. O dev funciona com o Provider `fake`, sem nenhum dos dois
 
 Não é necessário ter Go instalado: o toolchain roda em container.
 
@@ -1628,7 +1632,7 @@ Crie uma pasta em `internal/providers/brokers/<nome>/` implementando as interfac
 
 | Variável | Descrição |
 |---|---|
-| `DISPATCHER_VERSION` | Tag da imagem no `compose.yml`, obrigatória. Vazia até a `v2.0.0`, sem imagem publicada: o `make up` usa `dev` |
+| `DISPATCHER_VERSION` | Tag da imagem no `compose.yml`, obrigatória: a publicada no GHCR (`2.0.0`, `2.0` ou `2`). Vazia, o `make up` usa `dev`, construída do fonte |
 | `API_PORT` | Porta da API no host (padrão `8080`) |
 | `API_BIND` | Interface em que a API é publicada (padrão `127.0.0.1`; `0.0.0.0` abre para a rede, sem TLS) |
 | `BROKER` | `rabbitmq` (padrão) ou `redis`, lida por `serve` e `work`; outro valor faz os dois não subirem. No Compose, vem do arquivo do broker (ver [Escolha do broker](#escolha-do-broker)) |
