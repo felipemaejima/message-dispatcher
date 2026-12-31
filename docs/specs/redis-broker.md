@@ -78,11 +78,11 @@ Entre o 2 e o 3, uma réplica que caía deixava as mensagens que tinha em mãos 
   - `command: redis-server --appendonly yes --appendfsync always --maxmemory-policy noeviction --requirepass ${REDIS_PASSWORD:?}`;
   - healthcheck `redis-cli ping`, com a senha em `REDISCLI_AUTH` no ambiente do serviço, fora da linha de comando;
   - volume nomeado `redis-data` em `/data`;
-  - 6379 publicado em `${BROKER_BIND:-127.0.0.1}`, como o AMQP;
+  - publicado em `"${BROKER_BIND:-127.0.0.1}:${BROKER_PORT:-6379}:6379"`: a porta do host segue o `BROKER_PORT`, como a do AMQP, com padrão 6379. **Decisão do fechamento do épico**, sem variável nova: o `BROKER_PORT` é a porta do broker escolhido, e o `.env.example` o traz vazio, que vale 5672 no RabbitMQ e 6379 no Redis. Assim dois `make up` com `BROKER=redis` (worktrees paralelos) também sobem lado a lado;
   - `logging` pela mesma âncora dos outros serviços. Âncora YAML não atravessa arquivos, então cada arquivo de broker repete o bloco de `logging`.
 - **Desvio do ticket 1: `depends_on` no arquivo do broker.** O plano dizia que `api` e `worker` continuavam sem `depends_on` do broker, mas o `compose.yml` já tinha o `depends_on` dos dois no `rabbitmq` `healthy`, com `required: false` para o RabbitMQ gerenciado. Esse `depends_on` vai junto com o serviço para o arquivo de cada broker, sem `required: false`. O broker gerenciado não lê arquivo de broker, então `api` e `worker` não dependem dele, e o `restart: unless-stopped` cobre o broker fora no boot.
 - **`Makefile`**: lê o `BROKER` do `.env` (padrão `rabbitmq`) e passa os arquivos com `-f`, que vence o `COMPOSE_FILE`: `compose.yml`, `compose.<BROKER>.yml`, `compose.dev.yml` e, se existir, `compose.<BROKER>.dev.yml`. Exporta `REDIS_PASSWORD` com padrão `app` quando o `.env` não a define, como já faz com as outras senhas. `BROKER=redis make up` troca o broker pelo shell, para o CI e o bench.
-- **`compose.dev.yml`**: perde o management, que vai para o `compose.rabbitmq.dev.yml`. O 6379 já sai no localhost pelo `BROKER_BIND`, então o Redis não tem arquivo de dev.
+- **`compose.dev.yml`**: perde o management, que vai para o `compose.rabbitmq.dev.yml`. O Redis já sai no localhost pelo `BROKER_BIND` e pelo `BROKER_PORT`, então não tem arquivo de dev.
 
 ## Streams e chaves
 
@@ -233,7 +233,7 @@ E no go-redis v9.24, no ticket 3: o contador vem em `XMessage.DeliveredCount`, p
 | `REDIS_PASSWORD` | senha do Redis, vazia no exemplo, cobrada só com `BROKER=redis` |
 | `REDIS_URL` | opcional: sobrescreve a URL que o `compose.yml` monta, para um Redis gerenciado |
 
-O comentário de `BROKER_BIND` passa a citar o 6379, e o de `MESSAGES_QUEUE` cita as chaves `.delayed` do Redis.
+O comentário de `BROKER_BIND` passa a citar o 6379, o `BROKER_PORT` fica vazio, com o comentário dizendo que vazio vale 5672 no RabbitMQ e 6379 no Redis ([Compose](#compose)), e o de `MESSAGES_QUEUE` cita as chaves `.delayed` do Redis.
 
 ## Para o S1 no Redis
 

@@ -158,7 +158,7 @@ Desde [`redis-broker`](redis-broker.md#compose), o `compose.yml` fica sem broker
 - **Volumes nomeados** para Postgres e o broker (`rabbitmq`, `redis-data`): a instância é autocontida.
 - **Portas**:
   - a API em `${API_BIND:-127.0.0.1}:${API_PORT:-8080}`. O padrão atende um proxy reverso com TLS no mesmo host. Um proxy em outra máquina usa `API_BIND=0.0.0.0`, que abre a API sem TLS para a rede, por decisão explícita de quem opera;
-  - o broker, AMQP 5672 ou Redis 6379, em `${BROKER_BIND:-127.0.0.1}`. Com os dois padrões, nada do dispatcher fica exposto fora do host, e quem está fora chega à API pelo proxy reverso. Com `0.0.0.0`, a fila direta fica aberta para a rede, por decisão explícita de quem opera;
+  - o broker em `${BROKER_BIND:-127.0.0.1}:${BROKER_PORT}`, com `BROKER_PORT` padrão 5672 no AMQP e 6379 no Redis. Com os dois padrões, nada do dispatcher fica exposto fora do host, e quem está fora chega à API pelo proxy reverso. Com `0.0.0.0`, a fila direta fica aberta para a rede, por decisão explícita de quem opera;
   - Postgres e management (15672) nunca são publicados no prod.
 - **Ordem de subida**:
   - só o `migrate` faz `depends_on` do `postgres` com `condition: service_healthy`;
@@ -174,7 +174,7 @@ Desde [`redis-broker`](redis-broker.md#compose), o `compose.yml` fica sem broker
 
 O `Makefile` lê o `BROKER` do `.env` (padrão `rabbitmq`; o do shell vence, `BROKER=redis make up`) e sempre usa `-f compose.yml -f compose.<BROKER>.yml -f compose.dev.yml` e, se existir, `-f compose.<BROKER>.dev.yml`. O `-f` vence o `COMPOSE_FILE` do `.env`. O overlay:
 - troca a imagem por `build: .` em `migrate`, `api` e `worker`;
-- publica no localhost o Postgres (`${POSTGRES_PORT:-5432}`). O management (`${RABBITMQ_MANAGEMENT_PORT:-15672}`) sai no localhost pelo `compose.rabbitmq.dev.yml`; o Redis não tem arquivo de dev, porque o 6379 já sai no `BROKER_BIND`. Com elas e `API_PORT`/`BROKER_PORT`, dois `make up` (worktrees paralelos) sobem lado a lado (com `BROKER=redis`, o 6379 é fixo);
+- publica no localhost o Postgres (`${POSTGRES_PORT:-5432}`). O management (`${RABBITMQ_MANAGEMENT_PORT:-15672}`) sai no localhost pelo `compose.rabbitmq.dev.yml`; o Redis não tem arquivo de dev, porque já sai no `BROKER_BIND` e no `BROKER_PORT`. Com elas e `API_PORT`/`BROKER_PORT`, dois `make up` (worktrees paralelos) sobem lado a lado, com qualquer broker;
 - usa as credenciais `app`/`app`. O `Makefile` exporta `POSTGRES_PASSWORD`, `RABBITMQ_PASSWORD` e `REDIS_PASSWORD` com padrão `app`, `DISPATCHER_VERSION` com padrão `dev` (a tag da imagem construída localmente) e, desde [`channels`](channels.md), `CREDENTIALS_KEY` com um valor fixo de dev, público no repositório e marcado num comentário como só de dev, quando o `.env` não as define, porque o `${…:?}` do `compose.yml` é avaliado antes do overlay. Um `docker compose up` sem o `Makefile` continua recusando subir sem elas.
 
 O overlay de bench (`bench/compose.bench.yml`) é de [`benchmark`](benchmark.md#benchcomposebenchyml), e o `FAKE_PROVIDER_ENABLED` de `channels`.
@@ -271,7 +271,7 @@ Depois desta spec:
 | `BROKER` | `rabbitmq` (padrão) ou `redis`, a única escolha de quem opera ([`redis-broker`](redis-broker.md#envexample)) |
 | `COMPOSE_FILE` | `compose.yml:compose.${BROKER}.yml`, pronta: o Compose carrega só o arquivo do broker escolhido. O comentário diz para não mexer, salvo com broker gerenciado |
 | `BROKER_BIND` | interface em que o broker, AMQP (5672) ou Redis (6379), é publicado (padrão `127.0.0.1`) |
-| `BROKER_PORT` | porta do AMQP no host (padrão `5672`) |
+| `BROKER_PORT` | porta do broker no host, vazia no exemplo: vale 5672 no RabbitMQ e 6379 no Redis ([`redis-broker`](redis-broker.md#compose)) |
 | `POSTGRES_PORT`, `RABBITMQ_MANAGEMENT_PORT` | só no `make up`: portas do Postgres e do management no localhost (padrão `5432` e `15672`) |
 | `POSTGRES_PASSWORD`, `RABBITMQ_PASSWORD`, `REDIS_PASSWORD` | senhas da infra, vazias no exemplo: o prod recusa subir sem a do Postgres e a do broker escolhido, e o `make up` usa `app` |
 | `RABBITMQ_BROKER_URL` | opcional: sobrescreve a URL que o `compose.rabbitmq.yml` monta, para um RabbitMQ gerenciado. A `DATABASE_URL` não vai no `.env`: o `compose.yml` a monta, porque o Postgres é sempre o interno |

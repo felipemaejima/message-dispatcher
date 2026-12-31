@@ -1319,7 +1319,7 @@ seguro por padrão:
   com TLS no mesmo host. Com o proxy em outra máquina, use `API_BIND=0.0.0.0`, por
   decisão de quem opera: a API fica aberta sem TLS para a rede;
 - o broker, AMQP (5672) ou Redis (6379), é publicado só em `BROKER_BIND`, `127.0.0.1` por
-  padrão. Com `0.0.0.0`, a fila direta fica aberta para a rede, por decisão de quem opera.
+  padrão, na porta `BROKER_PORT` do host (vazia, a do broker). Com `0.0.0.0`, a fila direta fica aberta para a rede, por decisão de quem opera.
 
 ```bash
 for f in compose.yml compose.rabbitmq.yml compose.redis.yml; do
@@ -1573,7 +1573,7 @@ Crie uma pasta em `internal/providers/brokers/<nome>/` implementando as interfac
 | `BROKER` | `rabbitmq` (padrão) ou `redis`, lida por `serve` e `work`; outro valor faz os dois não subirem. No Compose, vem do arquivo do broker (ver [Escolha do broker](#escolha-do-broker)) |
 | `COMPOSE_FILE` | `compose.yml:compose.${BROKER}.yml`, pronta no `.env.example`: o Compose carrega só o arquivo do broker escolhido. Não mexa, salvo com broker gerenciado (`compose.yml`) |
 | `BROKER_BIND` | Interface em que o broker é publicado, AMQP (5672) ou Redis (6379) (padrão `127.0.0.1`) |
-| `BROKER_PORT` | Porta do AMQP no host (padrão `5672`); o Redis sai sempre na 6379 |
+| `BROKER_PORT` | Porta do broker no host (padrão `5672` no RabbitMQ, `6379` no Redis) |
 | `POSTGRES_PORT`, `RABBITMQ_MANAGEMENT_PORT`, `TELEMETRY_PORT` | Só no `make up`: portas do Postgres, do management e da telemetria do `api` no localhost (padrão `5432`, `15672` e `9090`) |
 | `POSTGRES_PASSWORD`, `RABBITMQ_PASSWORD`, `REDIS_PASSWORD` | Senhas da infra: a do Postgres sempre, a do broker só com ele escolhido (`compose.rabbitmq.yml` ou `compose.redis.yml`); o `make up` usa `app` |
 | `DATABASE_URL` | Montada pelo `compose.yml` (`postgres://app:<senha>@postgres:5432/app`), sem sobrescrita: o Postgres é sempre o interno. Não vai no `.env`. Obrigatória no `migrate`, no `serve`, no `work`, no `instance-key` e no `rotate-credentials` fora do Compose |
