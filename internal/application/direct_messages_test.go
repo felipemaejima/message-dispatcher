@@ -34,7 +34,8 @@ var mailFields = domain.ProviderFields{Content: []domain.Field{
 // recordingNotifier is a Provider that records what it sends; fail, when set,
 // decides each Send's error.
 type recordingNotifier struct {
-	maxAttempts int // what it declares
+	maxAttempts     int  // what it declares
+	addressOptional bool // what it declares: it reaches the Recipient without an Address
 	mu          sync.Mutex
 	sent        []domain.OutboundDelivery
 	fail        func(domain.OutboundDelivery) error
@@ -44,6 +45,7 @@ type recordingNotifier struct {
 func (n *recordingNotifier) Fields() domain.ProviderFields {
 	f := mailFields
 	f.MaxAttempts = n.maxAttempts
+	f.AddressOptional = n.addressOptional
 	return f
 }
 func (n *recordingNotifier) ValidateChannel(_, _ map[string]any) error { return nil }
@@ -83,22 +85,25 @@ type worker struct {
 	history  *portstest.History
 	registry *portstest.Recipients
 	notifier *recordingNotifier
+	room     *recordingNotifier // a Provider that declares the Address optional
 	stored   *portstest.Channels
 	logs     *bytes.Buffer
 }
 
 func newWorker() *worker {
-	w := &worker{history: &portstest.History{}, registry: &portstest.Recipients{}, notifier: &recordingNotifier{}, logs: &bytes.Buffer{}}
+	w := &worker{history: &portstest.History{}, registry: &portstest.Recipients{}, notifier: &recordingNotifier{},
+		room: &recordingNotifier{addressOptional: true}, logs: &bytes.Buffer{}}
 	logger := slog.New(slog.NewJSONHandler(w.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	channels := &portstest.Channels{Stored: []domain.Channel{
 		{Project: "acme", Name: "email", Provider: "mail", AddressLabel: "email", Settings: map[string]any{}, Credentials: map[string]any{}},
 		{Project: "acme", Name: "orphan", Provider: "gone", AddressLabel: "email", Settings: map[string]any{}, Credentials: map[string]any{}},
 		{Project: "acme", Name: "text", Provider: "mail", AddressLabel: "sms", Settings: map[string]any{}, Credentials: map[string]any{}},
+		{Project: "acme", Name: "room", Provider: "room", AddressLabel: "room_user_id", Settings: map[string]any{}, Credentials: map[string]any{}},
 	}}
 	projects := &portstest.Projects{Stored: []domain.Project{{Slug: "acme"}}}
 	w.stored = channels
 	w.DirectMessages = NewDirectMessages(NewAdmission(w.history, projects, 30), w.registry, NewChannelCache(channels, logger),
-		map[string]ports.Notifier{"mail": w.notifier}, logger)
+		map[string]ports.Notifier{"mail": w.notifier, "room": w.room}, logger)
 	return w
 }
 
@@ -1296,5 +1301,34 @@ func TestProviderGetsWithEachDeliveryOfADirectMessageTheReferenceItEchoesInItsRe
 	id := domain.DeliveryID("acme", uuid.MustParse(publicationUUID), "", "e:u-alice", "email")
 	if got, want := w.notifier.sent[0].Ref, domain.EncodeDeliveryRef(id, occurredAt.Truncate(time.Microsecond)); got != want {
 		t.Errorf("ref %q, want %q: the Delivery id with the Publication's occurred_at in microseconds", got, want)
+	}
+}
+
+func TestRecipientWithoutTheChannelsLabelStillGetsTheDeliveryWhenTheProviderDoesNotRequireAnAddress(t *testing.T) {
+	w := newWorker()
+	w.register(map[string]map[string]string{"u-reg": {"room_user_id": "111222333444555666"}, "u-other": {"email": "o@x.com"}})
+
+	out := w.handle(t, publish(t, func(m map[string]any) {
+		m["content"] = map[string]any{"room": map[string]any{"subject": "Oi", "html": "<p>x</p>"}}
+		m["to"] = []any{
+			map[string]any{"external_id": "u-reg"},
+			map[string]any{"external_id": "u-other"},
+			map[string]any{"external_id": "u-ghost"},
+		}
+	}))
+
+	if out != domain.Ack {
+		t.Errorf("outcome %+v, want ack", out)
+	}
+	want := []string{
+		"room u-ghost skipped recipient_not_found -", // no Recipient at all: an optional Address reaches none
+		"room u-other sent - -",                      // registered without the label: delivered, Address null
+		"room u-reg sent - 111222333444555666",
+	}
+	if got := w.deliveredTo(); !slices.Equal(got, want) {
+		t.Errorf("deliveries\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if got := w.room.addresses(); !slices.Equal(got, []string{"", "111222333444555666"}) {
+		t.Errorf("sent to %q", got)
 	}
 }

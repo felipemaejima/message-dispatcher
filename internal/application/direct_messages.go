@@ -95,17 +95,18 @@ func Handler(direct *DirectMessages, events *Events, batches *FlowBatches, repor
 // and the content, a Direct message's as checked or a Template's compiled, or
 // the reason all its Deliveries fail.
 type route struct {
-	channel     CachedChannel
-	notifier    ports.Notifier
-	maxAttempts int
-	content     map[string]string
-	template    domain.CompiledContent
-	refused     domain.DeliveryReason
+	channel         CachedChannel
+	notifier        ports.Notifier
+	maxAttempts     int
+	addressOptional bool
+	content         map[string]string
+	template        domain.CompiledContent
+	refused         domain.DeliveryReason
 }
 
 // routeOn is how ch delivers through notifier, without its content.
 func routeOn(ch CachedChannel, notifier ports.Notifier) route {
-	rt := route{channel: ch, notifier: notifier, maxAttempts: notifier.Fields().MaxAttempts}
+	rt := route{channel: ch, notifier: notifier, maxAttempts: notifier.Fields().MaxAttempts, addressOptional: notifier.Fields().AddressOptional}
 	if rt.maxAttempts == 0 {
 		rt.maxAttempts = domain.MaxAttempts
 	}
@@ -197,7 +198,7 @@ func (h *DirectMessages) handle(ctx context.Context, m domain.DirectMessage, err
 	for _, r := range m.To {
 		reg, found := registered[r.ExternalID]
 		for _, name := range names {
-			address, skipped := domain.AddressOn(routes[name].channel.AddressLabel, r.Addresses, reg.Addresses, found)
+			address, skipped := domain.AddressOn(routes[name].channel.AddressLabel, r.Addresses, reg.Addresses, found, routes[name].addressOptional)
 			targets = append(targets, target{delivery: domain.DeliveryRecord{ID: ids[len(targets)], OccurredAt: m.OccurredAt, Project: m.Project,
 				PublicationID: m.ID, Channel: name, RecipientExternalID: r.ExternalID, At: at}, address: address, skipped: skipped})
 		}

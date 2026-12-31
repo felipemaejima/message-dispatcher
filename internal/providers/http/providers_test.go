@@ -36,15 +36,15 @@ func TestIntegratedSystemReadsWhatEachRegisteredProviderDeclaresByName(t *testin
 			Content:     []domain.Field{{Name: "html", Kind: domain.KindHTML, Required: true}},
 			MaxAttempts: 3, // never listed
 		},
-		"alpha": declaring{},
+		"alpha": declaring{AddressOptional: true}, // a Provider that reaches the Recipient without an Address
 	})
 	for _, key := range []string{manageKey, adminKey} {
 		w := get(r, "/v1/providers?limit=0&cursor=garbage", "Bearer "+key)
 
 		want := `{"data":[` +
-			`{"name":"alpha","settings":[],"credentials":[],"content":[]},` +
+			`{"name":"alpha","settings":[],"credentials":[],"content":[],"address_optional":true},` +
 			`{"name":"zeta","settings":[{"name":"from","kind":"string","required":true},{"name":"a","kind":"boolean","required":false}],` +
-			`"credentials":[],"content":[{"name":"html","kind":"html","required":true}]}` +
+			`"credentials":[],"content":[{"name":"html","kind":"html","required":true}],"address_optional":false}` +
 			`],"next_cursor":null}`
 		if w.Code != http.StatusOK || w.Body.String() != want {
 			t.Errorf("%s: status %d, body %s\nwant 200, %s", key[:12], w.Code, w.Body.String(), want)
