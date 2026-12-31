@@ -206,7 +206,7 @@ O handler do Event só expande: ele não chama Provider. Ele faz o `save`, resol
 
 ### Replay e reentrega
 
-- **O `save` roda em toda expansão**: na reentrega depois de um crash ou de uma pane, e no replay por `Idempotency-Key` ou por republicação direta. Um `PATCH` no Recipient feito entre a primeira expansão e uma reexpansão pode ser sobrescrito pelo merge. Isso foi aceito com a janela de reexpansão do [Execução de Flow](https://github.com/felipemaejima/message-dispatcher/issues/14#issuecomment-8120754248).
+- **O `save` roda em toda expansão**: na reentrega depois de um crash ou de uma pane, e no replay por `Idempotency-Key` ou por republicação direta. Um `PATCH` no Recipient feito entre a primeira expansão e uma reexpansão pode ser sobrescrito pelo merge. Isso foi aceito com a janela de reexpansão do [Execução de Flow](https://github.com/felipemaejima/message-dispatcher/issues/14#issuecomment-8120754248). O risco de sobrescrever o cadastro sem auditoria é o do [ADR 0007](../adr/0007-save-overwrites-registry.md): uma chave `publish` vazada troca o Address de um Recipient, e os envios aos Groups dele seguem para o Address trocado.
 - **O replay reexpande contra o estado daquele momento**: quem entrou num Group ou num Flow novo depois recebe, e quem já recebeu não recebe de novo, porque o id da Delivery não depende do lote. O congelamento vale dentro de uma expansão, não entre replays.
 - **Duplicata aceita**: um crash entre emitir os lotes e dar `ack` reemite os lotes. Dois lotes com a mesma Delivery processados ao mesmo tempo podem enviar duas vezes, e a chave de idempotência do Provider é a camada extra. `// ponytail: lotes reemitidos podem correr juntos; regra de "em voo" (Attempt sending mais nova que o timeout do Provider adia a Delivery) se aparecerem duplicatas.`
 
@@ -296,7 +296,7 @@ O lote passa pelo pipeline da Publication: as regras de Attempt, o retry, o rate
 
 Duas migrations aditivas, com `<n>` o próximo número livre na `main` quando cada ticket for implementado, como em [`templates`](templates.md#postgres):
 
-- **Ticket 3, `<n>_flow_runs.sql`**:
+- **Ticket 3, `009_flow_runs.sql`**:
   - `publications` ganha `name` text nulo, preenchido só no Event;
   - tabela `flow_runs`, particionada por `occurred_at` como as outras do histórico:
 
@@ -328,7 +328,7 @@ Duas migrations aditivas, com `<n>` o próximo número livre na `main` quando ca
 
 ### Consulta
 
-- **`GET /publications/{id}`** ganha `name` (só no Event) e `flow_runs: [{flow, template: {key, version}, status, reason, missing, recipient_count}]`, por `flow` asc, vazio na Direct message.
+- **`GET /publications/{id}`** ganha `name` (o do Event, `null` na Direct message) e `flow_runs: [{flow, template: {key, version}, status, reason, missing, recipient_count}]`, por `flow` asc (um Flow recriado com a mesma `key` desempata pela ordem de criação), vazio na Direct message. `reason`, `missing` e `recipient_count` são `null` quando não se aplicam.
 - **Delivery**: ganha `flow` (a `key`, ou `null`) e `template` (`{key, version}`, ou `null`).
 - **`GET /deliveries`** ganha o filtro `flow` (a `key`).
 
