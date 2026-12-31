@@ -617,7 +617,7 @@ existe e é provada pelos testes unitários. Um template enxerga só:
   memória: um Channel repontado para outro Provider recompila e confere o conteúdo de novo.
 
 **Comentários condicionais do Outlook**: o `html/template` remove todo comentário HTML, mas no
-campo `html` as tampas `<!--[if …]>` (opcionalmente com `<!-->` logo depois) e `<![endif]-->`
+campo `html` as tampas `<!--[if …]>` (opcionalmente com `<!-->` ou `<!-- -->` logo depois) e `<![endif]-->`
 (opcionalmente com `<!--` logo antes) saem como foram escritas. O que fica entre elas é
 template como o resto, com o escape por contexto: no botão VML abaixo, um `link`
 `javascript:alert(1)` sai `#ZgotmplZ`. Os outros comentários continuam sendo removidos, e uma

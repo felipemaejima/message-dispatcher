@@ -138,6 +138,8 @@ func TestRecipientOnOutlookGetsTheConditionalCommentLidsWithTheirContentEscaped(
 		`<!--[if mso]><v:roundrect href="{{.data.link}}">Pagar</v:roundrect><![endif]-->`: `<!--[if mso]><v:roundrect href="#ZgotmplZ">Pagar</v:roundrect><![endif]-->`,
 		`<!--[if !mso]><!--><p>{{.data.name}}</p><!--<![endif]-->`:                        `<!--[if !mso]><!--><p>&lt;b&gt;Ana&lt;/b&gt;</p><!--<![endif]-->`,
 		`{{if .data.name}}<!--[if gte mso 9]>x<![endif]-->{{end}}`:                        `<!--[if gte mso 9]>x<![endif]-->`,
+		`<!--[if !mso]><!-- --><p>{{.data.name}}</p><!--<![endif]-->`:                     `<!--[if !mso]><!-- --><p>&lt;b&gt;Ana&lt;/b&gt;</p><!--<![endif]-->`,
+		`<!--[if !mso]><!----><p>{{.data.name}}</p><!--<![endif]-->`:                      `<!--[if !mso]><!----><p>&lt;b&gt;Ana&lt;/b&gt;</p><!--<![endif]-->`,
 		`<p>a</p><!-- nota -->`: `<p>a</p>`,
 	} {
 		if got := renderHTML(t, html, data); got != want {
