@@ -338,13 +338,14 @@ func work(ctx context.Context, args []string, getenv func(string) string, stdout
 
 	logger := newLogger(stdout, cfg.logLevel, "work")
 	// First up and last down, so the partition job answers 503, not refused. The
-	// consumer is active only inside Consume: off at boot, in a pause and after SIGTERM.
+	// consumer is active only inside Consume with both queues consuming: off at
+	// boot, in a pause and after SIGTERM.
 	postgresUp := lateCheck{name: "postgres", logger: logger}
-	var consuming atomic.Bool
+	var consumer atomic.Pointer[rabbitmq.Broker]
 	telemetrySrv, err := telemetry.Listen(cfg.telemetryAddr, version, []telemetry.Check{
 		{Name: "postgres", Func: postgresUp.check},
 		{Name: "consumer", Func: func(context.Context) error {
-			if !consuming.Load() || ctx.Err() != nil {
+			if b := consumer.Load(); b == nil || !b.Consuming() || ctx.Err() != nil {
 				return errNotReady
 			}
 			return nil
@@ -401,16 +402,13 @@ func work(ctx context.Context, args []string, getenv func(string) string, stdout
 		return 1
 	}
 	defer broker.Close()
+	consumer.Store(broker)
 	logger.Info("topology declared", "queue", cfg.queue)
 	logger.Info("worker started", "queue", cfg.queue, "telemetry_addr", cfg.telemetryAddr)
 
 	handler := application.NewDirectMessages(postgres.NewHistory(pool), postgres.NewProjects(pool), postgres.NewRecipients(pool),
 		application.NewChannelCache(channels, logger), registry, cfg.retentionDays, logger)
-	consume := func(ctx context.Context) error {
-		consuming.Store(true)
-		defer consuming.Store(false)
-		return broker.Consume(ctx, handler.Handle)
-	}
+	consume := func(ctx context.Context) error { return broker.Consume(ctx, handler.Handle) }
 	if err := consumeWithPauses(ctx, logger, 5*time.Second, consume, pool.Ping); err != nil {
 		logger.Error("worker stopped", "error", err) // the broker connection dropped: the restart reconnects
 		return 1

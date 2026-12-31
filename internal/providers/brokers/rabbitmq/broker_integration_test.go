@@ -48,6 +48,7 @@ func brokerOn(t *testing.T, deliveryLimit int) (*Broker, *amqp.Channel, string) 
 	}
 	t.Cleanup(func() {
 		ch.QueueDelete(queue, false, false, false)
+		ch.QueueDelete(queue+".bulk", false, false, false)
 		ch.QueueDelete(queue+".dead", false, false, false)
 		conn.Close()
 	})
@@ -73,7 +74,7 @@ func ready(t *testing.T, ch *amqp.Channel, queue string, want int) int {
 func TestAPIPublishingGetsTheMessageOnTheQuorumQueueWithItsDeadLetter(t *testing.T) {
 	b, ch, queue := brokerOn(t, DeliveryLimit)
 
-	if err := b.Publish(context.Background(), []byte(`{"version":2}`)); err != nil {
+	if err := b.Publish(context.Background(), domain.QueueDefault, []byte(`{"version":2}`)); err != nil {
 		t.Fatalf("erro no publish: %v", err)
 	}
 
@@ -81,10 +82,33 @@ func TestAPIPublishingGetsTheMessageOnTheQuorumQueueWithItsDeadLetter(t *testing
 		t.Errorf("%d mensagens na fila, quer 1", n)
 	}
 	// Redeclaring with the same arguments only succeeds if Dial declared exactly these.
-	args := amqp.Table{"x-queue-type": "quorum", "x-dead-letter-exchange": "", "x-dead-letter-routing-key": queue + ".dead",
-		"x-delayed-retry-type": "all", "x-delayed-retry-min": int64(1000), "x-delayed-retry-max": int64(2000), "x-delivery-limit": int64(20)}
-	if _, err := ch.QueueDeclare(queue, true, false, false, false, args); err != nil {
+	if _, err := ch.QueueDeclare(queue, true, false, false, false, queueArgs(queue)); err != nil {
 		t.Fatalf("fila com outros argumentos: %v", err)
+	}
+}
+
+// queueArgs are the arguments both queues of the topology are declared with.
+func queueArgs(queue string) amqp.Table {
+	return amqp.Table{"x-queue-type": "quorum", "x-dead-letter-exchange": "", "x-dead-letter-routing-key": queue + ".dead",
+		"x-delayed-retry-type": "all", "x-delayed-retry-min": int64(1000), "x-delayed-retry-max": int64(2000), "x-delivery-limit": int64(20)}
+}
+
+func TestOperatorStartingServeOrWorkGetsTheBulkQueueWithTheArgumentsOfTheNormalOne(t *testing.T) {
+	b, ch, queue := brokerOn(t, DeliveryLimit) // Dial is the topology serve and work both run
+
+	if err := b.Publish(context.Background(), domain.QueueBulk, []byte(`{}`)); err != nil {
+		t.Fatalf("erro no publish na bulk: %v", err)
+	}
+
+	if n := ready(t, ch, queue+".bulk", 1); n != 1 {
+		t.Errorf("%d mensagens na bulk, quer 1", n)
+	}
+	if n := ready(t, ch, queue, 0); n != 0 {
+		t.Errorf("%d mensagens na normal, quer 0", n)
+	}
+	// The same arguments as the normal queue, dead-lettering to the one .dead.
+	if _, err := ch.QueueDeclare(queue+".bulk", true, false, false, false, queueArgs(queue)); err != nil {
+		t.Fatalf("bulk com outros argumentos: %v", err)
 	}
 }
 
@@ -95,7 +119,7 @@ func TestAPIHealthPingingADroppedConnectionReopensIt(t *testing.T) {
 	if err := b.Ping(context.Background()); err != nil {
 		t.Fatalf("Ping: %v, want the connection reopened", err)
 	}
-	if err := b.Publish(context.Background(), []byte(`{}`)); err != nil || ready(t, ch, queue, 1) != 1 {
+	if err := b.Publish(context.Background(), domain.QueueDefault, []byte(`{}`)); err != nil || ready(t, ch, queue, 1) != 1 {
 		t.Errorf("Publish after Ping: %v, want the message on the queue", err)
 	}
 }
@@ -115,7 +139,7 @@ func TestAPIPublishingWithoutARouteGetsAnError(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := b.Publish(context.Background(), []byte(`{}`)); err == nil {
+	if err := b.Publish(context.Background(), domain.QueueDefault, []byte(`{}`)); err == nil {
 		t.Error("publish sem rota voltou nil, quer erro")
 	}
 }
@@ -130,7 +154,7 @@ func TestWorkerDeadLetteringAMessagePutsItOnTheDeadQueueWithTheReason(t *testing
 		})
 	}()
 
-	if err := b.Publish(context.Background(), []byte(`{"channel":"resend"}`)); err != nil {
+	if err := b.Publish(context.Background(), domain.QueueDefault, []byte(`{"channel":"resend"}`)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -153,7 +177,7 @@ func TestWorkerDeadLetteringAMessagePutsItOnTheDeadQueueWithTheReason(t *testing
 func TestWorkerStoppingFinishesTheMessagesInFlightAndLeavesTheRestQueued(t *testing.T) {
 	b, ch, queue := brokerOn(t, DeliveryLimit)
 	for range 3 {
-		if err := b.Publish(context.Background(), []byte(`{}`)); err != nil {
+		if err := b.Publish(context.Background(), domain.QueueDefault, []byte(`{}`)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -201,7 +225,7 @@ func TestWorkerStoppingFinishesTheMessagesInFlightAndLeavesTheRestQueued(t *test
 func TestWorkerHittingAPostgresFailureCancelsTheMessagesInFlightAsASIGTERMPausesAndResumesWhenCalledAgain(t *testing.T) {
 	b, ch, queue := brokerOn(t, DeliveryLimit)
 	for range 3 {
-		if err := b.Publish(context.Background(), []byte(`{}`)); err != nil {
+		if err := b.Publish(context.Background(), domain.QueueDefault, []byte(`{}`)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -248,7 +272,7 @@ func TestWorkerHittingAPostgresFailureCancelsTheMessagesInFlightAsASIGTERMPauses
 	}
 
 	// Called again, as work does once Postgres answers, it consumes.
-	if err := b.Publish(context.Background(), []byte(`{}`)); err != nil {
+	if err := b.Publish(context.Background(), domain.QueueDefault, []byte(`{}`)); err != nil {
 		t.Fatal(err)
 	}
 	handleOnce(t, b, domain.Ack)
@@ -256,7 +280,7 @@ func TestWorkerHittingAPostgresFailureCancelsTheMessagesInFlightAsASIGTERMPauses
 
 func TestWorkerLosingTheBrokerCancelsTheMessagesInFlightAndReturnsTheLoss(t *testing.T) {
 	b, _, _ := brokerOn(t, DeliveryLimit)
-	if err := b.Publish(context.Background(), []byte(`{}`)); err != nil {
+	if err := b.Publish(context.Background(), domain.QueueDefault, []byte(`{}`)); err != nil {
 		t.Fatal(err)
 	}
 	inFlight := make(chan struct{})
@@ -289,7 +313,7 @@ func TestWorkerLosingTheBrokerCancelsTheMessagesInFlightAndReturnsTheLoss(t *tes
 func TestWorkerPausingWithAFullPrefetchReturnsEveryMessageUncounted(t *testing.T) {
 	b, ch, queue := brokerOn(t, DeliveryLimit)
 	for range prefetch + 1 { // the last one comes when the first is nacked, around the cancel
-		if err := b.Publish(context.Background(), []byte(`{}`)); err != nil {
+		if err := b.Publish(context.Background(), domain.QueueDefault, []byte(`{}`)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -379,7 +403,7 @@ func getBack(t *testing.T, ch *amqp.Channel, queue string) amqp.Delivery {
 
 func TestWorkerRetryingTheFirstAttemptGetsTheMessageBackAfterTheMinDelayCounted(t *testing.T) {
 	b, ch, queue := brokerOn(t, DeliveryLimit)
-	if err := b.Publish(context.Background(), []byte(`{}`)); err != nil {
+	if err := b.Publish(context.Background(), domain.QueueDefault, []byte(`{}`)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -396,7 +420,7 @@ func TestWorkerRetryingTheFirstAttemptGetsTheMessageBackAfterTheMinDelayCounted(
 
 func TestWorkerDeferringANewMessageGetsItBackAfterTheMinDelayUncounted(t *testing.T) {
 	b, ch, queue := brokerOn(t, DeliveryLimit)
-	if err := b.Publish(context.Background(), []byte(`{}`)); err != nil {
+	if err := b.Publish(context.Background(), domain.QueueDefault, []byte(`{}`)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -421,7 +445,7 @@ func TestWorkerRetryingPastTheDeliveryLimitHasTheBrokerDeadLetterTheMessage(t *t
 			return domain.RetryAttempt(int(n.Add(1))) // always above the count: a reject
 		})
 	}()
-	if err := b.Publish(context.Background(), []byte(`{"poison":true}`)); err != nil {
+	if err := b.Publish(context.Background(), domain.QueueDefault, []byte(`{"poison":true}`)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -437,5 +461,22 @@ func TestWorkerRetryingPastTheDeliveryLimitHasTheBrokerDeadLetterTheMessage(t *t
 	}
 	if got := n.Load(); got != 2 {
 		t.Errorf("handler rodou %d vezes, quer 2 (delivery-limit 1)", got)
+	}
+}
+
+func TestWorkerRetryingAMessageFromTheBulkQueueGetsItBackOnTheBulkQueue(t *testing.T) {
+	b, ch, queue := brokerOn(t, DeliveryLimit)
+	if err := b.Publish(context.Background(), domain.QueueBulk, []byte(`{"bulk":true}`)); err != nil {
+		t.Fatal(err)
+	}
+
+	handleOnce(t, b, domain.RetryAttempt(1)) // a reject
+	d := getBack(t, ch, queue+".bulk")
+
+	if string(d.Body) != `{"bulk":true}` || d.Headers["x-delivery-count"] != int64(1) {
+		t.Errorf("na bulk: %s %v, quer o corpo com x-delivery-count 1", d.Body, d.Headers)
+	}
+	if n := ready(t, ch, queue, 0); n != 0 {
+		t.Errorf("%d mensagens na normal, quer 0", n)
 	}
 }

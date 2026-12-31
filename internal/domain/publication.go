@@ -70,6 +70,15 @@ func (r Recipient) Identity(position int) string {
 	return fmt.Sprintf("p:%d", position)
 }
 
+// Queue is where a message goes on the broker; the adapter maps it to its own
+// name. The value is also the queue label of the Consumer metrics.
+type Queue string
+
+const (
+	QueueDefault Queue = "default" // Direct messages, Events and whoever publishes straight to the broker
+	QueueBulk    Queue = "bulk"    // the bulky, consumed in parallel without priority (ADR 0004)
+)
+
 // Reason is why a Publication goes to the dead-letter: the same value in the
 // x-dispatcher-reason header, in rejected_publications and in metrics.
 type Reason string
