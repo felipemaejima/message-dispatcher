@@ -9,6 +9,7 @@ import (
 	"github.com/felipemaejima/message-dispatcher/internal/ports"
 	"github.com/felipemaejima/message-dispatcher/internal/providers/postgres/db"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -42,11 +43,27 @@ func (g *Groups) ListGroups(ctx context.Context, project, after string, limit in
 	return out, err
 }
 
-// DeleteGroup takes the members with it, by the cascade, in the same statement.
+// DeleteGroup takes the members with it, by the cascade, in the same
+// statement. It reads the citing Flows first, which spares the cascade, that
+// runs before flow_groups' RESTRICT, in the common case. A Flow's write that
+// committed in between fails the RESTRICT, and the transaction starts over,
+// to see it.
 func (g *Groups) DeleteGroup(ctx context.Context, project, key string, audit domain.AuditEntry) error {
-	return audited(ctx, g.pool, audit, func(q *db.Queries) error {
-		return found(q.DeleteGroup(ctx, db.DeleteGroupParams{Project: project, Key: key}))
-	})
+	for {
+		err := audited(ctx, g.pool, audit, func(q *db.Queries) error {
+			flows, err := q.FlowsCitingGroup(ctx, db.FlowsCitingGroupParams{Project: project, GroupKey: key})
+			if err != nil {
+				return err
+			}
+			if len(flows) > 0 {
+				return domain.InUse{Flows: flows}
+			}
+			return found(q.DeleteGroup(ctx, db.DeleteGroupParams{Project: project, Key: key}))
+		})
+		if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.ConstraintName != "flow_groups_group" {
+			return err
+		}
+	}
 }
 
 func (g *Groups) AddMembers(ctx context.Context, project, key string, externalIDs []string, audit domain.AuditEntry) error {

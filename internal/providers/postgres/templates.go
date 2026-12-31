@@ -112,6 +112,14 @@ func (s *Templates) DeleteTemplate(ctx context.Context, project, key string, aud
 		if err != nil {
 			return audit, notFound(err)
 		}
+		// After the lock, so a Flow that held the key share while it waited is seen.
+		flows, err := q.FlowsCitingTemplate(ctx, db.FlowsCitingTemplateParams{Project: project, TemplateID: r.ID})
+		if err != nil {
+			return audit, err
+		}
+		if len(flows) > 0 {
+			return audit, domain.InUse{Flows: flows}
+		}
 		audit.Before = domain.TemplateRef{Key: key, Version: int(r.CurrentVersion)}
 		return audit, q.DeleteTemplate(ctx, r.ID)
 	})

@@ -298,6 +298,7 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 			Templates:       application.NewTemplates(templates, channels, registry),
 			Recipients:      application.NewRecipients(postgres.NewRecipients(pool)),
 			Groups:          application.NewGroups(postgres.NewGroups(pool)),
+			Flows:           application.NewFlows(postgres.NewFlows(pool)),
 			Notifiers:       registry,
 			Publisher:       broker,
 			IdempotencyKeys: postgres.NewIdempotencyKeys(pool),
