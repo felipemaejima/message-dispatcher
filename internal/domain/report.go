@@ -2,6 +2,7 @@ package domain
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"encoding/binary"
 	"errors"
 	"time"
@@ -45,4 +46,88 @@ func DecodeDeliveryRef(ref string) (uuid.UUID, time.Time, error) {
 		return uuid.UUID{}, time.Time{}, ErrInvalidRef
 	}
 	return uuid.UUID(b[8:]), time.UnixMicro(micros).UTC(), nil
+}
+
+// ReportType is what a Provider reports about a Delivery it accepted.
+type ReportType string
+
+const (
+	ReportDelivered  ReportType = "delivered"
+	ReportBounced    ReportType = "bounced"
+	ReportComplained ReportType = "complained"
+	ReportRejected   ReportType = "rejected"
+)
+
+// ReportResult is what recording a report did: recorded when it filled its
+// column, ignored when it touched no row.
+type ReportResult string
+
+const (
+	ReportRecorded ReportResult = "recorded"
+	ReportIgnored  ReportResult = "ignored"
+)
+
+// ReportRecord is a Delivery report as the worker records it: the Project and
+// Channel of the webhook's URL, the Channel's Provider, the Delivery id and
+// occurred_at its reference carried, and the Provider's Type and time.
+type ReportRecord struct {
+	Project    string
+	Channel    string
+	Provider   string
+	DeliveryID uuid.UUID
+	OccurredAt time.Time
+	Type       ReportType
+	ReportedAt time.Time
+}
+
+// readReport is the delivery_report of raw, validated, or, refused, the
+// project and channel it could read
+// (docs/specs/delivery-reports.md#delivery_report-na-fila).
+func readReport(raw map[string]any) (ReportRecord, error) {
+	var r ReportRecord
+	var errs FieldErrors
+	str := func(field string, valid func(string) bool) string { // valid nil: any string
+
+		s, ok := raw[field].(string)
+		switch {
+		case raw[field] == nil:
+			errs = append(errs, FieldError{Field: field, Rule: "required"})
+		case !ok:
+			errs = append(errs, FieldError{Field: field, Rule: "type"})
+		case valid != nil && !valid(s):
+			errs = append(errs, FieldError{Field: field, Rule: "pattern"})
+		default:
+			return s
+		}
+		return ""
+	}
+	r.Project, r.Channel = str("project", ValidSlug), str("channel", ValidSlug)
+	if v, _ := raw["version"].(json.Number); !isTwo(v) {
+		return r, &Rejection{Reason: ReasonUnsupportedVersion}
+	}
+	r.Provider = str("provider", func(s string) bool { return s != "" })
+	if ref := str("ref", nil); ref != "" {
+		var err error
+		if r.DeliveryID, r.OccurredAt, err = DecodeDeliveryRef(ref); err != nil {
+			errs = append(errs, FieldError{Field: "ref", Rule: "pattern"})
+		}
+	}
+	switch t := ReportType(str("report_type", nil)); t {
+	case ReportDelivered, ReportBounced, ReportComplained, ReportRejected:
+		r.Type = t
+	case "":
+	default:
+		errs = append(errs, FieldError{Field: "report_type", Rule: "oneof"})
+	}
+	if at := str("reported_at", nil); at != "" {
+		t, err := time.Parse(time.RFC3339Nano, at)
+		if err != nil {
+			errs = append(errs, FieldError{Field: "reported_at", Rule: "rfc3339"})
+		}
+		r.ReportedAt = t.UTC().Truncate(time.Microsecond)
+	}
+	if errs != nil {
+		return r, &Rejection{Reason: ReasonInvalid, Errors: errs}
+	}
+	return r, nil
 }

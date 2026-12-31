@@ -2347,7 +2347,7 @@ components:
       description: sent, failed e skipped sao finais
     Delivery:
       type: object
-      required: [id, publication_id, occurred_at, channel, recipient, address, status, reason, flow, template, created_at, updated_at]
+      required: [id, publication_id, occurred_at, channel, recipient, address, status, reason, flow, template, created_at, updated_at, reports]
       properties:
         id:
           type: string
@@ -2399,6 +2399,30 @@ components:
         updated_at:
           type: string
           format: date-time
+        reports:
+          type: object
+          description: |
+            Quando o Provider informou cada Delivery report (docs/specs/delivery-reports.md), null enquanto nao informou.
+            Vale o primeiro de cada tipo: uma repeticao nao muda o valor. O status nunca muda por um report: sent e
+            "aceito pelo Provider", e um bounced_at pode vir numa Delivery sent.
+          required: [delivered_at, bounced_at, complained_at, rejected_at]
+          properties:
+            delivered_at:
+              type: [string, "null"]
+              format: date-time
+              description: O Provider entregou ao servidor do destinatario
+            bounced_at:
+              type: [string, "null"]
+              format: date-time
+              description: O servidor do destinatario recusou (qualquer bounce)
+            complained_at:
+              type: [string, "null"]
+              format: date-time
+              description: O destinatario marcou como spam
+            rejected_at:
+              type: [string, "null"]
+              format: date-time
+              description: O Provider desistiu de enviar depois de aceitar (no Resend, email.failed e email.suppressed)
     Attempt:
       type: object
       required: [number, started_at, duration_ms, result, provider, provider_message_id, http_status, provider_code, error]

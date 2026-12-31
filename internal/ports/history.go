@@ -21,6 +21,11 @@ type History interface {
 	Record(ctx context.Context, batch domain.HistoryBatch) error
 	// Reject stores a Publication the worker dead-lettered.
 	Reject(ctx context.Context, rejection domain.RejectedPublication) error
+	// RecordReport writes the time of report in the column of its type on its
+	// Delivery, found by Project, Channel, id and occurred_at, unless filled:
+	// recorded when it did, false when it touched no row. Status and
+	// updated_at never change.
+	RecordReport(ctx context.Context, report domain.ReportRecord) (recorded bool, err error)
 }
 
 // HistoryReader reads the history for the API, always within one Project: one

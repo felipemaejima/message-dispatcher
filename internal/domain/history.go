@@ -34,5 +34,12 @@ type Delivery struct {
 	Template            TemplateRef // the version a flow_batch froze; zero in a Direct message
 	CreatedAt           time.Time
 	UpdatedAt           time.Time
+	Reports             Reports
 	Attempts            []AttemptRecord // by number; read only with the Delivery by id
+}
+
+// Reports is when the Provider first reported each type about a Delivery; a
+// zero time is NULL, none reported (docs/specs/delivery-reports.md#consulta).
+type Reports struct {
+	DeliveredAt, BouncedAt, ComplainedAt, RejectedAt time.Time
 }

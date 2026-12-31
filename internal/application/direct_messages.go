@@ -71,11 +71,13 @@ func (a *Admission) admit(ctx context.Context, log *slog.Logger, e domain.Envelo
 }
 
 // Handler hands each message to the handler of its type, reading it once: an
-// Event to events, a flow_batch to batches, anything else to direct, which
-// dead-letters what it does not handle.
-func Handler(direct *DirectMessages, events *Events, batches *FlowBatches) func(ctx context.Context, body []byte) domain.Outcome {
+// Event to events, a flow_batch to batches, a delivery_report to reports,
+// anything else to direct, which dead-letters what it does not handle.
+func Handler(direct *DirectMessages, events *Events, batches *FlowBatches, reports *DeliveryReports) func(ctx context.Context, body []byte) domain.Outcome {
 	return func(ctx context.Context, body []byte) domain.Outcome {
 		switch p, err := domain.ParsePublication(body); p := p.(type) {
+		case domain.ReportRecord:
+			return reports.handle(ctx, p, err)
 		case domain.Event:
 			return events.handle(ctx, p, err)
 		case domain.FlowBatch:

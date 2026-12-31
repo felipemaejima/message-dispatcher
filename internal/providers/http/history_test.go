@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -186,7 +187,8 @@ func TestIntegratedSystemSeesEachDeliveryOfItsPublicationWithTheRecipientAndOutc
 	want := `{"data": [{"id": "` + h.ReadDeliveries[0].ID.String() + `", "publication_id": "0f8e2a4c-1b3d-4e5f-8a9b-0c1d2e3f4a5b",
 		"occurred_at": "2026-12-27T14:03:00.123456Z", "channel": "email", "recipient": {"external_id": "u1"}, "address": "a@b.com",
 		"status": "sent", "reason": null, "flow": null, "template": null, "created_at": "2026-12-27T14:03:01.123456Z",
-		"updated_at": "2026-12-27T14:03:02.123456Z"}],
+		"updated_at": "2026-12-27T14:03:02.123456Z",
+		"reports": {"delivered_at": null, "bounced_at": null, "complained_at": null, "rejected_at": null}}],
 		"next_cursor": null}`
 	if w.Code != http.StatusOK || !sameJSON(t, w.Body.String(), want) {
 		t.Errorf("status %d, body %s, want 200 with %s", w.Code, w.Body.String(), want)
@@ -232,6 +234,7 @@ func TestIntegratedSystemSeesADeliveryWithItsAttempts(t *testing.T) {
 		"occurred_at": "2026-12-27T14:03:00.123456Z", "channel": "email", "recipient": {"external_id": "u1"}, "address": "a@b.com",
 		"status": "sent", "reason": null, "flow": null, "template": null, "created_at": "2026-12-27T14:03:01.123456Z",
 		"updated_at": "2026-12-27T14:03:02.123456Z",
+		"reports": {"delivered_at": null, "bounced_at": null, "complained_at": null, "rejected_at": null},
 		"attempts": [
 			{"number": 1, "started_at": "2026-12-27T14:03:01.123456Z", "duration_ms": 80, "result": "transient", "provider": "resend",
 				"provider_message_id": null, "http_status": 503, "provider_code": null, "error": "down"},
@@ -304,4 +307,35 @@ func TestIntegratedSystemFollowingAnOccurredAtInNanosecondsFindsItsPublication(t
 			t.Errorf("%s: status %d, body %s, want 200", path, w.Code, w.Body.String())
 		}
 	}
+}
+
+func TestWhoReadsADeliveryInEachRouteSeesWhenTheProviderReportedEachTypeAndNullForTheRest(t *testing.T) {
+	h := storedHistory()
+	h.ReadDeliveries = h.ReadDeliveries[:1]
+	h.ReadDeliveries[0].Reports = domain.Reports{DeliveredAt: time.Date(2026, 12, 27, 14, 3, 5, 123000000, time.FixedZone("BRT", -3*3600))}
+	id := h.ReadDeliveries[0].ID.String()
+	want := map[string]any{"delivered_at": "2026-12-27T17:03:05.123Z", "bounced_at": nil, "complained_at": nil, "rejected_at": nil}
+
+	for path, item := range map[string]func(body []byte) (any, error){
+		"/v1/deliveries/" + id: func(b []byte) (any, error) {
+			var d struct{ Reports any }
+			return d.Reports, json.Unmarshal(b, &d)
+		},
+		"/v1/publications/" + publicationID.String() + "/deliveries": firstReports,
+		"/v1/deliveries?from=2026-12-27T14:00:00Z&to=2026-12-27T14:10:00Z": firstReports,
+	} {
+		w := readHistory(h, manageKey, path)
+		if got, err := item(w.Body.Bytes()); err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: body %s, want reports %v", path, w.Body.String(), want)
+		}
+	}
+}
+
+// firstReports is the reports of the first Delivery of a page.
+func firstReports(b []byte) (any, error) {
+	var p struct{ Data []struct{ Reports any } }
+	if err := json.Unmarshal(b, &p); err != nil || len(p.Data) == 0 {
+		return nil, err
+	}
+	return p.Data[0].Reports, nil
 }

@@ -581,3 +581,68 @@ func TestAFlowRunMovesFromBlockedToExpandedButNeverBackAndIsCountedEachTime(t *t
 		}
 	}
 }
+
+func TestProviderReportingADeliveryHasTheFirstReportOfEachTypeWinWithoutChangingItsStatus(t *testing.T) {
+	history, _ := historyOn(t)
+	ctx := context.Background()
+	project := metricProject()
+	occurredAt := time.Now().UTC().Truncate(time.Microsecond)
+	first := firstTouchOf(project, occurredAt)
+	for _, batch := range []domain.HistoryBatch{first, outcome(first, domain.StatusSent, "", domain.ResultSucceeded, "")} {
+		if err := history.Record(ctx, batch); err != nil {
+			t.Fatalf("erro gravando: %v", err)
+		}
+	}
+	id := first.Deliveries[0].ID
+	before, err := history.Delivery(ctx, project, id, &occurredAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deliveredAt := time.Date(2026, 12, 27, 14, 3, 5, 123000000, time.UTC)
+	report := domain.ReportRecord{Project: project, Channel: "email", Provider: "resend", DeliveryID: id, OccurredAt: occurredAt,
+		Type: domain.ReportDelivered, ReportedAt: deliveredAt}
+	with := func(change func(r *domain.ReportRecord)) domain.ReportRecord {
+		r := report
+		change(&r)
+		return r
+	}
+
+	for _, tc := range []struct {
+		name   string
+		report domain.ReportRecord
+		want   bool
+	}{
+		{"o primeiro", report, true},
+		{"o segundo delivered", with(func(r *domain.ReportRecord) { r.ReportedAt = deliveredAt.Add(time.Hour) }), false},
+		{"outro project", with(func(r *domain.ReportRecord) { r.Project = "globex" }), false},
+		{"outro channel", with(func(r *domain.ReportRecord) { r.Channel = "sms" }), false},
+		{"occurred_at sem partição", with(func(r *domain.ReportRecord) { r.OccurredAt = occurredAt.AddDate(-1, 0, 0) }), false},
+		{"um bounced", with(func(r *domain.ReportRecord) { r.Type, r.ReportedAt = domain.ReportBounced, deliveredAt.Add(time.Minute) }), true},
+	} {
+		if recorded, err := history.RecordReport(ctx, tc.report); err != nil || recorded != tc.want {
+			t.Errorf("%s: recorded %v (%v), quer %v", tc.name, recorded, err, tc.want)
+		}
+	}
+
+	after, err := history.Delivery(ctx, project, id, &occurredAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := domain.Reports{DeliveredAt: deliveredAt, BouncedAt: deliveredAt.Add(time.Minute)}
+	if !after.Reports.DeliveredAt.Equal(want.DeliveredAt) || !after.Reports.BouncedAt.Equal(want.BouncedAt) ||
+		!after.Reports.ComplainedAt.IsZero() || !after.Reports.RejectedAt.IsZero() {
+		t.Errorf("reports %+v, quer %+v", after.Reports, want)
+	}
+	if after.Status != domain.StatusSent || !after.UpdatedAt.Equal(before.UpdatedAt) {
+		t.Errorf("status %s e updated_at %v, quer sent e %v: o report não muda nenhum dos dois", after.Status, after.UpdatedAt, before.UpdatedAt)
+	}
+	if n := reportsCount(project, domain.ReportDelivered, domain.ReportRecorded); n != 1 {
+		t.Errorf("delivered recorded %v, quer 1", n)
+	}
+	if n := reportsCount(project, domain.ReportDelivered, domain.ReportIgnored); n != 2 {
+		t.Errorf("delivered ignored %v, quer 2: o segundo e o sem partição", n)
+	}
+	if n := reportsCount(project, domain.ReportBounced, domain.ReportRecorded); n != 1 {
+		t.Errorf("bounced recorded %v, quer 1", n)
+	}
+}
