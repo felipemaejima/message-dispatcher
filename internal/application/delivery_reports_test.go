@@ -100,6 +100,9 @@ func TestSomeonePublishingAnInvalidDeliveryReportStraightToTheQueueHasItDeadLett
 		"reported_at not RFC 3339":    {func(m map[string]any) { m["reported_at"] = "yesterday" }, domain.ReasonInvalid},
 		"channel out of the rule":     {func(m map[string]any) { m["channel"] = "E-Mail" }, domain.ReasonInvalid},
 		"version 1":                   {func(m map[string]any) { m["version"] = 1 }, domain.ReasonUnsupportedVersion},
+		"empty ref":                   {func(m map[string]any) { m["ref"] = "" }, domain.ReasonInvalid},
+		"empty report_type":           {func(m map[string]any) { m["report_type"] = "" }, domain.ReasonInvalid},
+		"empty reported_at":           {func(m map[string]any) { m["reported_at"] = "" }, domain.ReasonInvalid},
 	} {
 		out := r.handler(context.Background(), r.report(t, tc.change))
 

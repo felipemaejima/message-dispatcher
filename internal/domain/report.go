@@ -86,46 +86,40 @@ type ReportRecord struct {
 func readReport(raw map[string]any) (ReportRecord, error) {
 	var r ReportRecord
 	var errs FieldErrors
-	str := func(field string, valid func(string) bool) string { // valid nil: any string
-
+	// str is the string at field, which valid, reading it into r, accepts; else "" and the broken rule.
+	str := func(field, rule string, valid func(string) bool) string {
 		s, ok := raw[field].(string)
 		switch {
 		case raw[field] == nil:
 			errs = append(errs, FieldError{Field: field, Rule: "required"})
 		case !ok:
 			errs = append(errs, FieldError{Field: field, Rule: "type"})
-		case valid != nil && !valid(s):
-			errs = append(errs, FieldError{Field: field, Rule: "pattern"})
+		case !valid(s):
+			errs = append(errs, FieldError{Field: field, Rule: rule})
 		default:
 			return s
 		}
 		return ""
 	}
-	r.Project, r.Channel = str("project", ValidSlug), str("channel", ValidSlug)
+	r.Project, r.Channel = str("project", "pattern", ValidSlug), str("channel", "pattern", ValidSlug)
 	if v, _ := raw["version"].(json.Number); !isTwo(v) {
 		return r, &Rejection{Reason: ReasonUnsupportedVersion}
 	}
-	r.Provider = str("provider", func(s string) bool { return s != "" })
-	if ref := str("ref", nil); ref != "" {
+	r.Provider = str("provider", "pattern", func(s string) bool { return s != "" })
+	str("ref", "pattern", func(s string) bool {
 		var err error
-		if r.DeliveryID, r.OccurredAt, err = DecodeDeliveryRef(ref); err != nil {
-			errs = append(errs, FieldError{Field: "ref", Rule: "pattern"})
-		}
-	}
-	switch t := ReportType(str("report_type", nil)); t {
-	case ReportDelivered, ReportBounced, ReportComplained, ReportRejected:
-		r.Type = t
-	case "":
-	default:
-		errs = append(errs, FieldError{Field: "report_type", Rule: "oneof"})
-	}
-	if at := str("reported_at", nil); at != "" {
-		t, err := time.Parse(time.RFC3339Nano, at)
-		if err != nil {
-			errs = append(errs, FieldError{Field: "reported_at", Rule: "rfc3339"})
-		}
+		r.DeliveryID, r.OccurredAt, err = DecodeDeliveryRef(s)
+		return err == nil
+	})
+	str("report_type", "oneof", func(s string) bool {
+		r.Type = ReportType(s)
+		return r.Type == ReportDelivered || r.Type == ReportBounced || r.Type == ReportComplained || r.Type == ReportRejected
+	})
+	str("reported_at", "rfc3339", func(s string) bool {
+		t, err := time.Parse(time.RFC3339Nano, s)
 		r.ReportedAt = t.UTC().Truncate(time.Microsecond)
-	}
+		return err == nil
+	})
 	if errs != nil {
 		return r, &Rejection{Reason: ReasonInvalid, Errors: errs}
 	}

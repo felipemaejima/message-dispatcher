@@ -54,6 +54,7 @@ message-dispatcher/
 │   ├── application/
 │   │   ├── channel_cache.go                # Cache de Channels do worker: 30 s por réplica, uma query por miss, bucket e semáforo
 │   │   ├── channels.go                     # Cria, altera e apaga (com a linha de auditoria), lê e lista os Channels
+│   │   ├── delivery_reports.go             # Handler do delivery_report no worker: grava o report na Delivery
 │   │   ├── direct_messages.go              # Handler da Direct message no worker: Deliveries, envio e histórico; despacho por type
 │   │   ├── events.go                       # Handler do Event no worker: save, Publication, Flows, lotes e Flow runs
 │   │   ├── flow_batches.go                 # Handler do lote de um Flow no worker: Flow, versão, Recipients, renderização e envio
@@ -78,6 +79,7 @@ message-dispatcher/
 │   │   ├── provider.go                     # Campos que um Provider declara, a checagem declarativa e a do conteúdo
 │   │   ├── publication.go                  # Envelope v2, validação da Direct message e motivos de dead-letter
 │   │   ├── recipient.go                    # Recipient do cadastro, o MergePatch (RFC 7396) e as regras de external_id e de Address
+│   │   ├── report.go                       # Referência opaca da Delivery, tipos de Delivery report e validação do delivery_report
 │   │   └── template.go                     # Versão de Template, o schema required, a compilação, os dados e a renderização
 │   ├── ports/
 │   │   ├── audit_log.go                    # Interface: leitura da auditoria
@@ -858,7 +860,8 @@ O worker trata cada Publication assim:
 Antes da dead-letter, o worker grava a recusa em `rejected_publications` se o `project` do
 corpo existe, para quem publicou ver por quê: o `id` (se veio), o `reason` e, em `invalid`, os
 erros `{field, rule}`, nunca o corpo. `malformed`, `too_large` e `unknown_project` não gravam
-nada. Uma reentrega da mesma mensagem pode gravar uma segunda linha, e uma falha do Postgres
+nada, nem um `delivery_report` inválido (`invalid` ou `unsupported_version`), que não é
+Publication. Uma reentrega da mesma mensagem pode gravar uma segunda linha, e uma falha do Postgres
 ao gravar devolve a mensagem à fila e pausa o worker (ver abaixo). A listagem, com uma Project key `publish`, `manage` ou
 `admin`, sempre no Project da chave:
 
