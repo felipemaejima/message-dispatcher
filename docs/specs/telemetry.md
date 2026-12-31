@@ -198,7 +198,7 @@ A profundidade das filas fica fora do app: o plugin `rabbitmq_prometheus` (porta
 - **De contexto, quando existem**: `project`, `publication_id`, `delivery_id`, `channel`, `provider`, `attempt` (o número), `reason`, `http_status` e `provider_code` (do erro do Provider), `error` e `flow_run_id` (na expansão do Event, por Flow, com a `key` do Flow em `flow`). O handler da Publication monta um `slog.With("project", …, "publication_id", …)` no começo e o estende por Delivery. O `publication_id` é a chave de correlação entre a API e o worker. Um Flow `blocked` loga `warn` com `project`, `publication_id`, `flow_run_id` e os caminhos que faltaram (`missing`).
   - O `slog.With` sai do logger que o `cmd/main.go` injeta no handler, o mesmo do `slog.Default()`: o core não lê estado global.
   - Cada Delivery gravada ganha uma linha pelo seu `status` (`delivery sent`, `delivery skipped`, `delivery retrying`, `delivery failed`, nos níveis da tabela), e cada Attempt que saiu de `sending`, uma linha `attempt`, em `debug`, com o `result`. As duas levam `delivery_id`, `channel` e, quando há, `provider`, `attempt` (de 1 em diante), `reason`, `http_status` e `provider_code`.
-- **Request da API**: uma linha por request, emitida pelo middleware de log de [`foundation`](foundation.md#api-regras-gerais) depois do handler, com `request_id` (o `X-Request-Id` de `foundation`), `method`, `route` (o mesmo template das métricas), `status`, `duration_ms` e, quando a chave autentica, `project` e `key_id` ([`tenancy`](tenancy.md#middleware-de-autenticação)). Nunca o caminho cru nem a query string: o `external_id` e os filtros de `GET /v1/deliveries` viajam neles.
+- **Request da API**: uma linha por request, emitida pelo middleware de log de [`foundation`](foundation.md#api-regras-gerais) depois do handler, com `request_id` (o `X-Request-Id` de `foundation`), `method`, `route` (o mesmo template das métricas), `status`, `duration_ms` e, quando a chave autentica, `project` e `key_id` ([`tenancy`](tenancy.md#middleware-de-autenticação)). Na [rota de webhook](delivery-reports.md#telemetria), que não tem chave, `project` e `channel` da URL só depois que o Channel foi achado: um segmento fora da regra ou inexistente não entra no log. Nunca o caminho cru nem a query string: o `external_id` e os filtros de `GET /v1/deliveries` viajam neles.
 - **5xx**: o adaptador de erro de `foundation` guarda o erro interno no contexto do Gin (`c.Error`), e a linha do request o leva em `error`.
 - **Panic**: o recovery de `foundation` escreve uma linha `panic`, nível `error`, com `request_id`, o valor em `panic` e a `stack`. A linha do request desse request sai com status 500 (ou o já enviado), sem `error`: o `request_id` liga as duas.
 
@@ -216,15 +216,16 @@ Em nenhum nível:
 - `credentials` e `settings` de Channel, `CREDENTIALS_KEY` e `CREDENTIALS_KEY_PREVIOUS`;
 - bodies de request e response, o caminho cru e a query string;
 - o valor do `Idempotency-Key` e a impressão digital;
-- o texto do erro do Provider.
+- o texto do erro do Provider;
+- o corpo do webhook, os headers de assinatura, o `webhook_secret` e o Address que o corpo do Provider traz.
 
 ### Níveis
 
 | Nível | O quê |
 |---|---|
-| `debug` | request 2xx; Delivery `sent` ou `skipped`; cada Attempt |
+| `debug` | request 2xx; Delivery `sent` ou `skipped`; cada Attempt; Delivery report descartado na rota de webhook (`delivery report discarded`, com `project`, `channel` e `provider`) |
 | `info` | boot (com as portas: `api started` com `addr` e `telemetry_addr`, `worker started` com `queue` e `telemetry_addr`), topologia declarada (`topology declared`, com `queue`, depois do `Dial` do broker em `serve` e `work`), desligamento; tick do job de partições que criou ou apagou algo, com as contagens; `rotate-credentials` com as contagens; retomada do consumo depois da pausa; request 4xx; Delivery que vai para `retrying` |
-| `warn` | Delivery `failed`; dead-letter, com `reason` e, quando existem, `project` e `publication_id`; adiamento por rate limit, com `project` e `channel`; Flow `blocked`, com `flow_run_id` e `missing`; lote que o broker não aceitou, com `flow_run_id` |
+| `warn` | Delivery `failed`; dead-letter, com `reason` e, quando existem, `project` e `publication_id`; adiamento por rate limit, com `project` e `channel`; Flow `blocked`, com `flow_run_id` e `missing`; lote que o broker não aceitou, com `flow_run_id`; corpo de webhook assinado que o adapter não entende (`webhook body not understood`, com `project`, `channel` e `provider`) |
 | `error` | Postgres ou broker fora, inclusive a checagem do `/health` que passa a falhar (`health check failed`, uma vez por entrada em falha, ver [`/health`](#health)), a pausa por pane de Postgres (uma vez por pausa) e a conexão do broker perdida; credencial que nenhuma chave decifra, com `project` e `channel`; request 5xx |
 
 - Sucesso por unidade só em `debug`. No padrão (`info`), o volume se vê pelas métricas.
@@ -268,7 +269,6 @@ Sem mudança no `GLOSSARY.md`, nos ADRs, no `payload.json` nem no OpenAPI: não 
 
 | O quê | Spec dona |
 |---|---|
-| O log da rota de webhook | `delivery-reports` |
 | Métricas do adapter Redis Streams (a dead-letter que ele mesmo faz conta direto em `rejected_publications_total`, inclusive o poison) e o `redis_exporter` | `redis-broker` |
 | Cenários, coleta e relatório do benchmark | [`benchmark`](benchmark.md) |
 

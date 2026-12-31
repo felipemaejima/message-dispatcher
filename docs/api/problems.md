@@ -37,6 +37,8 @@ JSON malformado (sintaxe, tipo errado, corpo vazio, algo depois do valor) vem co
 
 **401.** A rota exige `Authorization: Bearer <chave>` e o request veio sem header, com outro esquema, com a chave vazia, ou com uma chave desconhecida ou revogada. Todo 401 leva `WWW-Authenticate: Bearer` e o mesmo corpo, sem `detail`, para não dizer se a chave existiu.
 
+Na rota de webhook (`POST /v1/webhooks/{project}/{channel}`), que não aceita Bearer, o 401 é a assinatura do Provider ausente, inválida ou com o timestamp fora de 5 min, **sem** `WWW-Authenticate` e sem `detail`.
+
 ## forbidden
 
 **403.** A chave autentica, mas não serve para a rota: Project key numa rota da Instance key (`/projects`), Instance key numa rota de Project (`/audit-log`, `/channels`), ou Project key de escopo que não cobre o exigido (`admin` cobre `publish` e `manage`). O `detail` diz o que a rota aceita.
@@ -126,3 +128,7 @@ Em `POST /v1/flows` e `PATCH /v1/flows/{key}`, todos juntos, com `rule` `unknown
 ## internal
 
 **500.** Falha interna, inclusive um panic. O corpo não traz detalhe: a causa (e, num panic, a stack) fica no log, que o `request_id` permite achar.
+
+## unavailable
+
+**503.** Uma dependência de que o pedido precisa está fora, e repetir depois resolve. Na rota de webhook, o broker não confirmou a publicação de um report (fora, confirm negativo, sem rota ou sem resposta em 5 s): o Provider refaz, e os reports já publicados no mesmo pedido voltam sem dano, porque o primeiro de cada tipo vence. A causa fica no log, como no `internal`.

@@ -1,6 +1,6 @@
 # Spec: delivery-reports
 
-Status: planejada
+Status: implementada
 
 Décima primeira das 12 specs do v2, depois de [`flows`](flows.md). Ela traz para o histórico o que o Provider informa depois de aceitar uma Delivery:
 - a referência opaca da Delivery, enviada no `Send` e ecoada pelo Provider;
@@ -82,7 +82,8 @@ type Notifier interface {
 |---|---|
 | `credentials` | `webhook_secret` (`string`, opcional) |
 
-- **`ValidateChannel`**: com `webhook_secret` presente, exige o prefixo `whsec_` e o resto em base64 padrão decodificável. Sem rede, e a mensagem de erro nunca ecoa o valor.
+- **`ValidateChannel`**: com `webhook_secret` presente, exige o prefixo `whsec_` e o resto em base64 padrão decodificável e não vazio. Sem rede, e a mensagem de erro nunca ecoa o valor.
+  - **Não vazio**: `whsec_` sozinho decodifica para uma chave vazia, e com ela qualquer um assina. O mesmo vale no `ParseReports`: um segredo que não dá chave é `ErrNoReports`.
 - **Sem `webhook_secret`**: `ParseReports` devolve `domain.ErrNoReports`.
 - **Assinatura** ([Svix](https://docs.svix.com/receiving/verifying-payloads/how-manual), que o Resend usa), com a stdlib, sem SDK:
   - lê os headers `svix-id`, `svix-timestamp` e `svix-signature`. Algum ausente: `ErrInvalidSignature`;

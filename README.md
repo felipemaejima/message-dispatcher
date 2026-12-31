@@ -262,7 +262,7 @@ Todo corpo vai até 1 MiB (413 `payload-too-large` acima disso). JSON malformado
 campo desconhecido ou regra quebrada respondem 400 `validation`, com a extensão
 `errors` trazendo o caminho JSON de cada campo (`to[3].external_id`) e a regra.
 
-Toda rota, menos o `openapi.yaml`, exige `Authorization: Bearer <chave>`. Sem chave,
+Toda rota, menos o `openapi.yaml` e a [rota de webhook](#delivery-reports-do-resend), exige `Authorization: Bearer <chave>`. Sem chave,
 com outro esquema, com chave desconhecida ou revogada, a resposta é 401 `unauthorized`,
 com `WWW-Authenticate: Bearer` e o mesmo corpo nos quatro casos. A chave errada para a
 rota responde 403 `forbidden`: as rotas de `/v1/projects` só aceitam a Instance key, e as
@@ -345,7 +345,8 @@ revogue a velha: um Project pode ter várias chaves ativas ao mesmo tempo.
 Um **Channel** é uma rota de entrega nomeada do Project, ligada a um dos Providers que
 `GET /v1/providers` lista: o `name` que o Project escolhe, o Provider, o rótulo de Address que ele lê
 (`address_label`), os `settings` (o que não é segredo, no Resend o `from`), as
-`credentials` (os segredos, no Resend a `api_key`) e o `rate_limit` opcional, em req/s por
+`credentials` (os segredos, no Resend a `api_key` e o `webhook_secret` opcional dos
+[Delivery reports](#delivery-reports-do-resend)) e o `rate_limit` opcional, em req/s por
 réplica. Com uma Project key `manage` ou `admin`:
 
 ```bash
@@ -429,6 +430,52 @@ troca o nonce. Lê as mesmas variáveis do `serve`.
 **A credencial do broker equivale a acesso total** ([ADR 0001](docs/adr/0001-multi-project-tenancy.md)):
 publicar direto na fila não passa pela API nem por chave, e o payload pode afirmar qualquer
 `project`. Guarde-a como a do Postgres.
+
+#### Delivery reports do Resend
+
+O Resend avisa o que aconteceu com cada e-mail que aceitou chamando a rota de webhook, e o
+worker grava o aviso no `reports` da Delivery ([Delivery reports](#consulta-do-histórico)).
+Para um Channel `resend` receber os reports:
+
+1. exponha a API atrás do proxy reverso com TLS ([Em produção](#em-produção)): a URL do
+   Channel é `https://<host>/v1/webhooks/{project}/{channel}`, com o slug do Project e o
+   `name` do Channel;
+2. no painel do Resend (Webhooks), cadastre essa URL à mão (a API não registra o webhook no
+   Resend) e marque os eventos `email.delivered`, `email.bounced`, `email.complained`,
+   `email.failed` e `email.suppressed`. Os outros são aceitos e não gravam nada;
+3. grave no Channel o segredo de assinatura que o painel mostra (`whsec_...`). O `PATCH`
+   substitui o objeto `credentials` inteiro, então leve também a `api_key`:
+
+```bash
+curl -X PATCH -H "Authorization: Bearer $project_key" \
+  -d '{"credentials": {"api_key": "re_...", "webhook_secret": "whsec_..."}}' localhost:8080/v1/channels/email
+```
+
+Um `webhook_secret` fora de `whsec_` seguido da chave em base64 padrão responde 422
+`invalid-configuration`. A rota não leva Bearer (um `Authorization` é ignorado): a única
+autenticação é a assinatura Svix que o Resend manda (`svix-id`, `svix-timestamp` a até 5 min do
+relógio da API e `svix-signature`), conferida com o `webhook_secret`. A API lê o Channel do
+banco a cada pedido, então um `PATCH` vale na hora.
+
+**O webhook é da conta do Resend, não do Channel**: cada URL cadastrada recebe os eventos de
+todos os e-mails da conta. Com dois Channels na mesma conta, cadastre uma URL para cada um,
+cada qual com o seu segredo; cada Channel grava só os reports das suas Deliveries, e os do
+outro contam como `ignored` em `dispatcher_delivery_reports_total`. O painel filtra por evento,
+não por Channel.
+
+| Resposta | Quando |
+|---|---|
+| 204 | aceito: cada report vai para a fila `bulk` como `delivery_report`, e o worker o grava em segundos. Também o que nunca será gravado: evento fora da lista acima, e-mail enviado por fora do serviço (sem a tag `dispatcher_ref`) ou corpo assinado que a API não entende (log `warn`) |
+| 401 `unauthorized` | assinatura ausente ou errada, ou `svix-timestamp` fora de 5 min; sem `WWW-Authenticate` |
+| 404 `not-found` | Project ou Channel inexistente, Channel sem `webhook_secret`, Channel `fake` (que não emite reports), credencial que nenhuma chave decifra ou Provider fora do registro |
+| 413 `payload-too-large` | corpo acima de 1 MiB |
+| 500 `internal` | Postgres fora |
+| 503 `unavailable` | o broker não confirmou: o Resend refaz, e o primeiro report de cada tipo vence |
+
+**401 e 404 desligam os reports da conta**: o Resend refaz cada evento recusado por cerca de
+27,5 h e depois desativa o endpoint, que só volta reativado no painel. Repontar o Channel para
+outro Provider, trocar o segredo no painel sem o `PATCH` ou apagar o Channel leva a isso:
+atualize o painel junto.
 
 ### Recipients
 
@@ -985,11 +1032,11 @@ cada campo com o horário do evento no Provider, ou `null` enquanto ele não inf
 
 Vale o primeiro report de cada tipo: uma repetição, um report fora de ordem ou um replay não
 muda o valor. O `status` nunca muda por um report: `sent` quer dizer "aceito pelo Provider", e
-uma Delivery `sent` pode ter `bounced_at`. O worker grava cada report que chega na fila `bulk`
-como `delivery_report` (um objeto interno, como o `flow_batch`), só na Delivery do Project e
-do Channel dele; a rota de webhook que os recebe do Provider e os publica ainda é planejada
-([spec](docs/specs/delivery-reports.md)). O `Send` leva a referência que o Provider ecoa: no
-Resend, a tag `dispatcher_ref` de cada e-mail.
+uma Delivery `sent` pode ter `bounced_at`. A [rota de webhook](#delivery-reports-do-resend)
+recebe os reports do Provider e os publica na fila `bulk` como `delivery_report` (um objeto
+interno, como o `flow_batch`), e o worker grava cada um só na Delivery do Project e do Channel
+da URL ([spec](docs/specs/delivery-reports.md)). O `Send` leva a referência que o Provider
+ecoa: no Resend, a tag `dispatcher_ref` de cada e-mail.
 
 **O histórico é eventual**: o `GET` responde 404 até o worker consumir a Publication, e
 também para um `id` inexistente, que não é UUID ou de outro Project. O `occurred_at` é
@@ -1237,21 +1284,24 @@ O `serve`, o `work`, o `instance-key` e o `rotate-credentials` abrem um `pgxpool
   boot, antes de o processo abrir o pool ou o broker, não loga.
 - **API**: uma linha `request` por request, com `request_id` (o `X-Request-Id`), `method`,
   `route` (o template, como `/v1/publications/:id`, ou `unmatched`), `status`, `duration_ms` e,
-  com a chave autenticada, `key_id` e `project`. Um 500 leva o erro interno em `error`. Um panic
+  com a chave autenticada, `key_id` e `project`. Na rota de webhook, que não tem chave, leva
+  `project` e `channel` só depois que o Channel foi achado: um segmento fora da regra ou
+  inexistente não entra no log. Um 500 ou um 503 leva o erro interno em `error`. Um panic
   escreve, ao lado, uma linha `panic` com `request_id`, `panic` e `stack`.
 
 | Nível | O quê |
 |---|---|
-| `debug` | request 2xx; Delivery `sent` ou `skipped`; cada Attempt (`attempt`, com o `result`); Flow expandido, com `recipient_count`; Delivery report `recorded` ou `ignored` (`delivery report recorded`/`delivery report ignored`, com `project`, `channel`, `delivery_id` e `type`) |
+| `debug` | request 2xx; Delivery `sent` ou `skipped`; cada Attempt (`attempt`, com o `result`); Flow expandido, com `recipient_count`; Delivery report `recorded` ou `ignored` (`delivery report recorded`/`delivery report ignored`, com `project`, `channel`, `delivery_id` e `type`); report descartado na rota de webhook, sem referência legível (`delivery report discarded`, com `project`, `channel` e `provider`) |
 | `info` | boot (`api started`, `worker started`, com as portas), `topology declared`, desligamento; rodada do job de partições que criou ou apagou algo; `rotate-credentials` com as contagens; `consumer resumed`; request 4xx; Delivery que vai para `retrying` |
-| `warn` | Delivery `failed`; dead-letter, com `reason`; adiamento por rate limit, com `project` e `channel`; Flow `blocked` (`flow blocked`, com `flow_run_id` e `missing`); lote que o broker não aceitou |
+| `warn` | Delivery `failed`; dead-letter, com `reason`; adiamento por rate limit, com `project` e `channel`; Flow `blocked` (`flow blocked`, com `flow_run_id` e `missing`); lote que o broker não aceitou; corpo de webhook assinado que a API não entende (`webhook body not understood`, com `project`, `channel` e `provider`: o formato do Provider mudou) |
 | `error` | Postgres ou broker fora (`health check failed` uma vez por pane, `consumer paused` uma vez por pausa, a conexão do broker perdida); credencial que nenhuma chave decifra, com `project` e `channel`; request 5xx e panic |
 
 No padrão (`info`), o sucesso por unidade não aparece. Nunca entram em log, em nenhum nível: o
 Address, o `external_id` e os `attributes` do Recipient; `content`, `data` e o corpo da
 Publication; as chaves e o header `Authorization` (o `key_id` entra); `credentials`, `settings`,
 `CREDENTIALS_KEY` e `CREDENTIALS_KEY_PREVIOUS`; os bodies de request e response, o caminho cru e
-a query string; o valor do `Idempotency-Key` e a impressão digital; o texto do erro do Provider.
+a query string; o valor do `Idempotency-Key` e a impressão digital; o texto do erro do Provider;
+o corpo do webhook, os headers de assinatura e o `webhook_secret`.
 
 ### Comandos disponíveis
 
@@ -1377,7 +1427,7 @@ Para adicionar uma nova implementação, basta criar um novo provider respeitand
 
 ### Novo notifier (serviço de disparo)
 
-Crie uma pasta em `internal/providers/notifiers/<nome>/` implementando a interface `ports/notifier.go` (`Fields`, `ValidateChannel` e `Send` com a configuração do Channel) e registre-o na função `notifiers` do `cmd/main.go`, pelo nome do Provider. Exemplos de notifiers que podem ser adicionados:
+Crie uma pasta em `internal/providers/notifiers/<nome>/` implementando a interface `ports/notifier.go` (`Fields`, `ValidateChannel`, `Send` com a configuração do Channel e `ParseReports`, que verifica e traduz o webhook do Provider, ou devolve `domain.ErrNoReports` se ele não emite reports) e registre-o na função `notifiers` do `cmd/main.go`, pelo nome do Provider. Exemplos de notifiers que podem ser adicionados:
 
 - WhatsApp
 - SMS
