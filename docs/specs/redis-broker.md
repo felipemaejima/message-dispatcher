@@ -26,8 +26,12 @@ Termos em [`GLOSSARY.md`](../../GLOSSARY.md) (**Publication**, **Delivery**, **A
 
 O épico começa depois do épico de `flows`, porque o adapter já nasce com as duas filas e o `flow_batch`. São três tickets:
 
-1. **Escolha do broker e `Publisher`**: os arquivos Compose por broker, com o serviço `redis`, `BROKER`, `REDIS_URL` e `REDIS_PASSWORD`, a troca do adapter no `cmd/main.go`, a topologia, o `Publisher` Redis com o `Ping` do `/health`, o Redis no job `integration` e a parte do `.env.example` e do README que cabe a eles. Com `BROKER=redis`, o `serve` publica e o `work` recusa subir, avisando que o `Consumer` Redis ainda não existe.
-2. **`Consumer`**, bloqueado pelo 1: a leitura dos dois streams, os desfechos, o sorted set do atraso e o seu mover, a pausa, o SIGTERM, as métricas e o teste ponta a ponta com `BROKER=redis`.
+1. **Escolha do broker e `Publisher`**: os arquivos Compose por broker, com o serviço `redis`, `BROKER`, `REDIS_URL` e `REDIS_PASSWORD`, a troca do adapter no `cmd/main.go`, a topologia, o `Publisher` Redis com o `Ping` do `/health` e a parte do `.env.example` e do README que cabe a eles. Com `BROKER=redis`, o `serve` publica e o `work` recusa subir, avisando que o `Consumer` Redis ainda não existe.
+2. **`Consumer`**, bloqueado pelo 1: a leitura dos dois streams, os desfechos, o sorted set do atraso e o seu mover, a pausa, o SIGTERM, as métricas, o teste ponta a ponta com `BROKER=redis` e a rodada `BROKER=redis` do job `integration`.
+
+**Desvio do ticket 1: a rodada `BROKER=redis` do job `integration` entra no ticket 2.** O CI roda em todo PR, e no ticket 1 o `work` ainda não sobe com `BROKER=redis`, então o `make up --wait` daquela rodada falharia. No ticket 1, o job `integration` segue só com o RabbitMQ, e o `make test-integration` já passa a `REDIS_URL` com `BROKER=redis`. O teste de integração do `Publisher` pula sem `REDIS_URL` e se prova localmente com o serviço `redis` sozinho (`docker compose … up -d redis`, e o `go test` do pacote com a `REDIS_URL` na rede do Compose).
+
+**Desvio do ticket 1: o `make bench` recusa `BROKER=redis`.** Ele empilha os arquivos do broker pelo `BROKER`, como o `make up`, mas o overlay de bench, a pré-carga e as amostras falam com o RabbitMQ, e sem o `Consumer` Redis nada drena. Então, com `BROKER=redis`, o `bench/run.sh` sai com 2 antes de subir o projeto, até o [S1 no Redis](#para-o-s1-no-redis) de `benchmark`.
 3. **Reclaim e poison**, bloqueado pelo 2: o heartbeat das mensagens em mãos, o `CLAIM` na leitura, o limite de entregas e o motivo `delivery_limit`.
 
 Entre o 2 e o 3, uma réplica que cai deixa as mensagens que tinha em mãos presas no PEL. Isso só acontece na branch de integração `spec/redis-broker`, que entra na `main` inteira. Cada ticket atualiza as docs que muda (ver [Docs que mudam junto](#docs-que-mudam-junto)).
@@ -36,7 +40,7 @@ Entre o 2 e o 3, uma réplica que cai deixa as mensagens que tinha em mãos pres
 
 - **`BROKER`**: `rabbitmq` (padrão) ou `redis`, lida por `serve` e `work` na função de config de [`foundation`](foundation.md#binário-e-subcomandos). Outro valor faz o processo não subir.
 - **URL obrigatória por broker**: `RABBITMQ_BROKER_URL` só com `rabbitmq`, e `REDIS_URL` só com `redis`. Sem ela, o processo não sobe e lista as que faltam, como as outras.
-- **`REDIS_URL`** no formato `redis://` ou `rediss://`, lida por `redis.ParseURL` do go-redis. O TLS é do operador, como o do RabbitMQ.
+- **`REDIS_URL`** no formato `redis://` ou `rediss://`, lida por `redis.ParseURL` do go-redis. O TLS é do operador, como o do RabbitMQ. Uma `REDIS_URL` malformada faz o processo não subir, com um erro que nomeia a variável sem ecoar a URL, que leva a senha.
 - **No `cmd/main.go`**: um `switch` monta o `Publisher`, o `Consumer` e a função de topologia do adapter escolhido. Nada abaixo de `cmd/` sabe qual broker roda. O `Ping` do `/health` também vem do tipo concreto escolhido.
 - **Cliente**: `github.com/redis/go-redis/v9`, dependência nova, presa à pasta do adapter.
 
@@ -63,7 +67,7 @@ Entre o 2 e o 3, uma réplica que cai deixa as mensagens que tinha em mãos pres
   - volume nomeado `redis-data` em `/data`;
   - 6379 publicado em `${BROKER_BIND:-127.0.0.1}`, como o AMQP;
   - `logging` pela mesma âncora dos outros serviços. Âncora YAML não atravessa arquivos, então cada arquivo de broker repete o bloco de `logging`.
-- `api` e `worker` continuam sem `depends_on` do broker.
+- **`depends_on` no arquivo do broker**: o `depends_on` de `api` e `worker` no broker `healthy`, que o `compose.yml` tinha com `required: false` para o RabbitMQ gerenciado, vai para o arquivo de cada broker, sem `required: false`. O broker gerenciado não lê arquivo de broker, então `api` e `worker` não dependem dele, e o `restart: unless-stopped` cobre o broker fora no boot.
 - **`Makefile`**: lê o `BROKER` do `.env` (padrão `rabbitmq`) e passa os arquivos com `-f`, que vence o `COMPOSE_FILE`: `compose.yml`, `compose.<BROKER>.yml`, `compose.dev.yml` e, se existir, `compose.<BROKER>.dev.yml`. Exporta `REDIS_PASSWORD` com padrão `app` quando o `.env` não a define, como já faz com as outras senhas. `BROKER=redis make up` troca o broker pelo shell, para o CI e o bench.
 - **`compose.dev.yml`**: perde o management, que vai para o `compose.rabbitmq.dev.yml`. O 6379 já sai no localhost pelo `BROKER_BIND`, então o Redis não tem arquivo de dev.
 
@@ -98,7 +102,7 @@ Um stream ou grupo apagado com o `work` no ar faz a leitura falhar com `NOGROUP`
 A assinatura de [`flows`](flows.md#port-publisher) não muda: `Publish(ctx, queue, body)`.
 
 - **`XADD <stream> NOMKSTREAM * body <json>`**. Com `NOMKSTREAM`, um stream que não existe devolve nil, e o adapter devolve erro. É o equivalente do `mandatory` do RabbitMQ.
-- **Confirmação**: com `appendfsync always`, o Redis só responde ao `XADD` depois do fsync do AOF. A resposta é o publisher confirm. O timeout é o mesmo do RabbitMQ: 5 s pelo `ctx`.
+- **Confirmação**: com `appendfsync always`, o Redis só responde ao `XADD` depois do fsync do AOF. A resposta é o publisher confirm. O timeout é o mesmo do RabbitMQ: 5 s pelo `ctx`. O cliente liga o `ContextTimeoutEnabled` do go-redis, para que o prazo do `ctx` valha no publish e no `Ping` do `/health` (o 1 s dele). O go-redis aplica o menor entre o prazo do `ctx` e o `ReadTimeout`, de 5 s por padrão na v9.24, e o teste de integração prova que um publish que espera 3,5 s ainda recebe a confirmação.
 - **`Ping(ctx) error`** no tipo concreto, fora do port, como o do RabbitMQ em [`telemetry`](telemetry.md#health): um `PING`. O pool do go-redis reabre a conexão sozinho, então o health não tem caminho de reabrir.
 - Os chamadores não mudam: a API publica Direct messages, Events e `delivery_report`, e o worker publica os `flow_batch`.
 
@@ -230,7 +234,9 @@ O [S1 no Redis de `benchmark`](benchmark.md#s1-no-redis-ticket-8) deixa para est
   - ticket 1: como escolher o broker (só o `BROKER`, com o `COMPOSE_FILE` pronto), os arquivos por broker, o broker gerenciado, e como publicar direto no Redis (`XADD` com o campo `body`, `redis-cli` com `REDISCLI_AUTH`);
   - ticket 2: o [O que muda entre os brokers](#o-que-muda-entre-os-brokers); a `.dead` do Redis (inspecionar com `XRANGE`, apagar com `XDEL`); o backlog pelo `redis_exporter` e pelo `XINFO GROUPS`; e a seção "Novo consumer", que tira o Redis Streams da lista de futuros;
   - ticket 3: o reclaim em cerca de 60 s e o poison com `delivery_limit`.
-- **`docs/specs/foundation.md`** (ticket 1): o `compose.yml` sem broker, o `rabbitmq` no `compose.rabbitmq.yml` com a `RABBITMQ_BROKER_URL` montada, o management no `compose.rabbitmq.dev.yml`, o critério de aceite do `config` lendo também o arquivo do broker; o `Makefile` escolhendo os arquivos pelo `BROKER` e exportando `REDIS_PASSWORD`; o 6379 no `BROKER_BIND`; o Redis no job `integration`; a tabela do `.env.example`; e sai a linha de `redis-broker` de "Fora desta spec".
+- **`docs/specs/foundation.md`**:
+  - ticket 1: o `compose.yml` sem broker, o `rabbitmq` no `compose.rabbitmq.yml` com a `RABBITMQ_BROKER_URL` montada, o management no `compose.rabbitmq.dev.yml`, o critério de aceite do `config` lendo também o arquivo do broker; o `Makefile` escolhendo os arquivos pelo `BROKER` e exportando `REDIS_PASSWORD`; o 6379 no `BROKER_BIND`; a tabela do `.env.example`; e da linha de `redis-broker` de "Fora desta spec" sai o que o ticket entrega;
+  - ticket 2: o Redis no job `integration`, e sai a linha de `redis-broker` de "Fora desta spec".
 - **`docs/specs/direct-message.md`**:
   - ticket 1: em "Port `Publisher`", a segunda implementação aponta para cá, e `RABBITMQ_BROKER_URL` fica obrigatória só com `BROKER=rabbitmq`;
   - ticket 3: "Motivos de dead-letter" ganha `delivery_limit`, e sai a linha de `redis-broker` de "Fora desta spec".

@@ -1,6 +1,8 @@
 # Prod, seguro por padrao: sem senha padrao, sem Postgres nem management publicados,
-# API e AMQP so no localhost.
-# Dev: o Makefile empilha o compose.dev.yml por cima.
+# API e broker so no localhost.
+# Sem broker: o do BROKER vem do compose.<BROKER>.yml, que o COMPOSE_FILE do .env empilha.
+# Sem arquivo de broker (broker gerenciado), o BROKER e a URL vem do .env.
+# Dev: o Makefile empilha o compose.<BROKER>.yml e o compose.dev.yml por cima.
 # Sem env_file: cada servico recebe so as variaveis que le, e as senhas ficam na infra.
 
 x-logging: &logging
@@ -37,24 +39,6 @@ services:
     restart: unless-stopped
     logging: *logging
 
-  rabbitmq:
-    image: rabbitmq:4.3-management
-    hostname: rabbitmq # o diretorio de dados leva o nome do no
-    environment:
-      RABBITMQ_DEFAULT_USER: app
-      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?defina RABBITMQ_PASSWORD}
-    ports:
-      - "${BROKER_BIND:-127.0.0.1}:${BROKER_PORT:-5672}:5672"
-    volumes:
-      - rabbitmq:/var/lib/rabbitmq
-    healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-    restart: unless-stopped
-    logging: *logging
-
   migrate:
     <<: *dispatcher
     command: migrate
@@ -74,7 +58,9 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-}
       CREDENTIALS_KEY: ${CREDENTIALS_KEY:?defina CREDENTIALS_KEY}
       CREDENTIALS_KEY_PREVIOUS: ${CREDENTIALS_KEY_PREVIOUS:-}
-      RABBITMQ_BROKER_URL: ${RABBITMQ_BROKER_URL:-amqp://app:${RABBITMQ_PASSWORD}@rabbitmq:5672/}
+      BROKER: ${BROKER:-} # o arquivo do broker sobrescreve este e a URL
+      RABBITMQ_BROKER_URL: ${RABBITMQ_BROKER_URL:-}
+      REDIS_URL: ${REDIS_URL:-}
       MESSAGES_QUEUE: ${MESSAGES_QUEUE:-}
       TELEMETRY_ADDR: ${TELEMETRY_ADDR:-:9090} # porta interna de /metrics e /health, nunca publicada; o binario sozinho escuta so no 127.0.0.1
     ports:
@@ -83,9 +69,6 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
-      rabbitmq: # required: false, para o RabbitMQ gerenciado (--scale rabbitmq=0)
-        condition: service_healthy
-        required: false
     restart: unless-stopped
 
   worker:
@@ -93,7 +76,9 @@ services:
     command: work
     environment:
       DATABASE_URL: postgres://app:${POSTGRES_PASSWORD}@postgres:5432/app
-      RABBITMQ_BROKER_URL: ${RABBITMQ_BROKER_URL:-amqp://app:${RABBITMQ_PASSWORD}@rabbitmq:5672/}
+      BROKER: ${BROKER:-}
+      RABBITMQ_BROKER_URL: ${RABBITMQ_BROKER_URL:-}
+      REDIS_URL: ${REDIS_URL:-}
       MESSAGES_QUEUE: ${MESSAGES_QUEUE:-}
       LOG_LEVEL: ${LOG_LEVEL:-}
       CREDENTIALS_KEY: ${CREDENTIALS_KEY:?defina CREDENTIALS_KEY}
@@ -104,12 +89,8 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
-      rabbitmq:
-        condition: service_healthy
-        required: false
     stop_grace_period: 30s
     restart: unless-stopped
 
 volumes:
   postgres:
-  rabbitmq:

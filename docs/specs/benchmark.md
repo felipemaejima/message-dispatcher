@@ -54,7 +54,7 @@ Um único host Docker, na máquina de quem roda, via Compose. Sem Kubernetes e f
 
 ### `bench/compose.bench.yml`
 
-O `make bench` empilha `-f compose.yml -f compose.dev.yml -f bench/compose.bench.yml` com `-p dispatcher-bench`, e exporta as mesmas variáveis padrão que o `make up` exporta (senhas `app`, `DISPATCHER_VERSION` `dev`, a `CREDENTIALS_KEY` de dev). Do overlay de dev ele herda o build do fonte, as credenciais `app`/`app` e o `FAKE_PROVIDER_ENABLED=true`. O overlay de bench:
+O `make bench` empilha `-f compose.yml -f compose.<BROKER>.yml -f compose.dev.yml`, o `-f compose.<BROKER>.dev.yml` se existir e `-f bench/compose.bench.yml`, com `-p dispatcher-bench`: os arquivos do broker, como o `make up` ([`redis-broker`](redis-broker.md#compose)), com o overlay de bench por último, para que o `!reset` limpe também o management. Ele exporta as mesmas variáveis padrão que o `make up` exporta (senhas `app`, inclusive a `REDIS_PASSWORD`, o `BROKER`, `DISPATCHER_VERSION` `dev`, a `CREDENTIALS_KEY` de dev). Com `BROKER=redis`, o `bench/run.sh` sai com 2 antes de subir o projeto, um desvio registrado em [`redis-broker`](redis-broker.md#fatias): o overlay, a pré-carga e as amostras falam com o RabbitMQ, e o Redis chega com o [S1 no Redis](#s1-no-redis-ticket-8). Do overlay de dev ele herda o build do fonte, as credenciais `app`/`app` e o `FAKE_PROVIDER_ENABLED=true`. O overlay de bench:
 - **projeto à parte**: o `-p dispatcher-bench` dá rede e volumes próprios. O `down -v` entre rodadas nunca toca os dados do `make up`;
 - **sem porta publicada**: `ports: !reset []` em todos os serviços. O k6 e o `psql` rodam dentro da rede, então o bench não colide com a stack de dev. O `!reset` exige Docker Compose 2.24 ou mais novo, e o README diz isso;
 - **`worker`**: `cpus: ${WORKER_CPUS:-2}`, `mem_limit: ${WORKER_MEMORY:-1g}` e `LOG_LEVEL: info` em `environment`, que vence o `.env` de quem roda;
@@ -297,7 +297,7 @@ Sem mudança no `GLOSSARY.md`, nos ADRs, no `.env.example`, no `payload.json` ne
 |---|---|
 | O plano B do histórico, se o gate o acionar | issue aberta pelo ticket 2 |
 | A rota de webhook e a assinatura que o gerador do S10 usa | `delivery-reports` |
-| O adapter Redis e a env var que troca o broker | `redis-broker` |
+| O `Consumer` Redis, sem o qual o bench no Redis não drena | `redis-broker` |
 
 Fora do v2: Prometheus e Grafana no bench, benchmark no CI, micro-benchmarks com `go test -bench` (só se um caso pedir) e o bench em Kubernetes.
 

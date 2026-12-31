@@ -124,7 +124,7 @@ type Publisher interface {
 - `mandatory` + publisher confirms. Volta erro se a mensagem não tem rota (`basic.return`), se o confirm é negativo ou se o `ctx` expira.
 - `content-type: application/json` e entrega persistente.
 - Usado pela API nesta spec. O `flow_batch` de `flows` usa o mesmo port.
-- A segunda implementação é a de Redis Streams, de `redis-broker`.
+- A segunda implementação é a de Redis Streams, de [`redis-broker`](redis-broker.md#port-publisher): `XADD <stream> NOMKSTREAM * body <json>`, escolhida por `BROKER=redis`.
 
 ### Port `Consumer` v2
 
@@ -164,7 +164,7 @@ Enum fechado em `internal/domain`, o mesmo valor no header `x-dispatcher-reason`
 
 ## Worker: o handler da Direct message
 
-O `work` ganha nesta spec o `pgxpool` e o cache de Channels de [`channels`](channels.md#cache-de-channels-do-worker), e passa a exigir `DATABASE_URL` e `CREDENTIALS_KEY`. Ele lê também `HISTORY_RETENTION_DAYS`, com padrão. O `serve` passa a exigir `RABBITMQ_BROKER_URL`, e os dois leem `MESSAGES_QUEUE` (padrão `messages`). Sem uma variável obrigatória, o processo não sobe e lista as que faltam, como em `foundation`.
+O `work` ganha nesta spec o `pgxpool` e o cache de Channels de [`channels`](channels.md#cache-de-channels-do-worker), e passa a exigir `DATABASE_URL` e `CREDENTIALS_KEY`. Ele lê também `HISTORY_RETENTION_DAYS`, com padrão. O `serve` passa a exigir `RABBITMQ_BROKER_URL`, só com `BROKER=rabbitmq` (o padrão) desde [`redis-broker`](redis-broker.md#escolha-do-broker), que com `BROKER=redis` exige a `REDIS_URL`, e os dois leem `MESSAGES_QUEUE` (padrão `messages`). Sem uma variável obrigatória, o processo não sobe e lista as que faltam, como em `foundation`.
 
 ### Ordem
 
@@ -346,7 +346,7 @@ O teste de integração do Resend continua enviando um e-mail real e passa a mon
 
 ## Compose e CI
 
-- **`compose.yml`**: o `worker` recebe `DATABASE_URL`, `CREDENTIALS_KEY: ${CREDENTIALS_KEY:?}`, `CREDENTIALS_KEY_PREVIOUS: ${CREDENTIALS_KEY_PREVIOUS:-}` e `HISTORY_RETENTION_DAYS: ${HISTORY_RETENTION_DAYS:-}` (vazia vale o padrão), e perde `RESEND_API_KEY` e `EMAIL_FROM`. `api` e `worker` recebem `MESSAGES_QUEUE`, e o `api` também `RABBITMQ_BROKER_URL`, com a mesma URL montada do `worker`, porque o `serve` passa a exigi-la. Os dois esperam o `rabbitmq` `healthy`, com `required: false` para que o RabbitMQ gerenciado (`--scale rabbitmq=0`) siga funcionando. O `rotate-credentials` não lê o broker.
+- **`compose.yml`**: o `worker` recebe `DATABASE_URL`, `CREDENTIALS_KEY: ${CREDENTIALS_KEY:?}`, `CREDENTIALS_KEY_PREVIOUS: ${CREDENTIALS_KEY_PREVIOUS:-}` e `HISTORY_RETENTION_DAYS: ${HISTORY_RETENTION_DAYS:-}` (vazia vale o padrão), e perde `RESEND_API_KEY` e `EMAIL_FROM`. `api` e `worker` recebem `MESSAGES_QUEUE`, e o `api` também `RABBITMQ_BROKER_URL`, com a mesma URL montada do `worker`, porque o `serve` passa a exigi-la. Os dois esperam o `rabbitmq` `healthy`, com `required: false` para que o RabbitMQ gerenciado (`--scale rabbitmq=0`) siga funcionando. Desde [`redis-broker`](redis-broker.md#compose), o serviço, a URL e esse `depends_on` moram no `compose.rabbitmq.yml`, sem `required: false`: o broker gerenciado não lê arquivo de broker. O `rotate-credentials` não lê o broker.
 - **`Makefile`**: o `make test-integration` passa `API_URL=http://api:8080` ao teste ponta a ponta, a `api` do `make up` na rede do Compose.
 - **Job `integration`**: ganha o teste ponta a ponta. Ele cria uma Instance key pela mesma função do `instance-key create`, contra o `DATABASE_URL`, e segue pela API real: Project, Project key `admin`, Channel `fake`, `POST /v1/direct-messages` com dois Recipients (um com Address no rótulo do Channel, outro só com Address em outro rótulo) e espera até as Deliveries ficarem `sent` e `skipped`. Ganha também os testes do adapter Postgres do histórico e do adapter RabbitMQ (confirm, `mandatory`, dead-letter com o header).
 
