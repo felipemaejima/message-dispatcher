@@ -441,8 +441,16 @@ chave ou string (regra `nul`) ou um número com mais de 100 dígitos escrito por
 passa, `1e100` e `1e-100` não; regra `range`, porque o Postgres devolve o número por extenso em
 toda leitura), respondem 400 `validation`; `external_id` repetido no
 Project, 409 `already-exists` (o mesmo em outro Project é aceito). Recipient de outro Project, ou
-um `external_id` fora da regra no caminho, responde 404. `attributes` não tem teto próprio além
-do 1 MiB do body.
+um `external_id` fora da regra no caminho, responde 404.
+
+**Teto de elementos**: nenhum array e nenhum objeto de `attributes`, em qualquer profundidade,
+passa de 1.000 elementos ou chaves, porque um `range` de Template itera todos. O `POST` confere os
+`attributes` enviados e o `PATCH` confere o **resultado do merge**: 900 chaves gravadas mais 200
+novas somam 1.100 e respondem 400 `validation` com `{"field": "attributes", "rule":
+"too_many_items"}`, sem escrita. O `field` traz o caminho da primeira violação
+(`attributes.tags`, `attributes.list[3]`). No `PATCH`, esse 400 vem depois do 404 do Recipient
+inexistente, e um `PATCH` só de `addresses` não confere o teto. O tamanho total de `attributes`
+não tem teto próprio além do 1 MiB do body.
 
 O `PATCH` é uma **JSON Merge Patch** ([RFC 7396](https://www.rfc-editor.org/rfc/rfc7396)),
 lida como JSON qualquer que seja o `Content-Type`, aplicada separada sobre `addresses` e sobre
@@ -467,8 +475,13 @@ dígitos. O `save` é escrita do worker e não grava linha de auditoria: por iss
 sistemas de confiança ([ADR 0007](docs/adr/0007-save-overwrites-registry.md)). Um NUL (`\u0000`) em
 qualquer chave ou string de `attributes`, com ou sem `save`, é recusado pela validação do
 envelope: 400 `validation` na API, com `{"field": "to[i].attributes", "rule": "nul"}`, e o mesmo
-para um número com mais de 100 dígitos por extenso, com `"rule": "range"`; o worker rejeita a
-Publication com os mesmos erros (dead-letter `invalid`).
+para um número com mais de 100 dígitos por extenso, com `"rule": "range"`, e para um array ou
+objeto acima de 1.000 elementos ou chaves, com `"rule": "too_many_items"` e o caminho
+(`to[i].attributes.tags`); o worker rejeita a Publication com os mesmos erros (dead-letter
+`invalid`). Se o **resultado do merge** de um `save` passa do teto (900 chaves gravadas mais 200
+na Publication), o worker desfaz o `save` inteiro e rejeita a Publication toda, não só aquele
+Recipient: dead-letter `invalid`, com a linha em `rejected_publications` e o `field`
+`to[i].attributes` do primeiro Recipient que estoura, sem Delivery nem Recipient gravados.
 
 O `DELETE` responde 204 e apaga de vez: o `external_id` fica livre na hora, e o Recipient sai de
 todos os Groups, sem linha de auditoria para essa saída. **O histórico fica**: as Deliveries

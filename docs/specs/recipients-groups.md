@@ -34,11 +34,11 @@ O 2 e o 3 são independentes entre si. Cada ticket atualiza as docs que muda (ve
 |---|---|
 | `external_id` | obrigatório na criação, até 255 caracteres, sem caractere de controle, nem `.` ou `..` (segmentos que um cliente que normaliza o caminho, como o curl, resolve e tira do `Location`), pela mesma função de `internal/domain` que valida o envelope v2. É escolhido pelo sistema integrado, único no Project e imutável |
 | `addresses` | objeto do rótulo para o valor. O rótulo segue a regra de `address_label` de [`channels`](channels.md#channel) (`^[a-z][a-z0-9_]{0,63}$`), pela mesma função, e o valor é uma string não vazia e sem caractere de controle, pela mesma função do valor de Address do envelope v2. Opcional na criação, com padrão `{}` |
-| `attributes` | objeto JSON livre, sem campos fixos. Opcional na criação, com padrão `{}`. Responde 400, pela mesma função de `internal/domain` que valida `to[i].attributes` no envelope v2 (`domain.AttributesRule`): um NUL (`\u0000`) em qualquer chave ou string, que o jsonb do Postgres não guarda (`attributes`, regra `nul`), ou um número com mais de 100 dígitos escrito por extenso (`attributes`, regra `range`, ver [Teto dos números](#teto-dos-números)). Os números ficam com todos os dígitos de uma escrita a outra, na forma que o jsonb grava (`1e2` vira `100`) |
+| `attributes` | objeto JSON livre, sem campos fixos. Opcional na criação, com padrão `{}`. Responde 400, pela mesma função de `internal/domain` que valida `to[i].attributes` no envelope v2 (`domain.AttributesRule`): um NUL (`\u0000`) em qualquer chave ou string, que o jsonb do Postgres não guarda (`attributes`, regra `nul`), ou um número com mais de 100 dígitos escrito por extenso (`attributes`, regra `range`, ver [Teto dos números](#teto-dos-números)). Responde 400 também quando um array ou objeto, em qualquer profundidade, passa de 1.000 elementos ou chaves (regra `too_many_items`, com o caminho, como `attributes.tags`), conferido sobre o resultado: no `POST`, os `attributes` enviados; no `PATCH`, o resultado do merge (ver [Teto de elementos](templates.md#teto-de-elementos)). Os números ficam com todos os dígitos de uma escrita a outra, na forma que o jsonb grava (`1e2` vira `100`) |
 
 - **Leitura**: `{external_id, addresses, attributes, created_at, updated_at}`. `addresses` e `attributes` são sempre objetos, nunca `null`.
 - **Um Address por rótulo**, e cada Channel lê um rótulo. Um rótulo que nenhum Channel lê é guardado do mesmo jeito.
-- **Sem teto para `attributes`** além do limite de 1 MiB do body e da Publication. `// ponytail: attributes sem teto próprio; merges sucessivos podem crescer a linha, teto por Recipient se pesar.`
+- **Sem teto de tamanho para `attributes`** além do limite de 1 MiB do body e da Publication. O [teto de elementos](templates.md#teto-de-elementos) limita arrays e objetos a 1.000, mas o tamanho total da linha fica sem teto próprio. `// ponytail: attributes sem teto de tamanho próprio; merges sucessivos podem crescer a linha, teto por Recipient se pesar.`
 - **Exclusão física**: o `external_id` fica livre na hora, e o Recipient sai de todos os Groups. As Deliveries continuam no histórico, que guarda o `external_id` como texto.
 
 ### Teto dos números
@@ -46,7 +46,7 @@ O 2 e o 3 são independentes entre si. Cada ticket atualiza as docs que muda (ve
 Um número de `attributes` tem no máximo 100 dígitos escrito por extenso, sem expoente, contando os zeros que o expoente acrescenta: `1e99` (100 dígitos) passa, `1e100` e `1e-100` (101) não, nem uma mantissa de 101 dígitos. O sinal e o ponto não contam. O expoente vale com os dois sinais, e um expoente que nem cabe num inteiro também é recusado.
 
 - **Por quê**: o jsonb guarda o número como `numeric`, compacto, mas o devolve por extenso em toda leitura. Sem teto, um `1e131071` de 9 bytes vira ~131 mil caracteres a cada `GET`, e uma linha pesada passa do 1 GB de texto do Postgres: a leitura, a listagem, o lock do `PATCH`, o `RETURNING` do `DELETE` e o lock do `save` falhariam para sempre, e o worker ficaria em `retry(postgres)`. A linha do `audit_log` herdaria o mesmo.
-- **O pior caso com o teto**: `1e99`, 4 bytes, vira 100 caracteres, 25 vezes. É um teto por escrita: 1 MiB de body acrescenta no máximo ~25 MB de texto à leitura. Merges sucessivos com chaves novas ainda somam na mesma linha, agora a um custo 25 vezes maior por byte lido, não mais de dezenas de milhares; o teto por Recipient é o atalho de [Sem teto para `attributes`](#recipient).
+- **O pior caso com o teto**: `1e99`, 4 bytes, vira 100 caracteres, 25 vezes. É um teto por escrita: 1 MiB de body acrescenta no máximo ~25 MB de texto à leitura. Merges sucessivos com chaves novas ainda somam na mesma linha, agora a um custo 25 vezes maior por byte lido, não mais de dezenas de milhares; o teto de tamanho por Recipient é o atalho de [Sem teto de tamanho para `attributes`](#recipient).
 - **Onde**: `domain.AttributesRule`, no `POST` e no `PATCH` (`attributes`, regra `range`) e na validação do envelope (`to[i].attributes`, regra `range`), comum à API e ao worker. No `PATCH`, confere o patch: o atual já passou pela regra.
 - **Teto escolhido assim**: 100 dígitos cobrem qualquer contador, id numérico e `float64` comum (`1.5e-20` tem 22), e o expoente sozinho já não multiplica o tamanho.
 
@@ -61,6 +61,7 @@ A função roda separada sobre `addresses` e sobre `attributes`. O documento do 
 
 - **No `PATCH`**: cada valor de `addresses` é uma string não vazia ou `null`. Assim o resultado é sempre um mapa válido de rótulo para string.
 - **No `save`**: os valores de `addresses` não aceitam `null`, pela validação do envelope de [`direct-message`](direct-message.md#publication-o-envelope-v2). Por isso, o `PATCH` é o único jeito de remover um Address, como decidido. Um `null` dentro de `attributes` remove a chave, como no `PATCH`.
+- **Teto sobre o resultado**: quando o patch traz `attributes`, o resultado do merge passa pelo [teto de elementos](templates.md#teto-de-elementos): 900 chaves gravadas mais 200 novas somam 1.100, e o `PATCH` responde 400 `too_many_items` sem escrita. O merge roda sob o lock, então o 400 vem depois do 404 do Recipient inexistente. Um patch só de `addresses` não confere o teto.
 - **Sem escrita quando nada muda**: se o resultado é igual ao atual, o `PATCH` responde 200 com o Recipient, sem escrita e sem linha de auditoria. A igualdade é a do jsonb (`1e2` igual a `100`), e a resposta traz o Recipient como gravado.
 
 ## Group
@@ -108,7 +109,7 @@ Todas sob `/v1`, com as regras gerais de [`foundation`](foundation.md#api-regras
 
 | Caso | Status | `type` |
 |---|---|---|
-| forma; `external_id`, rótulo ou `key` fora da regra; valor de Address vazio, com caractere de controle ou que não é string; NUL ou número acima de 100 dígitos por extenso em `attributes`; `external_ids` vazio, acima de 1.000 ou repetido; campo desconhecido | 400 | `validation` |
+| forma; `external_id`, rótulo ou `key` fora da regra; valor de Address vazio, com caractere de controle ou que não é string; NUL ou número acima de 100 dígitos por extenso em `attributes`; array ou objeto acima de 1.000 elementos ou chaves em `attributes` (`too_many_items`, no `PATCH` sobre o resultado do merge); `external_ids` vazio, acima de 1.000 ou repetido; campo desconhecido | 400 | `validation` |
 | chave `publish` | 403 | `forbidden` |
 | Recipient ou Group inexistente | 404 | `not-found` |
 | `external_id` ou `key` já existe no Project | 409 | `already-exists` |
@@ -119,7 +120,7 @@ Todas sob `/v1`, com as regras gerais de [`foundation`](foundation.md#api-regras
 Este trecho troca o [interino de `direct-message`](direct-message.md#interino-até-recipients-groups). A [ordem do handler](direct-message.md#ordem), já alterada por [`delivery-guarantees`](delivery-guarantees.md#reserva-antes-da-primeira-transação), ganha dois passos e uma tabela nova no primeiro toque:
 
 - **4. Estado atual**, como antes.
-- **4a. `save`** (novo): se a Publication ainda não tem nenhuma Delivery gravada, os Recipients do `to` com `save` vão para o cadastro num upsert só, pelo `Save` do port (ver [Postgres](#postgres)). Se já há Delivery gravada, o passo é pulado.
+- **4a. `save`** (novo): se a Publication ainda não tem nenhuma Delivery gravada, os Recipients do `to` com `save` vão para o cadastro num upsert só, pelo `Save` do port (ver [Postgres](#postgres)). Se já há Delivery gravada, o passo é pulado. Um resultado de merge que passa do [teto de elementos](templates.md#teto-de-elementos) desfaz a transação do `Save` inteira e recusa a Publication: `dead_letter(invalid)` com a linha em `rejected_publications` e o `field` `to[i].attributes` (mais o caminho, como `to[2].attributes.tags`) do primeiro Recipient que estoura, por `external_id`, sem Delivery nem Recipient gravados.
 - **5. Channels**, como antes.
 - **5a. Recipients** (novo): o handler lê do cadastro, numa query só, os Addresses dos `external_id` do `to` que não têm Address inline no rótulo de algum Channel resolvido no passo 5. Se todos têm, não há query, e o caminho do gate do [`benchmark`](benchmark.md), com Address inline, não paga nada a mais.
 - **6. Primeiro toque**: as linhas de Channel (`channel_not_configured`, `invalid_content`) continuam antes. A linha interina de `recipient_not_found` e a de `missing_address` dão lugar a esta tabela, por Recipient × Channel, onde L é o `address_label` do Channel:
@@ -240,7 +241,7 @@ Nenhuma variável nova.
 | A leitura de `.recipient.attributes` e `.recipient.addresses` no lote, para os [Dados do template](templates.md#dados-do-template), e o `missing_data` | `flows` |
 | Como o S4 cadastra os 100k Recipients antes dos membros do Group | `benchmark` |
 
-Fora do v2: opt-out e preferências do Recipient, segmento por regra, contagem de membros, filtro ou busca na listagem de Recipients, rota de criação de Recipients em lote (o caminho em lote é o `save`), vários device tokens por rótulo (push) e um teto próprio para `attributes`.
+Fora do v2: opt-out e preferências do Recipient, segmento por regra, contagem de membros, filtro ou busca na listagem de Recipients, rota de criação de Recipients em lote (o caminho em lote é o `save`), vários device tokens por rótulo (push) e um teto de tamanho próprio para `attributes`.
 
 ## Critérios de aceite
 

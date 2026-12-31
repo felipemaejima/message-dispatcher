@@ -510,9 +510,12 @@ paths:
         pattern) ou valor de Address que nao e string (rule type), vazio ou null (rule required)
         ou com caractere de controle (rule control), ou, em attributes, um NUL em qualquer chave
         ou string (field attributes, rule nul) ou um numero com mais de 100 digitos escrito por
-        extenso, sem expoente (1e99 passa, 1e100 e 1e-100 nao; rule range): 400 validation, com o caminho no
-        field (addresses.email). external_id que o Project ja tem: 409 already-exists; o mesmo
-        external_id em outro Project e aceito. attributes nao tem teto alem do 1 MiB do body.
+        extenso, sem expoente (1e99 passa, 1e100 e 1e-100 nao; rule range), ou, sem NUL nem
+        numero longo, um array ou objeto, em qualquer profundidade, acima de 1000 elementos ou
+        chaves (rule too_many_items, com o caminho da primeira violacao: attributes.tags): 400
+        validation, com o caminho no field (addresses.email). external_id que o Project ja tem:
+        409 already-exists; o mesmo external_id em outro Project e aceito. O tamanho total de
+        attributes nao tem teto alem do 1 MiB do body.
       security:
         - bearer: []
       requestBody:
@@ -637,7 +640,10 @@ paths:
         pattern, rule pattern; valor de Address que nao e string nem null, rule type, vazio,
         rule required, ou com caractere de controle, rule control; attributes do patch com NUL
         ou numero acima de 100 digitos por extenso, rule nul ou range, como na criacao); 404
-        para Recipient inexistente no Project da chave.
+        para Recipient inexistente no Project da chave; 400 validation para um resultado do
+        merge com array ou objeto acima de 1000 elementos ou chaves (rule too_many_items, com o
+        caminho: attributes, attributes.tags), conferido sob o lock so quando o patch traz
+        attributes (900 chaves gravadas mais 200 novas somam 1100), sem escrita.
       security:
         - bearer: []
       requestBody:
@@ -1155,7 +1161,10 @@ paths:
         rotulo de addresses fora de ^[a-z][a-z0-9_]{0,63}$), min e max (content com pelo menos
         1 Channel; to de 1 a 1000; external_id vazio ou acima de 255 caracteres), control
         (external_id ou Address com caractere de controle), dot (external_id . ou ..), unique (external_id repetido no to), nul
-        (NUL em alguma chave ou string de to[i].attributes, com ou sem save), required num
+        (NUL em alguma chave ou string de to[i].attributes, com ou sem save), range (numero de
+        to[i].attributes acima de 100 digitos por extenso), too_many_items (array ou objeto de
+        to[i].attributes acima de 1000 elementos ou chaves, com o caminho da primeira
+        violacao: to[i].attributes.tags), required num
         Address vazio, external_id em save true sem external_id, e required no Recipient
         sem external_id nem addresses. 413 payload-too-large para um body acima de 1 MiB ou um
         objeto carimbado acima de 1 MiB. 500 internal se o broker nao confirma em 5 s, recusa
@@ -1582,7 +1591,11 @@ components:
             Com save, mesclado nos attributes do cadastro; null remove a chave. Um NUL em
             qualquer chave ou string, com ou sem save, e 400 validation (field to[i].attributes,
             rule nul), e um numero com mais de 100 digitos escrito por extenso tambem (rule
-            range); o worker recusa os dois do mesmo jeito (rejected-publications).
+            range), e um array ou objeto, em qualquer profundidade, acima de 1000 elementos ou
+            chaves tambem (rule too_many_items, field to[i].attributes mais o caminho da
+            primeira violacao); o worker recusa todos do mesmo jeito (rejected-publications).
+            Com save, um resultado do merge acima de 1000 elementos ou chaves desfaz o save
+            inteiro e o worker rejeita a Publication (invalid, field to[i].attributes).
         save:
           type: boolean
           description: Exige external_id; cadastra ou mescla o Recipient (ver RegisteredRecipient)

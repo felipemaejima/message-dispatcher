@@ -2,6 +2,7 @@ package portstest
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -56,7 +57,10 @@ func (r *Recipients) PatchRecipient(_ context.Context, project, externalID strin
 	if i < 0 {
 		return domain.RegisteredRecipient{}, ports.ErrNotFound
 	}
-	patched, changed := r.Stored[i].Patched(patch, audit.OccurredAt)
+	patched, changed, broken := r.Stored[i].Patched(patch, audit.OccurredAt)
+	if broken != nil {
+		return domain.RegisteredRecipient{}, broken
+	}
 	if changed {
 		audit.Before, audit.After = r.Stored[i], patched
 		r.Stored[i] = patched
@@ -80,14 +84,25 @@ func (r *Recipients) SaveRecipients(_ context.Context, project string, patches m
 	if r.Err != nil {
 		return r.Err
 	}
-	for id, patch := range patches {
-		i := r.index(project, id)
-		if i < 0 {
-			r.Stored = append(r.Stored, domain.RegisteredRecipient{Project: project, ExternalID: id, Addresses: map[string]string{},
-				Attributes: map[string]any{}, CreatedAt: at, UpdatedAt: at})
-			i = len(r.Stored) - 1
+	merged := map[string]domain.RegisteredRecipient{} // all or nothing, as the transaction
+	for _, id := range slices.Sorted(maps.Keys(patches)) {
+		current := domain.RegisteredRecipient{Project: project, ExternalID: id, Addresses: map[string]string{},
+			Attributes: map[string]any{}, CreatedAt: at, UpdatedAt: at}
+		if i := r.index(project, id); i >= 0 {
+			current = r.Stored[i]
 		}
-		r.Stored[i], _ = r.Stored[i].Patched(patch, at)
+		m, _, broken := current.Patched(patches[id], at)
+		if broken != nil {
+			return domain.RecipientRefused{ExternalID: id, Errors: broken}
+		}
+		merged[id] = m
+	}
+	for _, id := range slices.Sorted(maps.Keys(merged)) {
+		if i := r.index(project, id); i >= 0 {
+			r.Stored[i] = merged[id]
+		} else {
+			r.Stored = append(r.Stored, merged[id])
+		}
 	}
 	return nil
 }

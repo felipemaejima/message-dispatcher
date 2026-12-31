@@ -24,8 +24,9 @@ type Recipients interface {
 	// stores the result with audit, whose Before and After it fills with the
 	// locked Recipient and the result, together or neither. A result equal to the
 	// current, as the store compares it, writes nothing. It returns the
-	// Recipient as stored, ErrNotFound, or domain.FieldErrors when the store
-	// cannot hold the resulting attributes.
+	// Recipient as stored, ErrNotFound, or domain.FieldErrors when the result
+	// breaks domain.CheckItemLimit (Patched refuses it) or the store cannot
+	// hold the resulting attributes.
 	PatchRecipient(ctx context.Context, project, externalID string, patch domain.RecipientPatch, audit domain.AuditEntry) (domain.RegisteredRecipient, error)
 	// DeleteRecipient removes the Recipient externalID of project, with audit,
 	// whose Before it fills with the Recipient deleted, together or neither, and
@@ -35,9 +36,11 @@ type Recipients interface {
 	// audit: it creates empty the Recipients of project, by external_id, that are
 	// missing, and merges each patch into its Recipient under the rows' locks, by
 	// domain.RegisteredRecipient.Patched at at. A result equal to the current, as
-	// the store compares it, writes nothing. It returns domain.FieldErrors when
-	// the store cannot hold an attributes, and another error, to be retried, when
-	// a Recipient is deleted in the middle; either way it writes nothing.
+	// the store compares it, writes nothing. It returns
+	// domain.RecipientRefused for the first Recipient, by external_id, whose
+	// result Patched refuses, domain.FieldErrors when the store cannot hold an
+	// attributes, and another error, to be retried, when a Recipient is deleted
+	// in the middle; any way it writes nothing.
 	SaveRecipients(ctx context.Context, project string, patches map[string]domain.RecipientPatch, at time.Time) error
 	// RecipientAddresses returns the Addresses of each Recipient of project among
 	// externalIDs, by external_id, in one query: one not registered has no key.

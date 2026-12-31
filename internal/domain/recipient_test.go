@@ -2,6 +2,8 @@ package domain
 
 import (
 	"encoding/json"
+	"fmt"
+	"reflect"
 	"testing"
 )
 
@@ -55,6 +57,52 @@ func TestIntegratedSystemNamingARecipientDotOrDotDotIsRefused(t *testing.T) {
 	for id, want := range map[string]string{".": "dot", "..": "dot", "...": "", "a..": "", ".a": ""} {
 		if got := ExternalIDRule(id); got != want {
 			t.Errorf("ExternalIDRule(%q) = %q, want %q", id, got, want)
+		}
+	}
+}
+
+// items is a list of n numbers, and keys an object of n keys, as encoding/json decodes them.
+func items(n int) []any {
+	out := make([]any, n)
+	for i := range out {
+		out[i] = json.Number("1")
+	}
+	return out
+}
+
+func keys(n int) map[string]any {
+	out := map[string]any{}
+	for i := range n {
+		out[fmt.Sprintf("k%d", i)] = true
+	}
+	return out
+}
+
+// A range over the attributes iterates every element: two nested over 500
+// thousand would take an hour of CPU per Delivery, so no array and no object
+// passes 1,000. Only the first is told: each path repeats the keys above it,
+// which are the publisher's, of any size.
+func TestSystemPublishingAttributesWithOver1000ItemsInAnArrayOrObjectHasTheFirstRefusedAtItsPath(t *testing.T) {
+	kept := map[string]any{"list": items(MaxItems), "obj": keys(MaxItems), "deep": []any{map[string]any{"x": items(MaxItems)}}}
+	if got := CheckItemLimit(kept); got != nil {
+		t.Errorf("1,000 items and keys: %v, want none", got)
+	}
+	rootOver := keys(MaxItems + 1)
+	rootOver["k0"] = items(MaxItems + 1)
+	for name, c := range map[string]struct {
+		value any
+		path  string
+	}{
+		"an array":                      {items(MaxItems + 1), ""},
+		"an object":                     {keys(MaxItems + 1), ""},
+		"the object first, then within": {rootOver, ""},
+		"a nested array":                {map[string]any{"a": map[string]any{"tags": items(MaxItems + 1)}}, ".a.tags"},
+		"a nested object, by key":       {map[string]any{"b": items(MaxItems + 1), "a": []any{true, keys(MaxItems + 1)}}, ".a[1]"},
+	} {
+		got := CheckItemLimit(c.value)
+
+		if want := (FieldErrors{{Field: c.path, Rule: "too_many_items"}}); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %v, want %v", name, got, want)
 		}
 	}
 }
