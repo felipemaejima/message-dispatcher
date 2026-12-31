@@ -2512,7 +2512,7 @@ components:
           type: [string, "null"]
         error:
           type: [string, "null"]
-          description: A mensagem do Provider, ate 1 KiB
+          description: A mensagem do Provider, ate 1 KiB, visivel a toda chave (inclusive a publish); o Provider pode repetir nela o Address
     Page:
       description: Pagina de toda listagem; cada uma restringe items de data com allOf.
       type: object
