@@ -44,6 +44,8 @@ func (h *FlowBatches) Handle(ctx context.Context, body []byte) domain.Outcome {
 // ran in the expansion.
 // ponytail: lote renderizado inteiro em memória; teto = 2 filas × prefetch × lote × tamanho renderizado
 // (2 × 400 × 1.000 × 50 KB = 40 GB no pior caso). Renderizar de novo no envio, ou gravar a Attempt por trecho, se o S4 (#131) acusar a memória.
+// ponytail: e os dados do template de cada Recipient (atributos do cadastro mesclados aos inline) se montam para o lote inteiro
+// antes da reserva. Montar por Recipient no envio se o S4 acusar a memória.
 func (h *FlowBatches) handle(ctx context.Context, b domain.FlowBatch, err error) domain.Outcome {
 	log := h.logger.With(logAttrs(b.Envelope)...)
 	db := context.WithoutCancel(ctx)

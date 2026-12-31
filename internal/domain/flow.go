@@ -77,6 +77,7 @@ type FlowRef struct {
 // Recipients, those of to on page 0 and a page of Group from page 1. Its
 // identity is (ID, Flow.ID, Page), deterministic.
 // ponytail: data repetido por lote; um data de 1 MiB com um Group de 1M dá ~1 GB no broker. Lote apontando para o Event no Postgres se o S4 ou o disco reclamarem.
+// ponytail: e o Encode o recodifica a cada lote (~1 GB de JSON na mesma conta). Codificar o data uma vez por Flow se o S4 acusar a CPU da expansão.
 type FlowBatch struct {
 	Envelope
 	Name       string

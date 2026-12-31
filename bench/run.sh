@@ -76,8 +76,9 @@ tick_delete_done() { # a linha partitions maintained com chaves apagadas, ou a f
     < <("${compose[@]}" logs --no-color --no-log-prefix worker)
 }
 
-depth() { # mensagens da fila, prontas e nao confirmadas
-  "${compose[@]}" exec -T rabbitmq rabbitmqctl -q list_queues --no-table-headers name messages | awk -v q="$QUEUE" '$1 == q {print $2}'
+depth() { # mensagens da fila e da sua .bulk somadas, prontas e nao confirmadas; vazio sem a fila
+  "${compose[@]}" exec -T rabbitmq rabbitmqctl -q list_queues --no-table-headers name messages |
+    awk -v q="$QUEUE" '$1 == q || $1 == q ".bulk" {n += $2; f = 1} END {if (f) print n}'
 }
 
 # shellcheck disable=SC2046 # os ids se separam por palavra
