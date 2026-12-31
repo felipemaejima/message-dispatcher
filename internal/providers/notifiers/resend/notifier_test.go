@@ -217,7 +217,7 @@ const deliveredEvent = `{"type": "email.delivered", "created_at": "2026-12-27T14
 
 func TestResendCallingTheWebhookWithItsSignatureHasItsReportRead(t *testing.T) {
 	for name, header := range map[string]http.Header{
-		"one v1":              signed(deliveredEvent),
+		"one v1": signed(deliveredEvent),
 		"a right v1 among others": {"Svix-Id": {"msg_1"}, "Svix-Timestamp": {strconv.Itoa(signedAt)},
 			"Svix-Signature": {"v1,d3Jvbmc= v2,abc " + sign(webhookSecret, "msg_1", signedAt, deliveredEvent) + " v1a,xyz"}},
 	} {

@@ -63,7 +63,6 @@ func (n *Notifier) ValidateChannel(settings, credentials map[string]any) error {
 	return nil
 }
 
-
 // Send posts the e-mail with the Delivery id as Idempotency-Key, so a
 // redelivery within Resend's window sends it once, and the Delivery's
 // reference as the tag dispatcher_ref, which Resend echoes in its webhooks. A 2xx is a success, with
