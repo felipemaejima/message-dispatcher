@@ -54,6 +54,14 @@ func outcome(first domain.HistoryBatch, status domain.DeliveryStatus, reason dom
 	return domain.HistoryBatch{Deliveries: []domain.DeliveryRecord{d}, Attempts: []domain.AttemptRecord{a}}
 }
 
+// record is a Record the test needs to have gone through before it acts.
+func record(t *testing.T, history *History, batch domain.HistoryBatch) {
+	t.Helper()
+	if err := history.Record(context.Background(), batch); err != nil {
+		t.Fatalf("erro gravando: %v", err)
+	}
+}
+
 func count(t *testing.T, pool *pgxpool.Pool, table string) int {
 	t.Helper()
 	var n int
@@ -145,8 +153,8 @@ func TestOperatorSeesNoFailureCountedOverADeliveryAlreadySent(t *testing.T) {
 	ctx := context.Background()
 	project := metricProject()
 	first := firstTouchOf(project, time.Now().UTC().Truncate(time.Microsecond))
-	history.Record(ctx, first)
-	history.Record(ctx, outcome(first, domain.StatusSent, "", domain.ResultSucceeded, ""))
+	record(t, history, first)
+	record(t, history, outcome(first, domain.StatusSent, "", domain.ResultSucceeded, ""))
 
 	if err := history.Record(ctx, outcome(first, domain.StatusFailed, domain.AttemptsExhausted, "transient", "down")); err != nil {
 		t.Fatal(err)
@@ -165,8 +173,8 @@ func TestOperatorSeesADeliveryBackFromRetryingCountedAsSendingAndACrashResendNot
 	ctx := context.Background()
 	project := metricProject()
 	first := firstTouchOf(project, time.Now().UTC().Truncate(time.Microsecond))
-	history.Record(ctx, first)
-	history.Record(ctx, outcome(first, domain.StatusRetrying, "", "transient", "down"))
+	record(t, history, first)
+	record(t, history, outcome(first, domain.StatusRetrying, "", "transient", "down"))
 	again := first // the next round: Attempt 2, back to sending
 	again.Publication, again.Deliveries, again.Attempts = nil, slices.Clone(first.Deliveries), slices.Clone(first.Attempts)
 	again.Deliveries[0].AttemptCount, again.Attempts[0].Number = 2, 2
@@ -192,20 +200,22 @@ func TestOperatorSeesADeliveryBackFromRetryingCountedAsSendingAndACrashResendNot
 	}
 }
 
-func TestOperatorSeesTheEndToEndLatencyOfASentDelivery(t *testing.T) {
+func TestOperatorSeesTheEndToEndLatencyOfASentDeliveryIncludingItsWaitForTheChannelsRateLimit(t *testing.T) {
 	history, _ := historyOn(t)
 	ctx := context.Background()
 	project := metricProject()
 	occurredAt := time.Now().UTC().Truncate(time.Second)
 	first := firstTouchOf(project, occurredAt)
-	first.Attempts[0].StartedAt = occurredAt.Add(2 * time.Second)
-	history.Record(ctx, first)
+	first.Attempts[0].StartedAt = occurredAt // provisional: the Provider is called only after the bucket's wait
+	record(t, history, first)
+	second := outcome(first, domain.StatusSent, "", domain.ResultSucceeded, "")
+	second.Attempts[0].StartedAt = occurredAt.Add(2 * time.Second) // the Delivery waited 2 s for the Channel's bucket
 
-	if err := history.Record(ctx, outcome(first, domain.StatusSent, "", domain.ResultSucceeded, "")); err != nil {
+	if err := history.Record(ctx, second); err != nil {
 		t.Fatal(err)
 	}
 
-	// started_at 2 s after occurred_at, plus the 120 ms of the Attempt.
+	// The corrected started_at, 2 s after occurred_at, plus the 120 ms of the Attempt.
 	if h := histogram(t, deliveryLatency.WithLabelValues(project, "email")); h.GetSampleCount() != 1 || h.GetSampleSum() != 2.12 {
 		t.Errorf("delivery_latency com %d amostras somando %v, quer uma de 2.12 s", h.GetSampleCount(), h.GetSampleSum())
 	}
@@ -259,7 +269,7 @@ func TestTwoReplicasWithTheSamePublicationNeverTurnASentDeliveryIntoFailed(t *te
 	history, pool := historyOn(t)
 	ctx := context.Background()
 	first := firstTouch(time.Now().UTC().Truncate(time.Microsecond))
-	history.Record(ctx, first)
+	record(t, history, first)
 	if err := history.Record(ctx, outcome(first, domain.StatusSent, "", domain.ResultSucceeded, "")); err != nil {
 		t.Fatal(err)
 	}
@@ -270,7 +280,9 @@ func TestTwoReplicasWithTheSamePublicationNeverTurnASentDeliveryIntoFailed(t *te
 
 	var status, result string
 	var duration int64
-	pool.QueryRow(ctx, `SELECT d.status, a.result, a.duration_ms FROM deliveries d JOIN attempts a ON a.delivery_id = d.id`).Scan(&status, &result, &duration)
+	if err := pool.QueryRow(ctx, `SELECT d.status, a.result, a.duration_ms FROM deliveries d JOIN attempts a ON a.delivery_id = d.id`).Scan(&status, &result, &duration); err != nil {
+		t.Fatal(err)
+	}
 	if status != "sent" || result != "succeeded" || duration != 120 {
 		t.Errorf("delivery %s, attempt %s em %d ms, quer sent e succeeded em 120 ms", status, result, duration)
 	}
@@ -349,12 +361,14 @@ func TestProviderErrorIsKeptUpTo1KiB(t *testing.T) {
 	history, pool := historyOn(t)
 	ctx := context.Background()
 	first := firstTouch(time.Now().UTC().Truncate(time.Microsecond))
-	history.Record(ctx, first)
+	record(t, history, first)
 
-	history.Record(ctx, outcome(first, domain.StatusFailed, domain.ProviderRejected, "permanent", strings.Repeat("é", 1000)))
+	record(t, history, outcome(first, domain.StatusFailed, domain.ProviderRejected, "permanent", strings.Repeat("é", 1000)))
 
 	var message string
-	pool.QueryRow(ctx, `SELECT error FROM attempts`).Scan(&message)
+	if err := pool.QueryRow(ctx, `SELECT error FROM attempts`).Scan(&message); err != nil {
+		t.Fatal(err)
+	}
 	if len(message) != 1024 || message != strings.Repeat("é", 512) {
 		t.Errorf("error com %d bytes, quer 1024", len(message))
 	}
@@ -364,7 +378,7 @@ func TestProviderAnsweringWithANULStillGetsTheOutcomeRecorded(t *testing.T) {
 	history, pool := historyOn(t)
 	ctx := context.Background()
 	first := firstTouch(time.Now().UTC().Truncate(time.Microsecond))
-	history.Record(ctx, first)
+	record(t, history, first)
 	second := outcome(first, domain.StatusFailed, domain.ProviderRejected, "permanent", "bad\x00to")
 	second.Attempts[0].ProviderCode = "x\x00y"
 
@@ -373,7 +387,9 @@ func TestProviderAnsweringWithANULStillGetsTheOutcomeRecorded(t *testing.T) {
 	}
 
 	var message, code string
-	pool.QueryRow(ctx, `SELECT error, provider_code FROM attempts`).Scan(&message, &code)
+	if err := pool.QueryRow(ctx, `SELECT error, provider_code FROM attempts`).Scan(&message, &code); err != nil {
+		t.Fatal(err)
+	}
 	if message != "badto" || code != "xy" {
 		t.Errorf("gravou %q %q, quer sem o NUL", message, code)
 	}
@@ -386,11 +402,16 @@ func TestWorkerRejectingAPublicationStoresTheReasonAndErrorsWithoutTheBody(t *te
 
 	err := history.Reject(ctx, domain.RejectedPublication{Project: "acme", ReceivedAt: time.Now(), PublicationID: &id,
 		Reason: domain.ReasonInvalid, Errors: domain.FieldErrors{{Field: "to", Rule: "min"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	var reason, detail, stored string
-	pool.QueryRow(ctx, `SELECT reason, detail::text, publication_id::text FROM rejected_publications`).Scan(&reason, &detail, &stored)
-	if err != nil || reason != "invalid" || detail != `[{"rule": "min", "field": "to"}]` || stored != id.String() {
-		t.Errorf("gravou %s %s %v (%v), quer invalid com os erros e o id", reason, detail, stored, err)
+	if err := pool.QueryRow(ctx, `SELECT reason, detail::text, publication_id::text FROM rejected_publications`).Scan(&reason, &detail, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if reason != "invalid" || detail != `[{"rule": "min", "field": "to"}]` || stored != id.String() {
+		t.Errorf("gravou %s %s %v, quer invalid com os erros e o id", reason, detail, stored)
 	}
 	if err := history.Reject(ctx, domain.RejectedPublication{Project: "acme", ReceivedAt: time.Now(), Reason: domain.ReasonOutOfWindow}); err != nil {
 		t.Errorf("rejeição sem id nem erros: %v", err)
