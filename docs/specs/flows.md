@@ -249,7 +249,7 @@ O lote passa pelo pipeline da Publication: as regras de Attempt, o retry, o rate
 ### Ordem
 
 1. **Validação, Project e janela**, como na Publication.
-2. **Flow e versão**: uma query confere se o Flow de `flow.id` existe no Project, e o port `Templates` lê a versão por (`project`, `key`, `version`), inclusive de encarnação apagada. As versões nunca são apagadas, então uma versão inexistente só vem de um lote forjado: dead-letter `invalid`.
+2. **Flow e versão**: uma query confere se o Flow de `flow.id` existe no Project, e o port `Templates` lê a versão por (`project`, `key`, `version`), inclusive de encarnação apagada. As versões nunca são apagadas, então uma versão inexistente só vem de um lote forjado: dead-letter `invalid`, com a linha em `rejected_publications` e o `field` `template`, `rule` `unknown`.
 3. **Estado atual**: os ids das Deliveries saem de `recipients` × Channels da versão, e as finais são puladas. Se todas são finais, `ack` sem escrita.
    - **Flow apagado**: toda Delivery não final do lote fica `skipped` com `flow_deleted`, numa transação, e o desfecho é `ack`. Não há leitura de Channel nem de Recipient.
 4. **Channels**: o cache de Channels resolve os Channels da versão.
@@ -295,7 +295,7 @@ O lote passa pelo pipeline da Publication: as regras de Attempt, o retry, o rate
 
 ### Migrations
 
-Duas migrations aditivas, com `<n>` o próximo número livre na `main` quando cada ticket for implementado, como em [`templates`](templates.md#postgres):
+Duas migrations aditivas, com o próximo número livre na `main` quando cada ticket foi implementado, como em [`templates`](templates.md#postgres):
 
 - **Ticket 3, `009_flow_runs.sql`**:
   - `publications` ganha `name` text nulo, preenchido só no Event;
@@ -314,7 +314,7 @@ Duas migrations aditivas, com `<n>` o próximo número livre na `main` quando ca
 | `created_at`, `updated_at` | timestamptz |
 
   PK (`id`, `occurred_at`) e índice (`project`, `publication_id`).
-- **Ticket 4, `<n>_delivery_flow.sql`**: `deliveries` ganha `flow_id` bigint nulo, `flow_key` texto nulo, `template_key` texto nulo e `template_version` int nulo, todos nulos na Direct message. A `key` vem do lote, então a Delivery `flow_deleted` também a tem. Sem índice novo: o filtro `flow` filtra dentro de (`project`, período), como os outros.
+- **Ticket 4, `010_delivery_flow.sql`**: `deliveries` ganha `flow_id` bigint nulo, `flow_key` texto nulo, `template_key` texto nulo e `template_version` int nulo, todos nulos na Direct message. A `key` vem do lote, então a Delivery `flow_deleted` também a tem. Sem índice novo: o filtro `flow` filtra dentro de (`project`, período), como os outros.
 
 - **Retenção**: o job de partições de [`direct-message`](direct-message.md#job-de-partições-e-retenção) cria e apaga as partições de `flow_runs` como as das outras tabelas.
 - **`reason`** de Delivery ganha `flow_deleted` e `missing_data` (`skipped`) e `render_failed` (`failed`), no enum de `internal/domain`.
